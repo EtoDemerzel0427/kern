@@ -224,6 +224,7 @@ int32_t main() { std::println("{} {}", C, where()); return 0; }
 
 //--- p4-copy-elision-constant.kn
 // [dcl.constexpr]/4.2: no copy elision in a constant expression.
+// differs: §5.4 which return makes no move is a rule, the same while compiling
 import std;
 struct T {
     int32_t copies = 0;
@@ -234,11 +235,10 @@ struct T {
 constexpr T make() { T t; return t; }
 constexpr T C = make();
 int32_t main() { std::println("{}", C.copies); return 0; }
-//> 1
+//> 0
 
 //--- p4-copy-elision-runtime.kn
 // [dcl.constexpr]/4.2: at run time.
-// differs: spec §5.4 — there is no NRVO, so the return moves at run time too; C++ elides it.
 import std;
 struct T {
     int32_t copies = 0;
@@ -248,7 +248,7 @@ struct T {
 };
 constexpr T make() { T t; return t; }
 int32_t main() { T t = make(); std::println("{}", t.copies); return 0; }
-//> 1
+//> 0
 
 //--- p5-redefinition.kn
 // [dcl.constexpr]/5, example 3: constexpr is no part of the type, so a

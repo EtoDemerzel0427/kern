@@ -331,7 +331,7 @@ void hir::dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent) {
     const auto *D = cast<Declare>(S);
     OS << "Declare " << D->V->getName() << " : " << toString(D->Ty)
        << (D->Static ? " static" : "") << (D->Constant ? " known" : "")
-       << '\n';
+       << (D->IsResult ? " result" : "") << '\n';
     Inside(D->Init);
     for (const Declare *Name : D->Names)
       Inside(static_cast<const Stmt *>(Name));
@@ -366,7 +366,10 @@ void hir::dump(const Stmt *S, llvm::raw_ostream &OS, unsigned Indent) {
     Inside(cast<Loop>(S)->Next);
     return Inside(cast<Loop>(S)->Body);
   case StmtKind::Return:
-    Line("Return");
+    if (const VarDecl *V = cast<Return>(S)->Result)
+      OS << "Return " << V->getName() << ", the result\n";
+    else
+      Line("Return");
     return Inside(cast<Return>(S)->Value);
   case StmtKind::Break:
     return Line("Break");

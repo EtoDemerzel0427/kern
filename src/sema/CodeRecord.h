@@ -6,6 +6,7 @@
 #include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "hir/Hir.h"
+#include "sema/Operand.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <map>
@@ -93,6 +94,17 @@ public:
   /// expression, that it calls a function that does not come back.
   bool isSo(const Stmt *S) const { return So.lookup(S); }
   void setSo(const Stmt *S, bool Value = true) { So[S] = Value; }
+
+  /// A "return v;" of a local variable of the type the function returns.
+  /// Whether v is moved or is the result already is known at the end of the
+  /// body (Sema::settleReturns).
+  struct LocalReturn {
+    hir::Return *Typed;
+    Operand Value;
+  };
+  std::vector<LocalReturn> Returns;
+  /// There is a "try" in the code, which may return too.
+  bool HasTry = false;
 
 private:
   std::shared_ptr<hir::Body> Typed;

@@ -123,7 +123,9 @@ enum class Op : uint8_t {
   /// SlotZeroed, the storage holds zero when the function starts;
   /// SlotTemporary, it holds a temporary object rather than a variable;
   /// SlotConst, the variable is const, and no other object may take its
-  /// place (C++ [basic.life]/10).
+  /// place (C++ [basic.life]/10); SlotResult, the storage is not on the
+  /// stack: it is what the caller passed for the result, a class (spec
+  /// §5.4), and the object is the result if the function returns now.
   /// The storage exists for the whole call. The object in it begins each
   /// time control gets here, and ends at an End, or when the function
   /// returns.
@@ -131,7 +133,8 @@ enum class Op : uint8_t {
   /// The object in the storage of Slot A ends here: the end of the scope
   /// of a variable, or of the full expression for a temporary. Using it
   /// afterwards, through an address kept from before, is an error. Nothing
-  /// happens if control did not get to the Slot this time.
+  /// happens if control did not get to the Slot this time. (Control always
+  /// did for a SlotResult.)
   End,
   /// The value of type Ty stored at address A.
   Load,
@@ -316,7 +319,12 @@ enum class Op : uint8_t {
 
 inline bool isTerminator(Op O) { return O >= Op::Jump; }
 /// The bits of Inst::Flags of a Slot.
-enum : uint8_t { SlotZeroed = 1, SlotTemporary = 2, SlotConst = 4 };
+enum : uint8_t {
+  SlotZeroed = 1,
+  SlotTemporary = 2,
+  SlotConst = 4,
+  SlotResult = 8
+};
 /// Inst::Flags of a Call: which function runs.
 enum : uint8_t { CallDirect = 0, CallVirtual = 1, CallBaseVariant = 2 };
 /// Inst::Flags of an Alive.
@@ -581,6 +589,9 @@ public:
 
   Value slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry = false,
              bool Temporary = false);
+  /// The storage of the result, for an object of type T: a variable, or
+  /// without a name whatever is returned.
+  Value resultSlot(QualType T, llvm::StringRef Name);
   void end(Value Slot);
   Value load(Value Addr, QualType T);
   void store(Value V, Value Addr, QualType T);

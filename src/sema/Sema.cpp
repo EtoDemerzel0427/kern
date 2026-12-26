@@ -5267,6 +5267,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   for (Stmt *S : F->getBody()->getBody())
     Typed.push_back(checkStmt(S));
   typedBody().Code = typedBlock(Typed, F->getBody()->getLoc());
+  settleReturns();
   finishImmediates(F);
   // No "return value;": "auto" is void. "auto&" has nothing to refer to.
   if (F->hasPendingReturnType()) {
@@ -7449,6 +7450,12 @@ hir::Stmt *Sema::checkReturn(ReturnStmt *R) {
                              "' must return a value of type '" +
                              toString(RetTy) + "'");
     return makeTyped<hir::Return>(nullptr, R->getLoc());
+  }
+  if (const VarDecl *V = returnedVariable(Value, RetTy)) {
+    auto *Typed = makeTyped<hir::Return>(nullptr, R->getLoc());
+    Typed->Result = V;
+    Body->Returns.push_back({Typed, Value});
+    return Typed;
   }
   hir::Expr *Typed = C.finish(Value ? C.returned(Value, RetTy) : nullptr);
   return Typed ? makeTyped<hir::Return>(Typed, R->getLoc()) : nullptr;

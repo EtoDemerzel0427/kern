@@ -232,6 +232,12 @@ private:
     for (size_t I = Cleanups.size(); I-- > Depth;)
       emitCleanup(Cleanups[I]);
   }
+  /// Before the function builds what it returns at ResultAddr. A variable
+  /// may have been there, in a scope that is over.
+  void beginResult() {
+    if (Code->HasResultVariable)
+      B.resultSlot(CurDecl->getReturnType(), "");
+  }
   /// The normal end of a scope.
   void popCleanupsTo(size_t Depth) {
     emitCleanupsTo(Depth);
@@ -249,6 +255,12 @@ private:
   Value varSlot(QualType T, const VarDecl *V) {
     AtLoc Here(B, V->getNameLoc());
     return B.slot(T, V->getName());
+  }
+  /// The storage of the result, for variable V, which is what the function
+  /// returns.
+  Value resultSlot(const VarDecl *V, QualType T) {
+    AtLoc Here(B, V->getNameLoc());
+    return B.resultSlot(T, V->getName());
   }
   /// Storage for a temporary object.
   Value tempSlot(QualType T, llvm::StringRef Name) {

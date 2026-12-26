@@ -5,6 +5,7 @@ add_library(kernSema
   SemaLambda.cpp
   SemaLocalClass.cpp
   SemaRequests.cpp
+  SemaReturn.cpp
   SemaImmediate.cpp
   SemaCompare.cpp
   Literals.cpp

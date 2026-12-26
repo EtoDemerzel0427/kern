@@ -502,6 +502,8 @@ struct Declare : Stmt {
   /// "auto [a, b] = e;": the names, each a reference to a member of V.
   /// Those of a static variable are found from it where they are used.
   llvm::ArrayRef<Declare *> Names;
+  /// Made where the function builds its result (Return::Result).
+  bool IsResult = false;
   Declare(const VarDecl *V, QualType T, llvm::SMLoc L)
       : Stmt(StmtKind::Declare, L), V(V), Ty(T) {}
   KERN_HIR_STMT(Declare)
@@ -561,6 +563,9 @@ struct Loop : Stmt {
 struct Return : Stmt {
   /// Null for "return;".
   Expr *Value;
+  /// "return v;" with v being the result already: nothing is copied or
+  /// moved (spec §5.4). There is no Value then.
+  const VarDecl *Result = nullptr;
   Return(Expr *V, llvm::SMLoc L) : Stmt(StmtKind::Return, L), Value(V) {}
   KERN_HIR_STMT(Return)
 };
@@ -649,6 +654,8 @@ public:
   /// It cannot be run: there is an error in it, or it uses something that
   /// an error left without a type, a layout or a value it needs.
   bool Broken = false;
+  /// Some variable is the result (Declare::IsResult).
+  bool HasResultVariable = false;
 
 private:
   llvm::BumpPtrAllocator Arena;

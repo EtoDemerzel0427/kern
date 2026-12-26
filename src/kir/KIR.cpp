@@ -321,6 +321,11 @@ Value Builder::slot(QualType T, llvm::StringRef Name, bool ZeroOnEntry,
   return append({Op::Slot, Flags, internType(T), internString(Name), 0, 0});
 }
 
+Value Builder::resultSlot(QualType T, llvm::StringRef Name) {
+  uint8_t Flags = SlotResult | (T.isConst() ? SlotConst : 0);
+  return append({Op::Slot, Flags, internType(T), internString(Name), 0, 0});
+}
+
 Value Builder::load(Value Addr, QualType T) {
   return append({Op::Load, 0, internType(T), Addr.Id, 0, 0});
 }
@@ -667,6 +672,8 @@ void Function::print(llvm::raw_ostream &OS) const {
           OS << " zeroed";
         if (I.Flags & SlotConst)
           OS << " const";
+        if (I.Flags & SlotResult)
+          OS << " result";
         break;
       case Op::Load:
       case Op::Zero:

@@ -8,7 +8,7 @@
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23" test/audit/class-init.kn
 ```
 
-结果：232 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。跨模块的在 `test/modules/inherited-constructors.kn`，调用纯虚函数时终止在 `test/codegen/run-pure-virtual.kn`。
+结果：253 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。跨模块的在 `test/modules/inherited-constructors.kn`，调用纯虚函数时终止在 `test/codegen/run-pure-virtual.kn`。
 
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
@@ -32,7 +32,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **构造函数必须让每个成员都有值**（§5.2）：mem9-scalar-left-out、inh1-scalar-member。C++ 里漏掉的数是没有初始化的。继承来的构造函数也一样，有成员得不到值时在 `using B::B;` 处报错。
 - **初始化列表的次序和初始化的次序一致**（§5.2、§5.7）：mem13-order-written-otherwise、ip-pack-wrong-order。
 - **读还没有值的成员是错误**（§5.2）：mem-self-read、inh-early-read-in-default、mem16-*。
-- **没有 NRVO**（§5.4）：ce1-nrvo、ce3-lambda、ce3-loop-local。`return t;` 总是移动一次，C++ 允许编译器省掉，省不省各家不同。能用临时值的地方（`return T{...};`）保证不拷贝。
+- **`return t;` 什么时候不移动是规则，不由编译器决定**（§5.4，2026-12-25 改的，以前总是移动一次）：ce1-nrvo-immovable、ce1-nrvo-constant。所以类型不必能移动，编译期执行时也省掉；C++ 要求能移动，编译期不许省。
 - **对象不会隐式变成它的基类部分**（§5.7）：ce3-to-base。
 - **不返回局部变量的引用**（§4.4）：ce3-rvalue-return-of-value。
 - `X x = {...};` 只调用接受列表的构造函数（§3.2）：expl2-aggregate-of-classes。
@@ -103,7 +103,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 条款 | 内容 | 类别 | 例子和说明 |
 |---|---|---|---|
 | [dcl.init.general]/16.6.1 | 用同类型的临时值初始化，对象直接造在目的地 | 同 | ce1-return-value、ce1-immovable、ce1-throw-away、ce1-conditional、ce1-member-of-aggregate |
-| /1.1 | 返回局部变量时可以省掉移动 | 异 | ce1-nrvo、ce3-lambda、ce3-loop-local |
+| /1.1 | 返回局部变量时可以省掉移动 | 同 / 异 | 运行时和 clang 省得一样：ce1-nrvo*、ce3-lambda、ce3-loop-local；Kern 是保证的：ce1-nrvo-immovable、ce1-nrvo-constant |
 | /1 | 参数、静态变量、成员不能省 | 同 | ce1-parameter、ce1-global-not-moved、ce3-member-not-moved |
 | /2 | 常量求值时不省 | 同 | ce2-constexpr |
 | [expr.prim.id.unqual]/4 | `return` 局部变量、参数、右值引用时算右值 | 同 | ce3-*（右值引用是审计中改的） |

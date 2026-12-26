@@ -211,6 +211,16 @@ private:
     /// allocation, so that an address kept from before is of an object
     /// whose lifetime is over.
     llvm::DenseMap<uint32_t, uint32_t> Slots;
+    /// What the object the result is made in is for the caller, if the
+    /// function has a variable there (SlotResult): messages call it by the
+    /// name of the variable until the function returns.
+    struct ResultObject {
+      uint32_t Alloc;
+      std::string Name;
+      llvm::SMLoc Loc;
+      bool Const;
+    };
+    std::optional<ResultObject> ResultWas;
     /// The call that made this frame, in the frame below.
     llvm::SMLoc CallLoc;
     std::string CallText;
@@ -343,6 +353,8 @@ private:
   // on the stack once for each call being run.
   LLVM_ATTRIBUTE_NOINLINE bool begin(const Pointer &At, QualType T);
   LLVM_ATTRIBUTE_NOINLINE bool finish(Pointer At, QualType T);
+  /// An object begins in the storage of the result (SlotResult).
+  LLVM_ATTRIBUTE_NOINLINE bool beginResult(Frame &Fr, Value Slot);
   /// Whether 'this' of a call to member function Callee is an object.
   LLVM_ATTRIBUTE_NOINLINE bool checkThis(const FunctionDecl *Callee,
                                          llvm::ArrayRef<RValue> Args);
@@ -2142,6 +2154,12 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
   // The local variables of the function end with it.
   for (const auto &Entry : Fr.Slots)
     kill(Entry.second);
+  if (Fr.ResultWas) {
+    Allocation &A = Allocs[Fr.ResultWas->Alloc];
+    A.Name = std::move(Fr.ResultWas->Name);
+    A.Loc = Fr.ResultWas->Loc;
+    A.Const = Fr.ResultWas->Const;
+  }
   return Ok;
 }
 
@@ -2165,6 +2183,27 @@ bool Interp::begin(const Pointer &At, QualType T) {
   }
   // Whatever was there ends without its destructor, as C++ allows.
   *C = makeCell(C->Ty, C->Base);
+  return true;
+}
+
+bool Interp::beginResult(Frame &Fr, Value Slot) {
+  const Inst &I = Fr.F->getInst(Slot);
+  const Pointer &At = Fr.Args[0].P; // Convention::resultIndex
+  Cell *C = navigate(At, /*Write=*/true, "creates an object in",
+                     /*Creating=*/true);
+  if (!C)
+    return false;
+  *C = makeCell(C->Ty, C->Base);
+  // A part of a bigger object goes by the name of that.
+  llvm::StringRef Name = Fr.F->getString(I.A);
+  if (!At.Path.empty())
+    return true;
+  Allocation &A = Allocs[At.Alloc];
+  if (!Fr.ResultWas)
+    Fr.ResultWas = {At.Alloc, A.Name, A.Loc, A.Const};
+  A.Name = Name.empty() ? Fr.ResultWas->Name : "'" + Name.str() + "'";
+  A.Loc = Name.empty() ? Fr.ResultWas->Loc : CurLoc;
+  A.Const = I.Flags & SlotConst;
   return true;
 }
 
@@ -2512,6 +2551,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
 
   //===--- Memory -------------------------------------------------------===//
   case Op::Slot: {
+    if (I.Flags & SlotResult) {
+      Out = Fr.Args[0];
+      return beginResult(Fr, V);
+    }
     Cell C = makeCell(T);
     if (I.Flags & SlotZeroed) {
       // Made when the frame started (execute); zero again.
@@ -2537,6 +2580,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return true;
   }
   case Op::End: {
+    if (const Inst &Slot = F.getInst({I.A}); Slot.Flags & SlotResult)
+      return finish(R[I.A].P, F.getType(Slot.Ty));
     auto It = Fr.Slots.find(I.A);
     if (It != Fr.Slots.end() && Allocs[It->second].Alive)
       kill(It->second);

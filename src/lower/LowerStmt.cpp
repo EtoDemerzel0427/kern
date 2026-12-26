@@ -38,11 +38,21 @@ void Lowerer::Impl::run(const hir::Stmt *S) {
     // The value is computed first, then its temporaries die, then every
     // local variable of the function, and only then does control leave.
     Value Result;
+    if (const VarDecl *V = cast<hir::Return>(S)->Result) {
+      // It is made already, and it is the one variable that stays.
+      for (size_t I = Cleanups.size(); I-- > 0;)
+        if (Cleanups[I].Addr.Id != Locals.lookup(V).Id)
+          emitCleanup(Cleanups[I]);
+      B.ret(Result);
+      startDeadBlock();
+      return;
+    }
     if (const hir::Expr *E = cast<hir::Return>(S)->Value) {
       FullExpr Scope(*this);
-      if (returnsIndirectly(CurDecl)) // built in the caller's storage
+      if (returnsIndirectly(CurDecl)) { // built in the caller's storage
+        beginResult();
         into(E, ResultAddr);
-      else if (Value V = evaluate(E); !CurDecl->getReturnType()->isVoid())
+      } else if (Value V = evaluate(E); !CurDecl->getReturnType()->isVoid())
         Result = V;
     }
     emitCleanupsTo(0);
@@ -206,7 +216,7 @@ void Lowerer::Impl::declare(const hir::Declare *D) {
     // of its own: the name simply stands for the address it was bound to.
     Locals[V] = bindVariable(V, D->Init, V->keepsTemporaries());
   } else {
-    Value Slot = varSlot(T, V);
+    Value Slot = D->IsResult ? resultSlot(V, T) : varSlot(T, V);
     Locals[V] = Slot;
     if (const ConstValue *C = D->Constant) {
       // Not computed again. It is not destroyed when the program runs: C++

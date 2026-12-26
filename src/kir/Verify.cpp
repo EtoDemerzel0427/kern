@@ -561,6 +561,8 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   case Op::Slot:
     NeedsObjectType();
+    if (I.Flags & SlotResult && !F.getType(I.Ty)->isRecord())
+      fail(Id) << "is the storage of a result that is not a class\n";
     return;
   case Op::Load:
     NeedsObjectType();

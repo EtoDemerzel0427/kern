@@ -1,0 +1,75 @@
+// A local variable that is what the function returns is made in the storage
+// of the result, "slot ... result" (spec §5.4). It has an end only where its
+// scope is left without returning. Another return then begins the result
+// anew.
+// RUN: %kernc --dump-kir %s | FileCheck %s
+
+struct Text {
+    int32_t n;
+    Text(int32_t n) : n{n} {}
+    Text(Text&& o) : n{o.n} {}
+    ~Text() {}
+};
+
+Text made(bool b) {
+    if (b) {
+        Text first{1};
+        return first;
+    }
+    Text second{2};
+    {
+        Text third{3};
+    }
+    return second;
+}
+
+Text again(int32_t k) {
+    while (true) {
+        Text t{k};
+        if (t.n > 3) {
+            return t;
+        }
+        k += 1;
+        if (k == 9) {
+            break;
+        }
+    }
+    return Text{0};
+}
+
+Text moved(bool b) {
+    Text t{1};
+    if (b) {
+        return Text{2};
+    }
+    return t;
+}
+
+// CHECK-LABEL: func _K4made.b {
+// CHECK:         %[[A:[0-9]+]] = slot Text 'first' result
+// CHECK:         call _K4TextC.i32(%[[A]],
+// CHECK-NEXT:    return
+// CHECK:         %[[B:[0-9]+]] = slot Text 'second' result
+// CHECK:         call _K4TextC.i32(%[[B]],
+// CHECK:         %[[C:[0-9]+]] = slot Text 'third'{{$}}
+// CHECK:         call _K4TextD(%[[C]])
+// CHECK-NEXT:    end %[[C]]
+// CHECK-NEXT:    return
+
+// CHECK-LABEL: func _K5again.i32 {
+// CHECK:         %[[T:[0-9]+]] = slot Text 't' result
+// CHECK:       if.then.4:
+// CHECK-NEXT:    return
+// CHECK:       if.then.7:
+// CHECK-NEXT:    call _K4TextD(%[[T]])
+// CHECK-NEXT:    end %[[T]]
+// CHECK:       if.end.8:
+// CHECK-NEXT:    call _K4TextD(%[[T]])
+// CHECK-NEXT:    end %[[T]]
+// CHECK:       while.end.3:
+// CHECK-NEXT:    slot Text result
+// CHECK:         call _K4TextC.i32(%1,
+
+// CHECK-LABEL: func _K5moved.b {
+// CHECK-NOT:     result
+// CHECK:         call _K4TextC.x4Text(%1, %{{[0-9]+}})

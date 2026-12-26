@@ -1109,6 +1109,441 @@ struct T { int32_t n = 1; T() { std::println("T"); } T(const T& o) : n{o.n} { st
 T f() { T t; t.n = 5; return t; }
 int main() { T t = f(); std::println("{}", t.n); }
 
+//--- ce1-nrvo-paths.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} { std::println("make {}", n); } T(const T& o) : n{o.n} { std::println("copy {}", n); } T(T&& o) : n{o.n} { std::println("move {}", n); } ~T() { std::println("end {}", n); } };
+T one() { T t{1}; t.n = 5; return t; }
+T same(bool b) { T t{2}; if (b) { t.n = 7; return t; } t.n = 8; return (t); }
+T two(bool b) { T a{3}; T b2{4}; if (b) { return a; } return b2; }
+T early(bool b) { if (b) { return T{5}; } T t{6}; return t; }
+T late(bool b) { T t{7}; if (b) { return T{8}; } return t; }
+T param(T p) { return p; }
+T constant() { const T t{9}; return t; }
+T scopes(bool b) { if (b) { T x{10}; return x; } else { T y{11}; return y; } }
+T loop(int32_t k) { for (int32_t i = 0; i < 3; i += 1) { T t{i}; if (i == k) { return t; } } return T{99}; }
+T other() { T a{20}; T t{21}; T c{22}; return t; }
+T nested() { T t = other(); t.n += 1; return t; }
+int main() {
+    one(); same(true); same(false); std::println("--");
+    two(true); std::println("-- early"); early(true); early(false); std::println("-- late"); late(true); late(false);
+    std::println("-- param"); param(T{12}); std::println("-- const"); constant(); scopes(true); scopes(false);
+    std::println("-- loop"); loop(1); loop(7); std::println("-- other"); T n = nested(); std::println("{}", n.n);
+    return 0;
+}
+
+//--- ce1-nrvo-immovable.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct Lock { int32_t id = 0; Lock() = default; Lock(const Lock&) = delete; Lock& operator=(const Lock&) = delete; ~Lock() { std::println("unlock {}", id); } };
+Lock make() { Lock l; l.id = 3; return l; }
+int main() { Lock l = make(); std::println("{}", l.id); return 0; }
+
+//--- ce1-nrvo-immovable-moved.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct Lock { int32_t id = 0; Lock() = default; Lock(const Lock&) = delete; };
+Lock make(bool b) { Lock l; if (b) { return Lock{}; } return l; }
+int main() { return make(true).id; }
+
+//--- ce1-nrvo-address.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct S { S* self = nullptr; std::string text; ~S() {} S() = default; S(const S&) = default; };
+S make() { S s; s.self = &s; s.text = "a text that is long enough"; return s; }
+int main() { S s = make(); std::println("{} {}", s.self == &s, s.text); return 0; }
+
+//--- ce1-nrvo-destructor-changes-it.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } };
+struct Set { T& t; ~Set() { t.n = 50; } };
+T make() { T t{1}; Set s{t}; return t; }
+int main() { std::println("{}", make().n); return 0; }
+
+//--- ce1-nrvo-constant.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; int32_t moved = 0; constexpr T(int32_t n) : n{n} {} constexpr T(T&& o) : n{o.n}, moved{o.moved + 1} {} constexpr ~T() {} };
+constexpr T one() { T t{1}; t.n = 5; return t; }
+constexpr T loop(int32_t k) { for (int32_t i = 0; i < 3; i += 1) { T t{i}; if (i == k) { return t; } } return T{99}; }
+constexpr std::string text() { std::string s; for (int32_t i = 0; i < 40; i += 1) { s.push_back('a'); } return s; }
+static_assert(one().n == 5 && one().moved == 0);
+static_assert(loop(1).n == 1 && loop(9).n == 99 && loop(1).moved == 0);
+static_assert(text().size() == 40);
+constexpr T kept = loop(2);
+int main() { std::println("{} {} {}", kept.n, kept.moved, one().moved); return 0; }
+
+//--- ce1-nrvo-constant-ended.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; constexpr T(int32_t n) : n{n} {} };
+constexpr T make() { const T* p = nullptr; { T t{1}; p = &t; if (p == nullptr) { return t; } } int32_t k = p->n; return T{k}; }
+constexpr T bad = make();
+int main() { return 0; }
+
+//--- ce1-nrvo-into-members.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } ~T() { std::println("end {}", n); } };
+T make(int32_t n) { T t{n}; std::println("in"); return t; }
+struct Base { T t; Base() : t{make(3)} {} };
+struct Sub : T { int32_t k; Sub() : T{make(4)}, k{9} {} };
+union U { T t; int32_t i; U() : t{make(5)} {} ~U() { std::destroy_at(&t); } };
+int main() { Base b; Sub s; U u; std::vector<T> v; v.push_back(make(6)); auto f = [] { T t{7}; return t; }; T g = f(); std::println("{} {} {} {}", b.t.n, s.n, s.k, u.t.n); return 0; }
+
+//--- ce1-nrvo-if-constexpr.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+template <typename T> T made(T from, bool b) { T t{from}; if constexpr (sizeof(T) > 4) { if (b) { return T{}; } } return t; }
+struct M { int64_t a = 0; M() = default; M(int64_t a) : a{a} {} M(const M& o) : a{o.a} { std::println("copy"); } };
+struct N { int32_t a = 0; N() = default; N(int32_t a) : a{a} {} N(const N& o) : a{o.a} { std::println("copy n"); } };
+int main() { std::println("{}", made(M{4}, false).a); std::println("{}", made(N{5}, false).a); return 0; }
+
+//--- ce1-nrvo-empty-member.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct E { bool operator==(const E&) const = default; };
+E make(bool b) { E e; E f; if (b) { e = f; } return e; }
+struct S { int32_t n; [[no_unique_address]] E e; S() : n{0x01020304}, e{make(true)} {} };
+int main() { S s; std::println("{} {}", s.n, sizeof(S)); return 0; }
+
+//--- ce1-nrvo-tail-padding.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct A { int64_t a = 0; int8_t b = 0; A() = default; A(int64_t a) : a{a} {} };
+A make() { A t{5}; A u{6}; t = u; t.b = 3; return t; }
+struct D : A { int8_t c; D() : A{make()}, c{9} {} };
+struct F { [[no_unique_address]] A a; int8_t c; F() : a{make()}, c{8} {} };
+int main() { D d; F f; std::println("{} {} {} {} {} {}", d.a, d.b, d.c, f.a.a, f.a.b, f.c); return 0; }
+
+//--- ce1-nrvo-virtual-base.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct V { int32_t v = 1; };
+struct B : virtual V { int32_t b = 2; B() = default; B(const B& o) : V{o}, b{o.b} { std::println("copy"); } virtual int32_t f() const { return b; } };
+B make() { B t; t.v = 7; t.b = 8; return t; }
+struct D : B { D() : B{make()} {} int32_t f() const override { return 100; } };
+int main() { D d; std::println("{} {} {}", d.v, d.b, d.f()); B b = make(); std::println("{} {} {}", b.v, b.b, b.f()); return 0; }
+
+//--- ce1-nrvo-switch.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} { std::println("make {}", n); } T(T&& o) : n{o.n} { std::println("move"); } ~T() { std::println("end {}", n); } };
+T pick(int32_t k) { switch (k) { case 0: { T a{1}; return a; } case 1: { T b{2}; if (b.n == 3) { return b; } break; } default: break; } T c{4}; while (true) { T d{5}; if (k == 9) { break; } T e{6}; return c; } return c; }
+int main() { pick(0); std::println("-"); pick(1); std::println("-"); pick(2); std::println("-"); pick(9); return 0; }
+
+//--- ce1-nrvo-recursive.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } };
+T count(int32_t k) { if (k == 0) { return T{0}; } T t = count(k - 1); t.n += k; return t; }
+int main() { std::println("{}", count(10).n); return 0; }
+
+//--- ce1-nrvo-assigned-to-its-argument.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct P { int32_t x; int32_t y; };
+P swapped(const P& p) { P r{0, 0}; r.x = p.y; r.y = p.x; return r; }
+int main() { P p{1, 2}; p = swapped(p); std::println("{} {}", p.x, p.y); std::vector<P> v{{P{3, 4}}}; v[0] = swapped(v[0]); std::println("{} {}", v[0].x, v[0].y); return 0; }
+
+//--- ce1-nrvo-lambdas.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(const T& o) : n{o.n} { std::println("copy"); } T(T&& o) : n{o.n} { std::println("move"); } };
+int main() { T out{3}; auto f = [out] { return out; }; auto g = [&out] { return out; }; auto h = [](int32_t n) { T t{n}; auto add = [&t] { t.n += 1; }; add(); return t; }; std::println("{} {} {}", f().n, g().n, h(4).n); return 0; }
+
+//--- ce1-nrvo-not-a-variable.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(const T& o) : n{o.n} { std::println("copy"); } T(T&& o) : n{o.n} { std::println("move"); } };
+struct Two { T a; T b; };
+T first() { Two w{T{1}, T{2}}; auto [a, b] = Two{T{3}, T{4}}; return a; }
+T bound() { T&& r = T{5}; return r; }
+T held() { static T s{6}; return s; }
+int main() { std::println("{}", first().n); std::println("{}", bound().n); std::println("{}", held().n); return 0; }
+
+//--- ce1-nrvo-another-type.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct A { int32_t a = 1; A() = default; A(const A& o) : a{o.a} { std::println("copy"); } A(A&& o) : a{o.a} { std::println("move"); } };
+std::optional<A> wrap() { A a; a.a = 2; return a; }
+int main() { std::println("{}", wrap()->a); return 0; }
+
+//--- ce1-nrvo-deduced.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } };
+auto f() { T t{1}; return t; }
+decltype(auto) g() { T t{2}; return t; }
+const T h() { T t{3}; return t; }
+int main() { std::println("{} {} {}", f().n, g().n, h().n); return 0; }
+
+//--- ce1-nrvo-operators.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } T plus(int32_t k) const { T t{n}; t.n += k; return t; } friend T operator+(const T& a, const T& b) { T t{a.n}; t.n += b.n; return t; } virtual ~T() { std::println("end {}", n); } };
+int main() { T a{1}; std::println("{}", (a.plus(2) + a).n); T b = a.plus(5) + a.plus(6); std::println("{}", b.n); return 0; }
+
+//--- ce1-nrvo-loop-again.cpp
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct T { std::string s; T(std::string_view c) : s{c} {} };
+T make(int32_t k) { while (true) { T t{"some long text that is on the heap"}; if (k > 3) { return t; } k += 1; } }
+int main() { std::println("{}", make(0).s); return 0; }
+
 //--- ce1-parameter.cpp
 #include <algorithm>
 #include <array>

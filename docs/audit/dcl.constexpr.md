@@ -47,8 +47,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 3 | C++23 起不要求参数、变量是字面类型，不要求存在常量调用 | 同 | p3-non-literal、p3-never-constant |
 | 4 | 编译期和运行时的结果相同 | 同 / 异 | p4-same-result；Kern 两边一样。clang、gcc 运行时把 `a * b + c` 融合成 fma，编译期不融合，结果不同（标准允许）；Kern 不融合（§4.2） |
 | 4 注 4 | 问自己在哪里执行的函数（`if consteval`）两边不同 | 同 | p4-if-consteval |
-| 4.2 | 常量表达式里不做拷贝消除 | 同 | p4-copy-elision-constant |
-| 4.2 | 运行时可以做拷贝消除（NRVO） | 异 | p4-copy-elision-runtime；Kern 没有 NRVO，运行时也移动一次，和编译期一样（§5.4） |
+| 4.2 | 常量表达式里不做拷贝消除 | 异 | p4-copy-elision-constant；Kern 里省不省是规则，两边都省，结果一样（§5.4） |
+| 4.2 | 运行时可以做拷贝消除（NRVO） | 同 | p4-copy-elision-runtime |
 | 5 | `constexpr` 不属于函数类型：同参数的非 `constexpr` 函数是重定义 | 同 | p5-redefinition、p5-type |
 | 6 | `constexpr` 对象是 `const` 的 | 同 | p6-const、p6-const-local、p6-const-type |
 | 6 | 必须初始化 | 同 | p6-initializer-missing、p6-local-initializer-missing、p1-static-member-no-initializer；有默认成员值时 `constexpr T x;` 可以（p6-default-member-values）。`= {...}` 写成 `x{...}`（§3.2） |

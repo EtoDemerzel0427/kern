@@ -483,6 +483,7 @@ Operand TypedChecker::attempt(TryExpr *E) {
   if (!Object ||
       !S.findTry(E, Object->Ty, Object->Cat == Category::Place, Calls))
     return {};
+  S.Body->HasTry = true;
   return typed(make<hir::Try>(place(Object), Ctx.create<TryInfo>(Calls),
                               Calls.ValueTy,
                               Calls.Moves ? Category::Given : Category::Place,

@@ -1,7 +1,7 @@
 // Copy and move construction (spec §5.4). The class prints from its
 // constructors and destructor, so the output shows which one ran: a copy
-// for an lvalue, a move for std::move(x) and for a returned local, neither
-// for a temporary. A class that declares no special member copies and
+// for an lvalue, a move for std::move(x) and for a returned parameter,
+// neither for a temporary or a returned local variable. A class that declares no special member copies and
 // moves member by member, and so does '= default'.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
 // RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
@@ -82,9 +82,7 @@ int32_t main() {
 // CHECK-NEXT:  --1
 // CHECK-NEXT:return local
 // CHECK-NEXT:  +3
-// CHECK-NEXT:  move -> 203
-// CHECK-NEXT:  --1
-// CHECK-NEXT:  -203
+// CHECK-NEXT:  -3
 // CHECK-NEXT:pass and return
 // CHECK-NEXT:  +4
 // CHECK-NEXT:  copy 4 -> 104

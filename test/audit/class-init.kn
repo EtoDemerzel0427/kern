@@ -419,9 +419,308 @@ struct T { int32_t n = 1; T() { std::println("T"); } T(const T& o) : n{o.n} { st
 T f() { T t; t.n = 5; return t; }
 int32_t main() { T t = f(); std::println("{}", t.n); }
 //> T
+//> 5
+
+//--- ce1-nrvo-paths.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} { std::println("make {}", n); } T(const T& o) : n{o.n} { std::println("copy {}", n); } T(T&& o) : n{o.n} { std::println("move {}", n); } ~T() { std::println("end {}", n); } };
+T one() { T t{1}; t.n = 5; return t; }
+T same(bool b) { T t{2}; if (b) { t.n = 7; return t; } t.n = 8; return (t); }
+T two(bool b) { T a{3}; T b2{4}; if (b) { return a; } return b2; }
+T early(bool b) { if (b) { return T{5}; } T t{6}; return t; }
+T late(bool b) { T t{7}; if (b) { return T{8}; } return t; }
+T param(T p) { return p; }
+T constant() { const T t{9}; return t; }
+T scopes(bool b) { if (b) { T x{10}; return x; } else { T y{11}; return y; } }
+T loop(int32_t k) { for (int32_t i = 0; i < 3; i += 1) { T t{i}; if (i == k) { return t; } } return T{99}; }
+T other() { T a{20}; T t{21}; T c{22}; return t; }
+T nested() { T t = other(); t.n += 1; return t; }
+int32_t main() {
+    one(); same(true); same(false); std::println("--");
+    two(true); std::println("-- early"); early(true); early(false); std::println("-- late"); late(true); late(false);
+    std::println("-- param"); param(T{12}); std::println("-- const"); constant(); scopes(true); scopes(false);
+    std::println("-- loop"); loop(1); loop(7); std::println("-- other"); T n = nested(); std::println("{}", n.n);
+    return 0;
+}
+//> make 1
+//> end 5
+//> make 2
+//> end 7
+//> make 2
+//> end 8
+//> --
+//> make 3
+//> make 4
+//> move 3
+//> end 4
+//> end 3
+//> end 3
+//> -- early
+//> make 5
+//> end 5
+//> make 6
+//> end 6
+//> -- late
+//> make 7
+//> make 8
+//> end 7
+//> end 8
+//> make 7
+//> move 7
+//> end 7
+//> end 7
+//> -- param
+//> make 12
+//> move 12
+//> end 12
+//> end 12
+//> -- const
+//> make 9
+//> end 9
+//> make 10
+//> end 10
+//> make 11
+//> end 11
+//> -- loop
+//> make 0
+//> end 0
+//> make 1
+//> end 1
+//> make 0
+//> end 0
+//> make 1
+//> end 1
+//> make 2
+//> end 2
+//> make 99
+//> end 99
+//> -- other
+//> make 20
+//> make 21
+//> make 22
+//> end 22
+//> end 20
+//> 22
+//> end 22
+
+//--- ce1-nrvo-immovable.kn
+import std;
+struct Lock { int32_t id = 0; Lock() = default; Lock(const Lock&) = delete; Lock& operator=(const Lock&) = delete; ~Lock() { std::println("unlock {}", id); } };
+Lock make() { Lock l; l.id = 3; return l; }
+int32_t main() { Lock l = make(); std::println("{}", l.id); return 0; }
+//> 3
+//> unlock 3
+// differs: §5.4 which return makes no move is a rule: the class need not be able to move
+
+//--- ce1-nrvo-immovable-moved.kn
+import std;
+struct Lock { int32_t id = 0; Lock() = default; Lock(const Lock&) = delete; };
+Lock make(bool b) { Lock l; if (b) { return Lock{}; } return l; } // expect-error: cannot move an object of type 'Lock' because its copy
+int32_t main() { return make(true).id; }
+
+//--- ce1-nrvo-address.kn
+import std;
+struct S { S* self = nullptr; std::string text; ~S() {} S() = default; S(const S&) = default; };
+S make() { S s; s.self = &s; s.text = "a text that is long enough"; return s; }
+int32_t main() { S s = make(); std::println("{} {}", s.self == &s, s.text); return 0; }
+//> true a text that is long enough
+
+//--- ce1-nrvo-destructor-changes-it.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } };
+struct Set { T& t; ~Set() { t.n = 50; } };
+T make() { T t{1}; Set s{t}; return t; }
+int32_t main() { std::println("{}", make().n); return 0; }
+//> 50
+
+//--- ce1-nrvo-constant.kn
+import std;
+struct T { int32_t n; int32_t moved = 0; constexpr T(int32_t n) : n{n} {} constexpr T(T&& o) : n{o.n}, moved{o.moved + 1} {} constexpr ~T() {} };
+constexpr T one() { T t{1}; t.n = 5; return t; }
+constexpr T loop(int32_t k) { for (int32_t i = 0; i < 3; i += 1) { T t{i}; if (i == k) { return t; } } return T{99}; }
+constexpr std::string text() { std::string s; for (int32_t i = 0; i < 40; i += 1) { s.push_back('a'); } return s; }
+static_assert(one().n == 5 && one().moved == 0);
+static_assert(loop(1).n == 1 && loop(9).n == 99 && loop(1).moved == 0);
+static_assert(text().size() == 40);
+constexpr T kept = loop(2);
+int32_t main() { std::println("{} {} {}", kept.n, kept.moved, one().moved); return 0; }
+//> 2 0 0
+// differs: §5.4 which return makes no move is a rule: it holds while compiling too
+
+//--- ce1-nrvo-constant-ended.kn
+import std;
+struct T { int32_t n; constexpr T(int32_t n) : n{n} {} };
+constexpr T make() { const T* p = nullptr; { T t{1}; p = &t; if (p == nullptr) { return t; } } int32_t k = p->n; return T{k}; }
+constexpr T bad = make(); // expect-error: the value of 'bad' has to be a constant, and computing it
+int32_t main() { return 0; }
+
+//--- ce1-nrvo-into-members.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } ~T() { std::println("end {}", n); } };
+T make(int32_t n) { T t{n}; std::println("in"); return t; }
+struct Base { T t; Base() : t{make(3)} {} };
+struct Sub : T { int32_t k; Sub() : T{make(4)}, k{9} {} };
+union U { T t; int32_t i; U() : t{make(5)} {} ~U() { std::destroy_at(&t); } };
+int32_t main() { Base b; Sub s; U u; std::vector<T> v; v.push_back(make(6)); auto f = [] { T t{7}; return t; }; T g = f(); std::println("{} {} {} {}", b.t.n, s.n, s.k, u.t.n); return 0; }
+//> in
+//> in
+//> in
+//> in
+//> move
+//> end 6
+//> 3 4 9 5
+//> end 7
+//> end 6
+//> end 5
+//> end 4
+//> end 3
+// differs: §5.7 a base is made in place too
+
+//--- ce1-nrvo-if-constexpr.kn
+import std;
+template <typename T> T made(T from, bool b) { T t{from}; if constexpr (sizeof(T) > 4) { if (b) { return T{}; } } return t; }
+struct M { int64_t a = 0; M() = default; M(int64_t a) : a{a} {} M(const M& o) : a{o.a} { std::println("copy"); } };
+struct N { int32_t a = 0; N() = default; N(int32_t a) : a{a} {} N(const N& o) : a{o.a} { std::println("copy n"); } };
+int32_t main() { std::println("{}", made(M{4}, false).a); std::println("{}", made(N{5}, false).a); return 0; }
+//> copy
+//> copy
+//> 4
+//> copy n
+//> 5
+// differs: §5.4 which return makes no move is a rule: the branch left out has no return
+
+//--- ce1-nrvo-empty-member.kn
+import std;
+struct E { bool operator==(const E&) const = default; };
+E make(bool b) { E e; E f; if (b) { e = f; } return e; }
+struct S { int32_t n; [[no_unique_address]] E e; S() : n{0x01020304}, e{make(true)} {} };
+int32_t main() { S s; std::println("{} {}", s.n, sizeof(S)); return 0; }
+//> 16909060 4
+
+//--- ce1-nrvo-tail-padding.kn
+import std;
+struct A { int64_t a = 0; int8_t b = 0; A() = default; A(int64_t a) : a{a} {} };
+A make() { A t{5}; A u{6}; t = u; t.b = 3; return t; }
+struct D : A { int8_t c; D() : A{make()}, c{9} {} };
+struct F { [[no_unique_address]] A a; int8_t c; F() : a{make()}, c{8} {} };
+int32_t main() { D d; F f; std::println("{} {} {} {} {} {}", d.a, d.b, d.c, f.a.a, f.a.b, f.c); return 0; }
+//> 6 3 9 6 3 8
+
+//--- ce1-nrvo-virtual-base.kn
+import std;
+struct V { int32_t v = 1; };
+struct B : virtual V { int32_t b = 2; B() = default; B(const B& o) : V{o}, b{o.b} { std::println("copy"); } virtual int32_t f() const { return b; } };
+B make() { B t; t.v = 7; t.b = 8; return t; }
+struct D : B { D() : B{make()} {} int32_t f() const override { return 100; } };
+int32_t main() { D d; std::println("{} {} {}", d.v, d.b, d.f()); B b = make(); std::println("{} {} {}", b.v, b.b, b.f()); return 0; }
+//> copy
+//> 1 8 100
+//> 7 8 8
+
+//--- ce1-nrvo-switch.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} { std::println("make {}", n); } T(T&& o) : n{o.n} { std::println("move"); } ~T() { std::println("end {}", n); } };
+T pick(int32_t k) { switch (k) { case 0: { T a{1}; return a; } case 1: { T b{2}; if (b.n == 3) { return b; } break; } default: break; } T c{4}; while (true) { T d{5}; if (k == 9) { break; } T e{6}; return c; } return c; }
+int32_t main() { pick(0); std::println("-"); pick(1); std::println("-"); pick(2); std::println("-"); pick(9); return 0; }
+//> make 1
+//> end 1
+//> -
+//> make 2
+//> end 2
+//> make 4
+//> make 5
+//> make 6
+//> end 6
+//> end 5
+//> end 4
+//> -
+//> make 4
+//> make 5
+//> make 6
+//> end 6
+//> end 5
+//> end 4
+//> -
+//> make 4
+//> make 5
+//> end 5
+//> end 4
+
+//--- ce1-nrvo-recursive.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } };
+T count(int32_t k) { if (k == 0) { return T{0}; } T t = count(k - 1); t.n += k; return t; }
+int32_t main() { std::println("{}", count(10).n); return 0; }
+//> 55
+
+//--- ce1-nrvo-assigned-to-its-argument.kn
+import std;
+struct P { int32_t x; int32_t y; };
+P swapped(const P& p) { P r{0, 0}; r.x = p.y; r.y = p.x; return r; }
+int32_t main() { P p{1, 2}; p = swapped(p); std::println("{} {}", p.x, p.y); std::vector<P> v{{P{3, 4}}}; v[0] = swapped(v[0]); std::println("{} {}", v[0].x, v[0].y); return 0; }
+//> 2 1
+//> 4 3
+
+//--- ce1-nrvo-lambdas.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(const T& o) : n{o.n} { std::println("copy"); } T(T&& o) : n{o.n} { std::println("move"); } };
+int32_t main() { T out{3}; auto f = [out] { return out; }; auto g = [&out] { return out; }; auto h = [](int32_t n) { T t{n}; auto add = [&t] { t.n += 1; }; add(); return t; }; std::println("{} {} {}", f().n, g().n, h(4).n); return 0; }
+//> copy
+//> copy
+//> copy
+//> 3 3 5
+
+//--- ce1-nrvo-not-a-variable.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(const T& o) : n{o.n} { std::println("copy"); } T(T&& o) : n{o.n} { std::println("move"); } };
+struct Two { T a; T b; };
+T first() { Two w{T{1}, T{2}}; auto [a, b] = Two{T{3}, T{4}}; return a; }
+T bound() { T&& r = T{5}; return r; }
+T held() { static T s{6}; return s; }
+int32_t main() { std::println("{}", first().n); std::println("{}", bound().n); std::println("{}", held().n); return 0; }
+//> copy
+//> 3
 //> move
 //> 5
-// differs: §5.4 a returned local variable is moved, never made in place
+//> copy
+//> 6
+
+//--- ce1-nrvo-another-type.kn
+import std;
+struct A { int32_t a = 1; A() = default; A(const A& o) : a{o.a} { std::println("copy"); } A(A&& o) : a{o.a} { std::println("move"); } };
+std::optional<A> wrap() { A a; a.a = 2; return a; }
+int32_t main() { std::println("{}", wrap()->a); return 0; }
+//> move
+//> 2
+
+//--- ce1-nrvo-deduced.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } };
+auto f() { T t{1}; return t; }
+decltype(auto) g() { T t{2}; return t; }
+const T h() { T t{3}; return t; }
+int32_t main() { std::println("{} {} {}", f().n, g().n, h().n); return 0; }
+//> 1 2 3
+
+//--- ce1-nrvo-operators.kn
+import std;
+struct T { int32_t n; T(int32_t n) : n{n} {} T(T&& o) : n{o.n} { std::println("move"); } T plus(int32_t k) const { T t{n}; t.n += k; return t; } friend T operator+(const T& a, const T& b) { T t{a.n}; t.n += b.n; return t; } virtual ~T() { std::println("end {}", n); } };
+int32_t main() { T a{1}; std::println("{}", (a.plus(2) + a).n); T b = a.plus(5) + a.plus(6); std::println("{}", b.n); return 0; }
+//> 4
+//> end 4
+//> end 3
+//> end 7
+//> end 6
+//> 13
+//> end 13
+//> end 1
+
+//--- ce1-nrvo-loop-again.kn
+import std;
+struct T { std::string s; T(std::string_view c) : s{c} {} };
+T make(int32_t k) { while (true) { T t{"some long text that is on the heap"}; if (k > 3) { return t; } k += 1; } }
+int32_t main() { std::println("{}", make(0).s); return 0; }
+//> some long text that is on the heap
 
 //--- ce1-parameter.kn
 import std;
@@ -461,8 +760,9 @@ int32_t main() { T t = f(T{}); }
 //--- ce3-immovable-local.kn
 import std;
 struct T { T() {} T(const T&) = delete; };
-T f() { T t; return t; } // expect-error: cannot move an object of type 'T' because its copy
+T f() { T t; return t; }
 int32_t main() { f(); }
+// differs: §5.4 which return makes no move is a rule: the class need not be able to move
 
 //--- ce3-parenthesized.kn
 import std;
@@ -491,10 +791,8 @@ int32_t main() { W w = f(); std::println("{}", w.s); }
 import std;
 struct T { T() {} T(const T&) { std::println("copy"); } T(T&&) { std::println("move"); } };
 int32_t main() { auto f = [] { T t; return t; }; T a = f(); T b; auto g = [b] { return b; }; T c = g(); }
-//> move
 //> copy
 //> copy
-// differs: §5.4 a returned local variable is moved, never made in place
 
 //--- ip-pack-with-other-base.kn
 import std;
@@ -876,10 +1174,8 @@ struct T { int32_t n; T(int32_t x) : n{x} {} T(T&& o) : n{o.n + 100} {} ~T() { s
 T f() { for (int32_t i = 0; i < 3; ++i) { T t{i}; if (i == 1) { return t; } } return T{9}; }
 int32_t main() { T t = f(); std::println("got"); }
 //> ~0
-//> ~1
 //> got
-//> ~101
-// differs: §5.4 a returned local variable is moved, never made in place
+//> ~1
 
 //--- inh1-basic.kn
 import std;

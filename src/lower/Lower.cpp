@@ -605,6 +605,7 @@ Value Lowerer::Impl::emitTry(Value Object, const TryInfo &T) {
   // result is built, out of the operand; then everything that is alive
   // goes, as for a return statement.
   B.setInsertPoint(Fail);
+  beginResult();
   if (T.Error) {
     // return std::unexpected<E>(e.error());
     Value Error = emitCallTo(T.Error, {Object});

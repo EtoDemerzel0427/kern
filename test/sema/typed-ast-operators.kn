@@ -1,5 +1,5 @@
 // Copies, moves and overloaded operators in the typed tree: which places are
-// given up, the move that "return local;" makes, and which operators call
+// given up, the variable that is the result, and which operators call
 // a function.
 // RUN: %kernc --dump-typed-ast %s | FileCheck %s --strict-whitespace --match-full-lines
 
@@ -86,12 +86,10 @@ void f(V a, V b, P p) {
 // CHECK-NEXT:            Local o : const V place
 // CHECK-NEXT:Function make
 // CHECK-NEXT:  Block
-// CHECK-NEXT:    Declare v : V
+// CHECK-NEXT:    Declare v : V result
 // CHECK-NEXT:      Construct : V
 // CHECK-NEXT:        Int 1 : int32_t
-// CHECK-NEXT:    Return
-// CHECK-NEXT:      Copy by moving : V
-// CHECK-NEXT:        Local v : V given
+// CHECK-NEXT:    Return v, the result
 // CHECK-NEXT:Function f
 // CHECK-NEXT:  Block
 // CHECK-NEXT:    Declare c : V

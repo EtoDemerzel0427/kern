@@ -174,6 +174,7 @@ private:
   /// One object for the program: in the object file of the function if
   /// only that module has the function, otherwise in every module that
   /// has it, and the linker keeps one.
+  void poisonObject(llvm::Value *Addr, QualType T);
   llvm::GlobalValue::LinkageTypes staticLinkage(const StaticLocalRef &S);
   llvm::GlobalVariable *getStatic(const StaticLocalRef &S);
   /// For Op::ConstObject: the value of a local constant, in read-only data
@@ -1220,6 +1221,10 @@ void CodeGen::emitFunction(const kir::Function &F) {
       const kir::Inst &I = F.getInst({Id});
       if (I.Opcode != Op::Slot)
         continue;
+      if (I.Flags & kir::SlotResult) {
+        Values[Id] = CurFn->getArg(0); // Convention::resultIndex
+        continue;
+      }
       QualType SlotTy = F.getType(I.Ty);
       llvm::AllocaInst *Slot =
           B.CreateAlloca(memoryType(SlotTy), nullptr, F.getString(I.A));
@@ -1250,7 +1255,9 @@ void CodeGen::emitFunction(const kir::Function &F) {
       case Op::Slot:
         // Made above; the object begins here. A zeroed slot is in use
         // from the start of the call, so it has no markers.
-        if (Opts.LifetimeMarkers && !(I.Flags & kir::SlotZeroed))
+        // The storage of the result is the caller's.
+        if (Opts.LifetimeMarkers &&
+            !(I.Flags & (kir::SlotZeroed | kir::SlotResult)))
           B.CreateLifetimeStart(Values[Id]);
         break;
       case Op::Phi: {
@@ -1665,6 +1672,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateConstInBoundsGEP2_64(V->getValueType(), V, 0, I.B, "vtt");
   }
   case Op::End: {
+    if (const kir::Inst &Slot = F.getInst({I.A}); Slot.Flags & kir::SlotResult)
+      return poisonObject(A, F.getType(Slot.Ty)), nullptr;
     // KIR promises that the storage is not used again until control gets
     // back to the Slot (spec §KIR), which is what LLVM needs of
     // lifetime.end. If control never got to the Slot this time, the
@@ -1692,20 +1701,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::Activate:
   case Op::Alive:
     return nullptr;
-  case Op::Finish: {
-    // Nothing to do; with -fpoison-ended-objects, garbage, so that a read
-    // after std::destroy_at shows. Only the object's own bytes: as a base
-    // or a member, its tail padding may hold the next member.
-    QualType T = F.getType(I.Ty);
-    if (!Opts.PoisonEnded || T->isVoid() || isEmptyClass(T))
-      return nullptr;
-    TypeLayout L = T->isRecord() ? getBaseLayout(T->getRecordDecl())
-                                 : getLayout(T);
-    if (L.Size)
-      B.CreateMemSet(A, B.getInt8(0xAA), B.getInt64(L.Size),
-                     llvm::MaybeAlign(L.Align), /*isVolatile=*/true);
-    return nullptr;
-  }
+  case Op::Finish:
+    return poisonObject(A, F.getType(I.Ty)), nullptr;
 
   case Op::Return:
     if (I.Flags == kir::ReturnValue)
@@ -1734,6 +1731,20 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
 //===----------------------------------------------------------------------===//
 // Operations that need more than one instruction
 //===----------------------------------------------------------------------===//
+
+// An object ends in storage that stays. Nothing to do; with
+// -fpoison-ended-objects, garbage, so that a read after std::destroy_at
+// shows. Only the object's own bytes: as a base or a member, its tail
+// padding may hold the next member.
+void CodeGen::poisonObject(llvm::Value *Addr, QualType T) {
+  if (!Opts.PoisonEnded || T->isVoid() || isEmptyClass(T))
+    return;
+  TypeLayout L =
+      T->isRecord() ? getBaseLayout(T->getRecordDecl()) : getLayout(T);
+  if (L.Size)
+    B.CreateMemSet(Addr, B.getInt8(0xAA), B.getInt64(L.Size),
+                   llvm::MaybeAlign(L.Align), /*isVolatile=*/true);
+}
 
 llvm::GlobalValue::LinkageTypes
 CodeGen::staticLinkage(const StaticLocalRef &S) {

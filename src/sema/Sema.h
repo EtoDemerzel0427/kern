@@ -795,6 +795,12 @@ private:
   template <typename T, typename... ArgTs> T *makeTyped(ArgTs &&...Args) {
     return typedBody().make<T>(std::forward<ArgTs>(Args)...);
   }
+  /// The local variable O names, if it can be the result of a function that
+  /// returns a T, or null.
+  const VarDecl *returnedVariable(const Operand &O, QualType T);
+  /// At the end of a body: decides which variables are the result, and has
+  /// each "return v;" of another one move it.
+  void settleReturns();
   /// The statements that do something, as one block.
   hir::Block *typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts, llvm::SMLoc Loc);
 

@@ -1,0 +1,109 @@
+// "try" returns too, when there is no value: a variable that is there then is
+// not the result, and "return r;" moves it (spec §5.4). One declared after
+// it, or by it, is.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+
+import std;
+
+struct T {
+    int32_t n;
+    T(int32_t n) : n{n} {}
+    T(T&& o) : n{o.n} { std::println("move {}", n); }
+    ~T() { std::println("end {}", n); }
+};
+
+std::expected<int32_t, std::string> get(bool ok) {
+    if (ok) {
+        return 4;
+    }
+    return std::unexpected<std::string>{"no"};
+}
+
+using Result = std::expected<T, std::string>;
+
+Result before(bool ok) {
+    int32_t n = try get(ok);
+    Result r{T{n}};
+    std::println("made");
+    return r;
+}
+
+Result inside(bool ok) {
+    Result r{T{try get(ok)}};
+    std::println("made");
+    return r;
+}
+
+Result after(bool ok) {
+    Result r{T{1}};
+    std::println("made");
+    int32_t n = try get(ok);
+    r->n += n;
+    return r;
+}
+
+Result loop(int32_t k) {
+    for (int32_t i = 0; i < 2; i += 1) {
+        Result r{T{i}};
+        std::println("made");
+        if (i == k) {
+            return r;
+        }
+    }
+    int32_t n = try get(false);
+    return T{n};
+}
+
+int32_t main() {
+    std::println("{}", before(true)->n);
+    // CHECK: move 4
+    // CHECK-NEXT: end 4
+    // CHECK-NEXT: made
+    // CHECK-NEXT: 4
+    // CHECK-NEXT: end 4
+    std::println("{}", before(false).error());
+    // CHECK-NEXT: no
+    std::println("{}", inside(true)->n);
+    // CHECK-NEXT: move 4
+    // CHECK-NEXT: end 4
+    // CHECK-NEXT: made
+    // CHECK-NEXT: 4
+    // CHECK-NEXT: end 4
+    std::println("{}", inside(false).error());
+    // CHECK-NEXT: no
+    std::println("{}", after(true)->n);
+    // CHECK-NEXT: move 1
+    // CHECK-NEXT: end 1
+    // CHECK-NEXT: made
+    // CHECK-NEXT: move 5
+    // CHECK-NEXT: end 5
+    // CHECK-NEXT: 5
+    // CHECK-NEXT: end 5
+    std::println("{}", after(false).error());
+    // CHECK-NEXT: move 1
+    // CHECK-NEXT: end 1
+    // CHECK-NEXT: made
+    // CHECK-NEXT: end 1
+    // CHECK-NEXT: no
+    std::println("{}", loop(1)->n);
+    // CHECK-NEXT: move 0
+    // CHECK-NEXT: end 0
+    // CHECK-NEXT: made
+    // CHECK-NEXT: end 0
+    // CHECK-NEXT: move 1
+    // CHECK-NEXT: end 1
+    // CHECK-NEXT: made
+    // CHECK-NEXT: 1
+    // CHECK-NEXT: end 1
+    std::println("{}", loop(5).error());
+    // CHECK-NEXT: move 0
+    // CHECK-NEXT: end 0
+    // CHECK-NEXT: made
+    // CHECK-NEXT: end 0
+    // CHECK-NEXT: move 1
+    // CHECK-NEXT: end 1
+    // CHECK-NEXT: made
+    // CHECK-NEXT: end 1
+    // CHECK-NEXT: no
+    return 0;
+}
