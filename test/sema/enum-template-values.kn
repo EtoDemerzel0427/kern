@@ -4,16 +4,10 @@
 
 enum class Color : uint8_t { Red, Green = 5, Blue };
 enum class Size { Small, Large };
-struct Point { int32_t x; };
-using Real = double;
 using Count = uint16_t;
 
 template<Color C> struct Tagged { int32_t value; };
 template<Count N> struct Counted { };
-template<Point P> struct A { };
-// CHECK-DAG: :[[@LINE-1]]:10: error: a template parameter that is a value has an integer type, 'bool', 'char' or an enum, not 'Point'
-template<Real R> struct B { };
-// CHECK-DAG: :[[@LINE-1]]:10: error: a template parameter that is a value has an integer type, 'bool', 'char' or an enum, not 'double'
 template<Color C> int32_t get() { return int32_t(C); }
 template<Color C> int32_t read(const Tagged<C>& t) { return 1; }
 

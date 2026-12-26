@@ -22,7 +22,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 有意和 C++ 不同的
 
 - `b ? f : g`，`f` 有重载、`g` 只有一个类型时，按 `g` 挑 `f`（§4.3，ov-ternary）。C++ 拒绝。
-- **函数指针不能当模板的值实参**（§8.1）：ov-tmpl-value-arg、tf-template-value-arg。审第 13 章时一起定。
 - **函数模板没有特化**（§8.3），写一个重载：tf-specialization。
 - **`,`、`&&`、`||`、一元 `&`、`new`、`delete`、`co_await` 不能重载**（§5.6）：oper-comma、oper-logical、oper-unary-amp、oper-new-delete、oper-co-await。
 - 转换运算符不能用名字调用（`a.operator int32_t()`，§5.6）：oper-conversion-call。
@@ -34,7 +33,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 条目 | 规则 | 类别 | 例子和说明 |
 |---|---|---|---|
 | [over.over]/1 | 目标：初始化、赋值、参数、`return`、转换 | 同 | ov-init、ov-assign、ov-param、ov-return、ov-static-cast、ov-member-init、ov-array-init、ov-ctor-param |
-| /1 | 目标是模板的值参数 | 异 | ov-tmpl-value-arg |
+| /1 | 目标是模板的值参数 | 同 | ov-tmpl-value-arg、tf-template-value-arg（审 [temp.param] 时补上） |
 | /1 | 名字可以加 `&` 和括号 | 同 | ov-parens、ov-exact-type-only |
 | /2 | 类型要完全相同 | 同 | ov-no-match、ov-no-match-return-type、ov-exact-type-only、ov-top-level-const |
 | /3 | 函数模板按目标类型推导 | 同 | tf-init、tf-deduce、tf-partly-written、tf-param、tf-return、tf-value-param、tf-variadic |

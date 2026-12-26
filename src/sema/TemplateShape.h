@@ -44,7 +44,7 @@ class TypeRepr;
 struct Shape {
   enum Kind : uint8_t {
     /// A parameter of the template: Index is its position, Flag says it
-    /// is a value.
+    /// is a value, of the type Kids[0].
     Param,
     /// Index is the BuiltinTypeKind.
     Builtin,

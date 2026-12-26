@@ -534,7 +534,7 @@ qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
 - **没有捕获的 lambda 能隐式转成函数指针**（§6.1）。转换走的是 lambda 的转换运算符，和 C++ 一样算一次用户定义转换（§5.2）。
 - 函数指针类型可以导出、做模板实参、放进 `std::vector` 和 `std::optional`。指向没有导出的函数的指针可以交给别的模块调用。
 - **函数指针可以做常量**（§3.3、§10）：`constexpr Unary P = square;`、`constinit Unary F = square;`、类的成员（`constexpr Entry E{c"sq", square};`），也可以是编译期调用函数算出来的、lambda 转成的。指向不是 `constexpr` 的函数也行，只是编译期不能经由它调用。别的模块用到一个常量时拿的是它的值的一份拷贝（§3.3），所以常量指向的函数即使没有导出也保留外部符号；指向模板实例或 lambda 的 `operator()` 时，那个函数在拷贝所在的模块生成，和模板代码一样。别的模块的常量能直接调用：`ops::table(3)`（`test/modules/constexpr-lambda.kn`）。
-- **还没有**：成员函数当值用（静态的和有显式对象参数的除外，它们是普通函数指针；C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型，`int32_t S::* p` 这样的声明报一条错；报错提示改用 `[this](...) { return f(...); }`）；泛型 lambda 转成函数指针；函数指针当模板的值实参（§8.1 的值只能是整数、`bool`、`char`、枚举）。
+- **还没有**：成员函数当值用（静态的和有显式对象参数的除外，它们是普通函数指针；C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型，`int32_t S::* p` 这样的声明报一条错；报错提示改用 `[this](...) { return f(...); }`）；泛型 lambda 转成函数指针。
 
 实现上，函数名当值是一条 KIR 指令 `function`（被指函数的地址），经过指针的调用是 `call.indirect`，带上函数类型；调用约定和按名字调用完全相同（§15 的类类型调用约定），所以两边的参数属性（窄整数的符号扩展等）也一样。测试：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`，跨模块和增量：`test/modules/function-pointer.kn`。
 
@@ -2022,13 +2022,41 @@ void f(Ordered auto x);
 
 - 类模板、函数模板、别名模板、变量模板。
 - concepts、`requires` 子句、`requires` 表达式、简写的 `auto` 参数。
-- 非类型模板参数：整数、`bool`、`enum class`。实参可以是类的对象，经过它的 `implicit` 转换运算符变成参数的类型（`T<a>`、`T<A{4}>`），枚举的值也一样，和 C++ 的"转换后的常量表达式"一样（[expr.const]/12）。`类型{...}` 写在模板实参里时按值读。类类型的参数（C++20）还没有。
+- **值参数**（C++ 叫非类型模板参数）：能逐个成员比较的常量都可以。整数、`bool`、`char`、枚举；浮点数；指针（指向活到程序结束的对象、指向函数）和 `nullptr_t`；**类**：成员都是 `public`、都不是 `mutable`、类型又都在这个范围里，没有要运行的析构函数、虚函数、虚基类。`std::array` 可以，它的元素按这条规则算。细则在本节末尾。
+- 值实参可以是类的对象，经过它的 `implicit` 转换运算符变成参数的类型（`T<a>`、`T<A{4}>`），枚举的值也一样，和 C++ 的"转换后的常量表达式"一样（[expr.const]/12）。`类型{...}` 写在模板实参里时按值读。
 - `if constexpr`、`static_assert`。
 - 依赖名字的 `typename` 和 `template` 消歧义符。
 - **任何类型都能做模板实参**，包括 `void`、引用和函数类型，和 C++ 一样。模板拿它做了不允许的事（`T v;` 而 `T = void`），在模板里那一行报错，再加一条注释指出这个实例化是在哪里用到的。`std::vector<void>` 因此会报一串错（每个用到 `T&` 的成员各一条），这和 clang 差不多；C++ 标准库靠 concepts 先挡住，Kern 的 `std` 目前没有这样挡。
 - 模板里的声明（成员、参数、局部变量）不能和模板参数同名，和 C++ 一样报错（[temp.local]/6）。
 - **默认模板实参**：`template<typename T, typename D = default_delete<T>>`、`template<typename T, size_t N = 16>`。默认值可以用它前面的参数；有默认值的参数后面的参数也都要有（参数包除外，参数包不能有默认值）。类模板和别名模板少写的实参取默认值，`unique_ptr<Node>` 和 `unique_ptr<Node, default_delete<Node>>` 是同一个类。函数模板里，从实参推不出来的参数取默认值：`template<typename T, typename U = T> T exchange(T& obj, U&& value)` 用 `exchange(p, nullptr)` 调用时 `U` 是 `T`。默认值在模板所在的模块里解析，和使用的地方 import 了什么无关。全部参数都有默认值时仍然要写 `<>`：`buf<> b;`。
+- **没有名字的参数**：`template<typename, int32_t = 3> struct U`。函数模板里推不出来时，报错写成 `'(unnamed 1)'`，数字是第几个。
+- 参数不能和模板自己同名，别名模板的定义里不能写它自己（`template<typename T> using A = A<T>*;`），和 C++ 一样。
+- 模板只写一次，带着定义，写在哪里都能用（§2）。先声明、后定义报错。只有声明没有定义的函数模板可以用在不求值的地方（`decltype`、`sizeof`、`requires`），真的调用时报错。
 - 实现方式是单态化。相同的实例化在不同模块里会合并（LLVM 的 `linkonce_odr`）。
+
+**值参数的规则。** 一条规则管所有类型，而不是列一张类型的清单：两个实参相同，就是它们的值逐个成员相同（[temp.type]/2），所以能这样比较的类型都可以。
+
+```cpp
+struct Size { int32_t w; int32_t h; };
+template<Size S> struct Grid { std::array<char, S.w * S.h> cells; };
+
+using Deleter = void (*)(FILE*);
+template<Deleter D> struct Handle { ... ~Handle() { D(p); } };
+
+template<auto V> struct Constant { static constexpr auto value = V; };
+```
+
+- 浮点数按位比较：`0.0` 和 `-0.0` 是两个值，同一个 NaN 和它自己相同。和 C++ 一样。
+- 指针要指向全程序只有一个的东西：`constinit`、`constexpr` 变量，`static` 局部变量，它们的成员和元素，函数。字符串字面量不行，因为两个内容相同的字面量是不是同一个地址不一定；把字符放进类里（`std::array<char, N>`）。函数名有重载时按参数的类型挑（§4.3）。
+- **类类型的参数是一个 `const` 对象**，整个程序里每个值只有一个，哪个模块、哪个优化级别都一样，`&p` 可以取地址、可以比较。`decltype(p)` 是 `P`，不带 `const`。别的类型的参数是值，没有地址。
+- `template<auto V>` 的类型由实参决定；`auto*` 要求是指针；`Small auto V` 要求类型满足 `Small`；`auto... Vs` 里每个值可以是不同的类型。`auto V` 和 `int32_t N` 的偏特化同时匹配时，`int32_t N` 更特殊。
+- 函数指针的类型要先起名字：`using Fn = int32_t (*)(int32_t); template<Fn F>`。`template<int32_t (*F)(int32_t)>` 这种把名字夹在类型中间的写法，Kern 在哪里都没有（§4.3）。
+- **引用不行，写指针**。`template<int32_t& R>` 和 `template<int32_t* P>` 能做的事一样，而 `f<g>` 看不出传的是 `g` 的值还是 `g` 本身，`f<&g>` 看得出来。报错会提示改法。
+- 有虚函数的类不行：它的析构函数自动是虚的（§5.7），C++ 里析构函数不是虚的那些可以。
+- 捕获了变量的 lambda 不行（成员不公开），没有捕获的可以，和 C++ 一样。
+- 类型在写模板的地方检查，依赖别的参数时（`template<typename T, T V>`）在给出实参时检查。报错说明是哪个成员不行。
+- 和 C++ 一样没有：成员是私有的类、`std::string` 这种要析构的类。**还没有**：省略模板实参的类（`template<Str S>`，其中 `Str` 是类模板；写 `template<size_t N, Str<N> S>`，或者 `template<auto S>`）、`template<decltype(auto) V>`。
+- 测试：`test/codegen/run-template-value-objects.kn`、`test/sema/template-value-objects.kn`、`test/modules/template-value-objects.kn`、`test/audit/temp-param.kn`。
 
 ### 8.2 去掉的部分
 
@@ -2037,7 +2065,7 @@ void f(Ordered auto x);
 | SFINAE：签名替换失败时不报错，而是把这个候选移除 | 替换失败直接报错。要按条件启用候选，用 `requires` |
 | `std::enable_if` | `requires` |
 | 函数模板特化 | 重载 |
-| 模板模板参数 | 暂不支持 |
+| 模板模板参数 | 传做好的类型（`typename Box`，用的时候给 `Box<int32_t>`），报错会这样提示 |
 | 递归模板元编程 | `constexpr` 函数（§10） |
 
 ### 8.3 全特化（customization point）和偏特化
@@ -2160,7 +2188,7 @@ int32_t zip(pair<As, Bs>... ps); // 每个实参给 As、Bs 各一个元素
 - 类模板、别名模板、变量模板的主模板只能有一个包，并且必须是最后一个模板参数（偏特化见 §8.6），和 C++ 一样。
 - 函数模板里包后面的参数，如果既没有默认值，函数参数里也没有能推出它的地方（只出现在 `typename B::type`、`decltype` 里不算），在声明处就报错："template parameter 'B' comes after the parameter pack 'As', so it cannot be written in a call; ..."（`test/sema/packs-anywhere.kn`）。C++ 规定这种模板不合法（[temp.param]/14），clang 和 GCC 收下声明，到每次调用时才失败。
 - `auto... args` 是 `template<typename... Ts>` 加 `Ts... args` 的简写，和 C++ 一样；`Small auto... args` 要求每个实参都满足 `Small`。函数、成员函数、lambda 都可以。
-- 带约束的包（`template<Small... Ts>`）还没有，约束写成 `requires (Small<Ts> && ...)`。
+- 带约束的包 `template<Small... Ts>`：每个元素都要满足 `Small`，和 `requires (Small<Ts> && ...)` 一样。`auto... Vs` 是一包类型各不相同的值。
 - 展开只能出现在上面三个地方，外加成员包的初始化（`elems{vs}...`，见下面）、基类列表和类里的 `using` 声明（见下面），以及 lambda 的捕获（§6.1）。
 
 **和 C++ 不同的地方：**
@@ -2246,15 +2274,16 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 
 已经有的：
 
-- 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`）：值的类型只能是整数类型、`bool`、`char` 或 `enum class`。
+- 类模板和函数模板。参数是类型（`typename T` 或 `class T`），或者是值（`size_t N`、`bool Flag`、`Size S`、`auto V`），值的类型见 §8.1。
 - 值实参是常量表达式（§10）：`Ring<int32_t, 4>`、`Ring<int32_t, two * 4>`。和 C++ 一样，实参在第一个不在括号里的 `>`、`>>`、`>=` 处结束（[temp.names]/4），这三个要加括号：`Ring<int32_t, (16 >> 2)>`、`g_<(N > 3)>`。别的运算符都不用：`g_<N % 2 == 1>`、`g_<N != 0 && N < 10>`、`n_<N == 0 ? 5 : N << 1>`，默认值 `bool B = N < 4 || N == 9` 也一样。`N < 4` 里的 `<` 是小于号，因为 `N` 是值参数（模板参数表里写在内建类型后面的名字）；整数字面量和 `)` 后面的 `<` 也是小于号。以前实参只读到二元运算的一部分，`==`、`&&`、`?:` 都要加括号（`test/codegen/run-template-arg-values.kn`）。值相同的实参得到同一个类，不管是怎么写出来的。实参要能隐式转换成参数的类型，`Ring<int32_t, -1>` 在参数是 `size_t` 时报错。
-- **值参数的类型可以是 `enum class`**：`template<Color C> struct Tagged`、`template<gfx::Color C> ...`，也可以写成别名。实参是这个枚举的常量表达式：一个名字（`Tagged<Color::Red>`），或者转换过来的整数（`Tagged<Color(6)>`，值不要求是某个名字）。和别处一样没有隐式转换，`Tagged<1>` 报错。值相同就是同一个类，`Tagged<Color(5)>` 和 `Tagged<Color::Green>` 在 `Green` 是 5 时是同一个。模板里 `C` 是这个枚举的常量，可以用在 `switch`、`if constexpr` 和 `case` 里。符号名里是枚举的名字加上存储的数：`6TaggedIL5Color5EE`。报错信息里写名字（`Tagged<Color::Green>`），没有对应名字的值写成 `Tagged<Color(7)>`。参数的类型按模板所在的模块解释，使用它的模块不需要 import 那个枚举所在的模块。类类型的值参数没有。
-- **值参数的类型可以是它前面的类型参数**：`template<typename T, T V>`、`template<typename T, T... Is>`（`std::integer_sequence`，§4.5）。类型要等前面的实参定下来才知道，所以在用的地方检查：`constant<double, 1>` 报 "template parameter 'V' of 'constant' would be a value of type 'double'"。推导时和 C++ 一样，从 `seq<T, Is...>` 同时推出 `T` 和 `Is`，推出来的值的类型要和推出来的 `T` 一致，`template<typename T, T... Is> f(seq<int64_t, Is...>, T)` 用 `int32_t` 调用时不算候选。测试：`test/codegen/run-template-value-types.kn`（输出和 clang、GCC 一样）、`test/sema/template-value-types.kn`。
+- **值参数的类型可以是 `enum class`**：`template<Color C> struct Tagged`、`template<gfx::Color C> ...`，也可以写成别名。实参是这个枚举的常量表达式：一个名字（`Tagged<Color::Red>`），或者转换过来的整数（`Tagged<Color(6)>`，值不要求是某个名字）。和别处一样没有隐式转换，`Tagged<1>` 报错。值相同就是同一个类，`Tagged<Color(5)>` 和 `Tagged<Color::Green>` 在 `Green` 是 5 时是同一个。模板里 `C` 是这个枚举的常量，可以用在 `switch`、`if constexpr` 和 `case` 里。符号名里是枚举的名字加上存储的数：`6TaggedIL5Color5EE`。报错信息里写名字（`Tagged<Color::Green>`），没有对应名字的值写成 `Tagged<Color(7)>`。参数的类型按模板所在的模块解释，使用它的模块不需要 import 那个枚举所在的模块。
+- **值参数的类型可以是它前面的类型参数**：`template<typename T, T V>`、`template<typename T, T... Is>`（`std::integer_sequence`，§4.5）。类型要等前面的实参定下来才知道，所以在用的地方检查：`constant<std::string, x>` 报 "a template parameter cannot be a value of type 'std::string': that is a class with a destructor to run"。推导时和 C++ 一样，从 `seq<T, Is...>` 同时推出 `T` 和 `Is`，推出来的值的类型要和推出来的 `T` 一致，`template<typename T, T... Is> f(seq<int64_t, Is...>, T)` 用 `int32_t` 调用时不算候选。测试：`test/codegen/run-template-value-types.kn`（输出和 clang、GCC 一样）、`test/sema/template-value-types.kn`。
 - 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。
 - 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。嵌套很深时（每层都经过别名模板、成员函数），编译器自己的栈可能先用完：剩下不到 1 MB 时，实例化换到一块新的 8 MB 栈上接着做（`llvm::runOnNewStack`，常量求值器已经这样做），所以 512 层到得了，不会崩溃（`test/sema/instantiation-depth.kn`）。clang 的做法相同。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
 - 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
   - 参数类型是类模板的实例（`const Box<T>&`）、实参是从一个 `Box` 派生的类时，从那个基类推导，和 C++ 一样（[temp.deduct.call]/4.3）。有两个不同的 `Box` 基类时推不出来，和 C++ 一样。
+  - 写出来的实参不合适时，这个模板不算候选，和 C++ 一样（[temp.arg.explicit]/3）：参数个数不对、该是类型却给了值，或者值不能转换成参数的类型。`f<'c'>()` 有 `template<int32_t N>` 和 `template<char C>` 两个时选后者。用到没有声明的名字仍然是错误。
   - 实参是一个类，它和它的基类都不是 `Box` 的实例时，推导失败，这个模板不算候选，和 C++ 一样：`get<0>(pair)` 不会去试 `get(tuple<Ts...>&)`，那个模板的返回类型也不会被生成出来。只有这一个候选时报 "'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one"。参数里用到的模板参数都是写出来的（`unbox<int32_t>(x)`）时不推导，实参照常转换，也和 C++ 一样。写出来的包元素只是包的开头，推导接着往后加，和 C++ 一样（[temp.arg.explicit]/9）：`template<typename... Ts> size_t n(list<Ts...>)` 调用 `n<int32_t>(list<int32_t, char>{})` 时 Ts 是 `<int32_t, char>`；实参和写出来的开头对不上（`n<int64_t>(...)`）时报 "the parameter pack 'Ts' of 'n' starts with <int64_t> as written, and this argument makes it <int32_t, char>"。
 - **偏特化可以有几个参数包**，和 C++ 一样，每个包从自己的实参推出来：`template<typename... As, typename... Bs> struct concat<list<As...>, list<Bs...>>`。包后面还可以有别的参数（`template<typename... As, typename C> struct S<list<As...>, C>`）；几个包也可以一起展开（`list<pair_<As, Bs>...>`，元素一一对应）；变量模板的偏特化也一样。包不能从后面还有实参的 `...` 推出来（`S<list<As..., Bs...>>` 报错），和 C++ 一样。主模板、别名模板的包仍然只能是最后一个参数；函数模板见 §8.5。
   - 实现：偏特化自己的实参还是一个平铺的列表，不在最后的包在元素前面多放一个长度（`Sema::argsByParam`），只有一个包的模板布局不变。实例化时按名字给每个包算长度（`PackSizes`），所以 `As... as; Bs... bs;` 这样的成员也对。比较哪个偏特化更特殊时，每个包按名字分别对应。
@@ -2325,7 +2354,7 @@ h.get<int8_t>();                          // 写出模板实参
 - 在类模板里，成员模板既能用自己的参数，也能用类的参数：签名、函数体、默认模板实参、`requires` 子句里都可以写 `T`（`template<typename U = T> requires Small<U>`）。`Args&&` 里 `Args` 是成员模板自己的参数，所以是转发引用；写成 `T&&` 而 `T` 是类的参数时只收右值，和 C++ 一样。参数包可以是成员模板自己的（`Args&&... args`），也可以是类的（`template<typename F> int32_t call(F f, Ts... rest)`），后者的长度由类决定，不从实参推导。
 - 成员模板的参数不能和类的参数同名（C++ 也不允许）。
 - 调用：`o.f(x)`、`p->f(x)`，在成员函数里直接写 `f(x)`。同名的普通成员函数和成员模板一起参加重载决议，规则和函数模板一样：每个模板先推导，推导不出来的不算候选；实参对两个候选一样合适时普通函数优先，两个都是模板时选更特殊的。运算符和 `operator()` 也可以是成员模板，`a == b` 和 `f(x)` 照常找得到它们。
-- 写出模板实参：`o.f<int32_t>(x)`；静态成员函数模板写 `S::f<3>(x)`、`Box<T>::make<U>(x)`。解析器不知道 `o` 的类型，所以按名字决定 `.f` 后面的 `<` 是不是模板实参：`f` 是本文件或者导入的模块里某个模板的名字，后面又读得成模板实参，就是；否则是小于号。C++ 在 `o` 的类型依赖模板参数时要求写 `o.template f<int32_t>(x)`，Kern 不要求，写了也可以。代价：数据成员和某个模板同名时，`o.x < a > (b)` 这样连着比较的写法会被读成调用；Kern 里 `bool` 不能和数比大小，这种写法几乎不会是有意的。给不是模板的成员函数写模板实参报错。
+- 写出模板实参：`o.f<int32_t>(x)`；静态成员函数模板写 `S::f<3>(x)`、`Box<T>::make<U>(x)`。解析器不知道 `o` 的类型，所以按名字决定 `.f` 后面的 `<` 是不是模板实参：`f` 是本文件或者导入的模块里某个类的成员模板的名字，后面又读得成模板实参，就是；否则是小于号。C++ 在 `o` 的类型依赖模板参数时要求写 `o.template f<int32_t>(x)`，Kern 不要求，写了也可以。代价：数据成员和某个类的成员模板同名时，`o.x < a && b > (c)` 会被读成 `o.x<a && b>(c)`，也就是一次调用；报错会说明，并提示写成 `(o.x) < a`。不带 `o.` 的 `x < y` 没有这个问题：`x` 是这个类自己的数据成员时就是小于号，哪怕有个全局的模板也叫 `x`。给不是模板的成员函数写模板实参报错。
 - 实例化和函数模板一样：在调用它的模块里做，符号是 `linkonce_odr`。类模板的每个实例各有一份成员模板（`vector<int32_t>::emplace_back` 和 `vector<string>::emplace_back` 的实例分开记），语法树共用。符号名依次是类、名字、模板实参、参数：`ds::Slot<Point>::emplace<int32_t, int32_t>(int32_t&&, int32_t&&)` 是 `_KN2ds_4SlotI5PointE7emplaceIJi32i32EE.xi32.xi32`。成员模板的函数体里调用的私有成员函数、没有导出的函数，别的模块因此也要调用得到，它们的符号保留（§2.7，`test/modules/member-templates.kn`）。
 - 增量编译（§2.4）：成员模板的函数体由调用它的模块编译，所以算类的接口：改它会让用到这个类的模块重编，不是模板的类也一样。普通成员函数的函数体不算。
 - 函数体里的错误后面跟着 "'Log::add' is used here"，一路指回调用的地方，和类模板的成员函数一样。
@@ -2492,7 +2521,6 @@ concept 的名字在它的定义（`;`）之后才有，所以定义里用到自
 
 **还没有的：**
 
-- 普通构造函数后面的 `requires`（"`T` 满足某个条件时才有这个构造函数"）。析构函数、拷贝和移动操作后面的已经有了，见下面。
 - `requires` 子句里的名字要已经声明过：解析器要知道 `Name<` 后面是模板实参还是小于号，而它只认得本文件和导入模块里声明的模板名。
 
 **特殊成员函数上的 `requires`。** 类模板的析构函数、拷贝构造、移动构造、拷贝赋值、移动赋值后面可以写 `requires`。条件不成立时，这个函数**不是这个实例的成员**；如果五个都因此不在了，这个类就和什么都没写一样，由编译器生成（§5.4）。`std::optional` 就是这样写的：

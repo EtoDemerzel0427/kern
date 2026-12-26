@@ -87,14 +87,18 @@ const ShapeBuilder::Env &ShapeBuilder::paramsOf(const TemplateDecl *T) {
   if (Slot)
     return *Slot;
   Slot = std::make_unique<Env>();
+  Env &Names = *Slot; // the map may grow below
   for (size_t I = 0; I != T->getParams().size(); ++I) {
     Shape P;
     P.K = Shape::Param;
     P.Index = unsigned(I);
-    P.Flag = T->getParams()[I].ValueType != nullptr;
-    (*Slot)[T->getParams()[I].Name].Shapes.push_back(intern(std::move(P)));
+    if (const TypeRepr *Ty = T->getParams()[I].ValueType) {
+      P.Flag = true;
+      P.Kids.push_back(of(Ty, Names, T->getModule(), T->getFile()));
+    }
+    Names[T->getParams()[I].Name].Shapes.push_back(intern(std::move(P)));
   }
-  return *Slot;
+  return Names;
 }
 
 const Shape *ShapeBuilder::of(const TypeRepr *R, const TemplateDecl *T) {

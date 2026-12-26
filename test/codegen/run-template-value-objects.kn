@@ -1,0 +1,143 @@
+// Template parameters that are values of any type whose values can be
+// compared member by member (spec §8.1): functions, pointers,
+// floating-point numbers, classes, "auto". A parameter of a class type is
+// one const object for the program. The output is the same as clang's.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+import std;
+
+using Fn = int32_t (*)(int32_t);
+int32_t inc(int32_t x) { return x + 1; }
+int32_t twice(int32_t x) { return x * 2; }
+double inc(double x) { return x; }
+
+template <Fn... Fs>
+int32_t pipe(int32_t x) {
+    ((x = Fs(x)), ...);
+    return x;
+}
+
+// A deleter without a member for it.
+struct File { int32_t id; };
+void close_file(File* f) { std::println("close {}", f->id); }
+template <typename T, auto D>
+class Handle {
+    T* p;
+
+public:
+    Handle(T* q) : p{q} {}
+    ~Handle() { D(p); }
+};
+
+constinit int32_t hits = 0;
+struct Pair { int32_t a; int32_t b; };
+constinit Pair both{1, 2};
+constinit std::array<int32_t, 3> list{3, 4, 5};
+template <int32_t* P>
+int32_t bump() { return ++*P; }
+
+template <double Scale>
+double scaled(double x) { return x * Scale; }
+
+struct Size {
+    int32_t w;
+    int32_t h;
+    constexpr int32_t area() const { return w * h; }
+};
+template <Size S>
+struct Grid {
+    std::array<char, size_t(S.area())> cells{};
+    static const Size* where() { return &S; }
+    static constexpr const int32_t* height = &S.h;
+};
+template <Size S>
+int32_t width(const Grid<S>&) { return S.w; }
+
+// A name as a template argument.
+template <size_t N>
+struct Text { std::array<char, N> chars; };
+template <size_t N, Text<N> T>
+struct Tag {
+    static void show() {
+        for (char c : T.chars)
+            std::print("{}", c);
+        std::println("");
+    }
+};
+
+template <typename T>
+concept Small = sizeof(T) <= 4;
+template <auto V>
+int32_t kind() { return 1; }
+template <Small auto V>
+int32_t kind() { return 2; }
+
+template <auto... Vs>
+struct List {};
+template <auto... Vs>
+size_t count(List<Vs...>) { return sizeof...(Vs); }
+
+template <typename T>
+struct Which { static constexpr int32_t value = 0; };
+template <auto V>
+struct Constant {};
+template <auto V>
+struct Which<Constant<V>> { static constexpr int32_t value = 1; };
+template <int32_t N>
+struct Which<Constant<N>> { static constexpr int32_t value = 2; };
+
+// Parameters without a name; a pack with a constraint.
+template <typename, int32_t = 3>
+struct Unnamed {};
+template <Small... Ts>
+size_t smalls(Ts...) { return sizeof...(Ts); }
+
+// The name of a member is not the function template of that name.
+template <typename T>
+int32_t total(T) { return 0; }
+struct Sum {
+    bool below(int32_t x) const { return total < x && x > (0); }
+    int32_t total;
+};
+
+template <const Pair* P>
+int32_t second() { return P->b; }
+template <Pair P>
+int32_t through() { return second<&P>() * 10 + P.a; }
+
+int32_t main() {
+    // CHECK: 9 8
+    std::println("{} {}", pipe<inc, twice, inc>(3), pipe<&twice>(4));
+    static_assert(!std::is_same_v<Handle<File, close_file>, Handle<File, nullptr>>);
+    {
+        File f{7};
+        Handle<File, close_file> h{&f};
+        // CHECK-NEXT: open
+        // CHECK-NEXT: close 7
+        std::println("open");
+    }
+    static int32_t local = 40;
+    // CHECK-NEXT: 1 2 3 5 41
+    std::println("{} {} {} {} {}", bump<&hits>(), bump<&hits>(), bump<&both.b>(), bump<&list[1]>(), bump<&local>());
+    // CHECK-NEXT: 3.75
+    std::println("{}", scaled<1.5>(2.5));
+
+    Grid<Size{2, 3}> g;
+    constexpr Size same{.w = 2, .h = 3};
+    static_assert(std::is_same_v<Grid<same>, decltype(g)>);
+    static_assert(!std::is_same_v<Grid<same>, Grid<Size{3, 2}>>);
+    static_assert(!std::is_same_v<Constant<0.0>, Constant<-0.0>>);
+    // CHECK-NEXT: 6 2 true 3
+    std::println("{} {} {} {}", g.cells.size(), width(g), g.where() == Grid<same>::where(), *g.height);
+    // CHECK-NEXT: kern
+    Tag<4, Text<4>{std::array<char, 4>{'k', 'e', 'r', 'n'}}>::show();
+    // CHECK-NEXT: 1 2 3
+    std::println("{} {} {}", kind<int64_t{1}>(), kind<'a'>(), count(List<1, 'b', true>{}));
+    // CHECK-NEXT: 0 1 2
+    std::println("{} {} {}", Which<int32_t>::value, Which<Constant<'a'>>::value, Which<Constant<3>>::value);
+    static_assert(std::is_same_v<Unnamed<char>, Unnamed<char, 3>>);
+    // CHECK-NEXT: 2 true
+    std::println("{} {}", smalls('a', 1), Sum{1}.below(2));
+    // CHECK-NEXT: 21 43
+    std::println("{} {}", through<Pair{1, 2}>(), through<Pair{3, 4}>());
+}

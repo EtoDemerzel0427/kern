@@ -797,16 +797,24 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
     return noteQualifiedUse(
         Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc, rangeFrom(Start)));
   }
+  // "T::template make<int32_t>(x)": the word is allowed, not needed.
+  bool SaysTemplate = tryConsume(tok::kw_template);
   if (cur().isNot(tok::identifier)) {
     errorAtCur("expected a name after '::'");
     return nullptr;
   }
   Token Name = consume();
+  if (SaysTemplate && cur().isNot(tok::less)) {
+    errorAtCur("expected template arguments after 'template " + Name.getText() +
+               "'");
+    return nullptr;
+  }
   // "Box::make<int32_t>(x)", "&Box::make<int32_t>": as in "o.get<0>()".
   llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
-  bool HasTemplateArgs = cur().is(tok::less) &&
-                         isMemberTemplateName(Name.getText()) &&
-                         templateArgsLength(0) != 0;
+  bool HasTemplateArgs =
+      SaysTemplate ||
+      (cur().is(tok::less) && isMemberTemplateName(Name.getText()) &&
+       templateArgsLength(0) != 0);
   if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
     return nullptr;
   auto *E = Ctx.create<EnumeratorExpr>(Type, Name.getText(),
@@ -1079,7 +1087,28 @@ Expr *Parser::parseConstraintClause() {
     // "requires requires(T v) { v.f(); }"
     if (cur().is(tok::kw_requires))
       return parseRequiresExpr();
-    return parsePrimary();
+    auto NeedsParens = [&](llvm::SMLoc Loc) {
+      error(Loc, "in a requires-clause, put this in parentheses, as in "
+                 "'requires (sizeof(T) > 4)'; without them it is only a "
+                 "concept, a constant, a 'requires' expression, and those "
+                 "with '&&' and '||' between them");
+      return nullptr;
+    };
+    llvm::SMLoc Start = cur().getLocation();
+    if (cur().isOneOf(tok::exclaim, tok::kw_sizeof, tok::minus, tok::tilde))
+      return NeedsParens(Start);
+    Expr *E = parsePrimary();
+    if (!E)
+      return nullptr;
+    // "requires N > 4", "requires fits(T{})". What a lambda has behind its
+    // clause, "requires C<T> (T x)", is no call.
+    auto *Name = llvm::dyn_cast<DeclRefExpr>(E);
+    std::optional<BinaryOpInfo> Op = getBinaryOpInfo(cur().getKind());
+    if ((Op && Op->Op != BinaryOp::LogicalAnd &&
+         Op->Op != BinaryOp::LogicalOr) ||
+        (Name && !Name->hasTemplateArgs() && cur().is(tok::l_paren)))
+      return NeedsParens(Start);
+    return E;
   };
   auto And = [&]() -> Expr * {
     Expr *LHS = Primary();
@@ -1325,7 +1354,11 @@ Expr *Parser::parsePrimary() {
                                          llvm::ArrayRef<Expr *>(),
                                          rangeFrom(Start));
     }
-    if (isTypeName(cur()) || isTypeNameBeforeColons(cur(), peek())) {
+    // A data member x hides a class template x in "x < y".
+    bool IsMember = !peek().isOneOf(tok::l_brace, tok::coloncolon) &&
+                    llvm::is_contained(MemberNames, cur().getText());
+    if ((isTypeName(cur()) && !IsMember) ||
+        isTypeNameBeforeColons(cur(), peek())) {
       // A class name in an expression starts a value of that class.
       llvm::StringRef TypeName = consume().getText();
       // "Ts...[I]{}", "Ts...[I](x)": a value of one element of a pack of
@@ -1419,10 +1452,16 @@ Expr *Parser::parsePrimary() {
       return parseQualifiedPrimary(Q, Start);
     llvm::StringRef Name = consume().getText();
     // "max<int32_t>(a, b)": the name of a function template followed by
-    // '<' always starts template arguments.
+    // '<' starts template arguments. Not where nothing closes them and no
+    // type follows: "x < y" with a member x of a base of the class around,
+    // which is not known here.
     llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
-    bool HasTemplateArgs = cur().is(tok::less) && !isLocalName(Name) &&
-                           (IsUsedFn || isTemplateName("", Name));
+    bool HasTemplateArgs =
+        cur().is(tok::less) && !isLocalName(Name) &&
+        !llvm::is_contained(MemberNames, Name) &&
+        (IsUsedFn || isTemplateName("", Name)) &&
+        (templateArgsLength(0) != 0 || typeNameLength(1) != 0 ||
+         peek(1).isNot(tok::identifier));
     if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
       return nullptr;
     auto *Ref =
@@ -1885,9 +1924,7 @@ Expr *Parser::parseLambda() {
   if (cur().is(tok::less)) {
     llvm::SMLoc Less = consume().getLocation();
     llvm::SmallVector<llvm::StringRef, 2> TypeParams;
-    // Packs anywhere, as for a function template; checked below.
-    if (!parseTemplateParams(Less, Params, TypeParams, Requires,
-                             /*ManyPacks=*/true))
+    if (!parseTemplateParams(Less, Params, TypeParams, Requires))
       return nullptr;
     TemplateParams.append(TypeParams.begin(), TypeParams.end());
     for (const TemplateParam &P : Params)

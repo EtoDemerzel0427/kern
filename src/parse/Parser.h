@@ -51,7 +51,8 @@ public:
     /// The names declared with "template<...>" in front, and functions
     /// with 'auto' among their parameters. The parser has to know them to
     /// read the '<' after one as the start of template arguments rather
-    /// than as "less than". A class template is among the types as well.
+    /// than as "less than". A class template is among the types as well,
+    /// and a member template of a class a second time as ".name".
     std::vector<std::string> Templates;
     /// "struct Circle : Shape": the types declared in Shape are types of
     /// Circle too. Derived is the path of the class, Scope the path of the
@@ -291,14 +292,16 @@ private:
   Decl *parseTemplateDecl();
   /// "<typename T, size_t N>" after 'template<': the parameters, as type
   /// names from where each is written. False after an error.
-  /// ManyPacks: a pack need not be last, which the caller checks once it
-  /// knows what is declared: checkPacksDeducible for a function,
-  /// checkPacksLast for anything but a partial specialization.
+  /// Which of them can be packs, or go without a default, depends on what
+  /// is declared, and the caller checks it: checkPacksDeducible for a
+  /// function, checkParamOrder for anything but a partial specialization.
   bool parseTemplateParams(llvm::SMLoc Start,
                            llvm::SmallVectorImpl<TemplateParam> &Params,
                            llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
-                           Expr *&ParamConstraints, bool ManyPacks = false);
-  bool checkPacksLast(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);
+                           Expr *&ParamConstraints);
+  /// Every argument can be written: a pack comes last, and behind a default
+  /// all have one.
+  bool checkParamOrder(llvm::SMLoc Start, llvm::ArrayRef<TemplateParam> Params);
   /// For a function template F: every parameter after a pack can be
   /// worked out from F's parameters or has a default.
   bool checkPacksDeducible(llvm::SMLoc Start,
@@ -684,6 +687,14 @@ private:
   /// Whether a member written "o.name" can be a member function template:
   /// a template of this name is declared in some module this file sees.
   bool isMemberTemplateName(llvm::StringRef Name) const;
+  /// Whether any template this file can see has this name.
+  bool isAnyTemplateName(llvm::StringRef Name) const;
+  /// The data members of the classes around that have the name of a
+  /// template: in "x < y" in a member function x is the member, which may
+  /// be declared further down.
+  llvm::SmallVector<llvm::StringRef, 2> MemberNames;
+  /// Adds those of the class whose body begins here.
+  void noteDataMembers();
   /// The parameters of the template being parsed. They are type names.
   llvm::SmallVector<llvm::StringRef, 2> TemplateParams;
   /// The enums declared in the blocks being parsed, innermost last. A
@@ -881,6 +892,12 @@ private:
   bool parseConceptName(ConceptName &Out);
   /// "Name<Param, Args...>"
   Expr *makeConceptCheck(const ConceptName &C, llvm::StringRef Param);
+  Expr *makeConceptCheck(const ConceptName &C, TypeRepr *Asked);
+  /// What a concept in front of template parameter P requires: "C<T>", for
+  /// "C auto V" "C<decltype(V)>", for a pack "(C<Ts> && ...)".
+  Expr *makeParamConstraint(const ConceptName &C, const TemplateParam &P);
+  /// "(Check && ...)"
+  Expr *makeForEach(Expr *Check, llvm::StringRef Pack);
   /// A && B, either of which may be null.
   Expr *makeConjunction(Expr *A, Expr *B);
   /// Set when the first half of a ">>" token has closed template

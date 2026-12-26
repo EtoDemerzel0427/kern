@@ -1,0 +1,5 @@
+import geo;
+
+export geo::Grid<geo::Size{2, 3}> make() { return geo::Grid<geo::Size{2, 3}>{}; }
+export const geo::Size* where() { return geo::Grid<geo::small>::size(); }
+export int32_t twice(geo::Size s) { return 2 * s.w; }

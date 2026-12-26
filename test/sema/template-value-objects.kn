@@ -1,0 +1,73 @@
+// Template parameters that are values: the types they can have, and what
+// an argument can be (spec §8.1).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+
+class Hidden { int32_t x; };
+struct Changing { mutable int32_t x; };
+struct Owner { std::string s; };
+struct Inner { Hidden h; };
+struct Virtual { virtual void f() {} };
+struct Refers { int32_t& r; };
+struct Name { const char* s; };
+struct Size { int32_t w; };
+template <typename T> struct Box { T v; };
+constinit int32_t counter = 0;
+
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'Hidden': that is a class whose values cannot be compared from outside: its member 'x' is not public
+template<Hidden H> struct A1 {};
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'Changing': that is a class whose values can change: its member 'x' is 'mutable'
+template<Changing H> struct A2 {};
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'Owner': that is a class with a destructor to run
+template<Owner H> struct A3 {};
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'Inner': that is a class, and its member 'h' is a class whose values cannot be compared from outside: its member 'x' is not public
+template<Inner H> struct A4 {};
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'Virtual': that is a class with virtual functions
+template<Virtual H> struct A5 {};
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'Refers': that is a class, and its member 'r' is a reference
+template<Refers H> struct A6 {};
+// CHECK-DAG: [[#@LINE+1]]:10: error: a template parameter cannot be a value of type 'int32_t&': that is a reference; use a pointer, and '&x' as the argument
+template<int32_t& R> struct A7 {};
+template<Name N> struct Named {};
+template<const char* S> struct Str {};
+template<int32_t* P> struct Ptr {};
+template<Size S> struct Sized {};
+template<double D> struct Scaled {};
+template<auto* P> struct AnyPtr {};
+template<typename T, T V> struct Of {};
+template<typename> int32_t unnamed() { return 0; }
+template<Size S> void change() {
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: cannot assign to a const object
+    S.w = 1;
+}
+
+int32_t main() {
+    int32_t local = 1;
+    Size size{1};
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: a template argument cannot hold the address of a string literal
+    Named<Name{c"a"}> b1;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: a template argument cannot hold the address of a string literal
+    Str<c"a"> b2;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: a template argument has to be a constant, and computing it gives the address of 'local', a local variable
+    Ptr<&local> b3;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: a template argument has to be a constant, and computing it reads 'size'
+    Sized<size> b4;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: cannot pass a value of type 'int32_t' to a parameter of type 'double'
+    Scaled<1> b5;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: the template parameter is a pointer, and this argument is of type 'int32_t'
+    AnyPtr<3> b6;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: a template parameter cannot be a value of type 'std::string': that is a class with a destructor to run
+    Of<std::string, 1> b7;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: template parameter 'S' of 'Sized' is a value of type 'Size', but a type was given
+    Sized<Size> b8;
+    // CHECK-DAG: [[#@LINE+1]]:{{[0-9]+}}: error: template parameter '(unnamed 1)' of 'unnamed' cannot be worked out from the arguments
+    unnamed();
+    change<Size{1}>();
+    // CHECK-DAG: [[#@LINE+3]]:{{[0-9]+}}: error: cannot initialize a variable of type 'Sized<Size{1}>' with a value of type 'Sized<Size{2}>'
+    // CHECK-DAG: [[#@LINE+3]]:{{[0-9]+}}: error: cannot initialize a variable of type 'Ptr<&counter>' with a value of type 'int32_t'
+    // CHECK-DAG: [[#@LINE+3]]:{{[0-9]+}}: error: cannot initialize a variable of type 'Scaled<0.5>' with a value of type 'int32_t'
+    Sized<Size{1}> c1 = Sized<Size{2}>{};
+    Ptr<&counter> c2 = 1;
+    Scaled<0.5> c3 = 1;
+    return 0;
+}

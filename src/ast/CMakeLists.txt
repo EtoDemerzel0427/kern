@@ -5,6 +5,7 @@ add_library(kernAST
   ASTDumper.cpp
   Interface.cpp
   Mangle.cpp
+  TemplateValue.cpp
   Type.cpp)
 target_link_libraries(kernAST PUBLIC kernBasic kernLex)
 kern_link_llvm(kernAST support)

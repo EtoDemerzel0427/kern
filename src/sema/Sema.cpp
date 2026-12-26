@@ -204,6 +204,21 @@ void Sema::declare(Decl *D) {
       Diags.getSourceMgr().FindBufferContainingLoc(Later) ==
           Diags.getSourceMgr().FindBufferContainingLoc(Earlier))
     std::swap(Later, Earlier);
+  // "template<typename T> struct A;" and the definition.
+  auto OnlyDeclared = [](const Decl *D) {
+    const auto *T = dyn_cast<TemplateDecl>(D);
+    return T && T->isClassTemplate() &&
+           !cast<RecordDecl>(T->getPattern())->isDefined();
+  };
+  if (isa<TemplateDecl>(D) && isa<TemplateDecl>(It->second) &&
+      (OnlyDeclared(D) || OnlyDeclared(It->second))) {
+    error(Later, "'" + D->getName() +
+                     "' is declared twice; a template is "
+                     "written once, with its definition, and can be used "
+                     "before it");
+    note(Earlier, "the other declaration is here");
+    return;
+  }
   error(Later, "redefinition of '" + D->getName() + "'");
   note(Earlier, "previous definition is here");
 }
@@ -1260,6 +1275,9 @@ QualType Sema::decltypeOf(const Operand &O) {
     const ClosureCapture *Cap = C ? C->find(F) : nullptr;
     return Cap && Cap->Declared ? Cap->Declared : F->getType();
   }
+  // "decltype(p)" with "template<P p>": P, although p names a const object.
+  if (llvm::isa_and_present<ConstantDecl>(N.D))
+    return O.type().withoutConst();
   return O.isPlace() ? Ctx.getReferenceType(O.type(), O.isXValue()) : O.type();
 }
 
@@ -1583,6 +1601,19 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
     finishClass(E);
   EarlyClasses.clear();
   computeLinkage(M);
+  // "template<Point P>": whether a Point can be told from another one.
+  forEachDecl([&](Decl *D) {
+    llvm::ArrayRef<TemplateParam> Params;
+    if (const auto *T = dyn_cast<TemplateDecl>(D))
+      Params = T->getParams();
+    else if (const auto *C = dyn_cast<ConceptDecl>(D))
+      Params = C->getParams();
+    for (const TemplateParam &P : Params)
+      if (QualType Ty; P.ValueType && !P.TypeNamesParam &&
+                       (Ty = valueParamType(P, D)) && Ty->isRecord() &&
+                       !checkValueParamType(P, Ty, P.ValueType->getRange()))
+        ValueParamTypes[&P] = {}; // reported once
+  });
 
   // What the modules importing this one can see is complete from here
   // on; only function bodies are left, and they are private to the module.
@@ -1859,12 +1890,12 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
                              "and has no default value");
       R->setInvalid();
     } else if (Ty) {
-      std::optional<uint64_t> N = checkValueArg(
-          F->getBound(), Ctx.getBuiltinType(BuiltinTypeKind::Size));
-      if (N)
-        F->setType(Ctx.getArrayType(Ty, *N));
-      else
+      TemplateArg N = checkValueArg(F->getBound(),
+                                    Ctx.getBuiltinType(BuiltinTypeKind::Size));
+      if (N.isNull())
         R->setInvalid();
+      else
+        F->setType(Ctx.getArrayType(Ty, N.Value));
     }
   }
 }
@@ -7709,6 +7740,10 @@ void Sema::keepFunctionsOfConstants(ModuleDecl &M) {
     Keep(V->getValue());
     Keep(V->getTemporaryValue());
   };
+  // What is made from a template for the address of a function calls it
+  // from whatever module uses it.
+  for (const auto &Entry : Ctx.getTemplateValues())
+    Keep(Entry.second->Value);
   forEachDecl([&](Decl *D) {
     if (auto *V = dyn_cast<VarDecl>(D)) {
       KeepVar(V);

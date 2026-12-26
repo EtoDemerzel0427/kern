@@ -146,6 +146,7 @@ struct Allocation {
   /// Or a constant object without a name made from this value
   /// (Op::ConstObject, ConstValue::Object).
   const ConstValue *Unnamed = nullptr;
+  QualType UnnamedType;
   /// Var's value is being worked out: the computation is the one that
   /// gives it. Its address can be taken, as in C++ ("constexpr Node n{&n};"),
   /// but there is nothing to read yet.
@@ -1317,9 +1318,8 @@ bool Interp::fromConstValue(const ConstValue *V, QualType T, Cell &Out,
   case ConstValue::Object: {
     if ((!R->isPointer() && !R->isReference()) || V->Members.size() != 1)
       return false;
-    QualType Object = R->isPointer() ? R->getPointee() : R->getReferent();
     Pointer P;
-    if (!unnamedAlloc(V->Members[0], Object.withoutConst(), P.Alloc))
+    if (!unnamedAlloc(V->Members[0], V->ObjectType, P.Alloc))
       return false;
     P.Path.assign(V->Path.begin(), V->Path.end());
     P.PastEnd = V->Int64 != 0;
@@ -1501,8 +1501,10 @@ bool Interp::constObjectAlloc(const ConstValue *Init, QualType T,
       return failOfErrors();
     Allocs[It->second].Root = std::move(Value);
     Allocs[It->second].ReadOnly = true;
-    if (!Var)
+    if (!Var) {
       Allocs[It->second].Unnamed = Init;
+      Allocs[It->second].UnnamedType = T;
+    }
   }
   Id = It->second;
   return true;
@@ -1562,6 +1564,7 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
   if (A.Unnamed) {
     ConstValue *C = Make(ConstValue::Object);
     C->Members = Ctx.copyArray(llvm::ArrayRef<const ConstValue *>(A.Unnamed));
+    C->ObjectType = A.UnnamedType;
     C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
     C->Int64 = V.P.PastEnd;
     return C;

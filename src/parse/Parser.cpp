@@ -219,8 +219,11 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
       // "template<>": a specialization of a template declared elsewhere.
       if (!Explicit)
         if (llvm::StringRef Name = templateHeadName(Tokens, I + 1);
-            !Name.empty())
+            !Name.empty()) {
           Out.Templates.push_back(Name.str());
+          if (!Braces.empty())
+            Out.Templates.push_back("." + Name.str());
+        }
       continue;
     }
     // "friend class X;" names a class declared elsewhere.
@@ -338,8 +341,8 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
              Tokens[I + 1].getLocation()});
     }
     // "void show(const Printable auto& v)": a function at namespace scope
-    // with 'auto' among its parameters is a template too.
-    if (Braces.empty() && Tokens[I].is(tok::identifier) &&
+    // or in a class with 'auto' among its parameters is a template too.
+    if ((Braces.empty() || InClass()) && Tokens[I].is(tok::identifier) &&
         Tokens[I + 1].is(tok::l_paren)) {
       unsigned Parens = 0;
       for (size_t J = I + 1; J < Tokens.size(); ++J) {
@@ -351,6 +354,8 @@ void Parser::skimDeclarations(llvm::ArrayRef<Token> Tokens,
           break;
         else if (Tokens[J].is(tok::kw_auto) && Parens == 1) {
           Out.Templates.push_back(Tokens[I].getText().str());
+          if (InClass())
+            Out.Templates.push_back("." + Tokens[I].getText().str());
           break;
         }
       }
@@ -819,9 +824,34 @@ bool Parser::parseConceptName(ConceptName &Out) {
   return true;
 }
 
+Expr *Parser::makeForEach(Expr *Check, llvm::StringRef Pack) {
+  llvm::SMRange At = Check->getRange();
+  return Ctx.create<FoldExpr>(BinaryOp::LogicalAnd, Check, nullptr,
+                              /*PackOnLeft=*/true,
+                              Ctx.copyArray<llvm::StringRef>(Pack),
+                              llvm::ArrayRef<Expr *>(), At.Start, At);
+}
+
+Expr *Parser::makeParamConstraint(const ConceptName &C,
+                                  const TemplateParam &P) {
+  TypeRepr *Asked;
+  if (P.ValueType)
+    Asked = Ctx.create<DecltypeTypeRepr>(
+        Ctx.create<DeclRefExpr>(P.Name, C.Range), /*IsConst=*/false, C.Range);
+  else
+    Asked = Ctx.create<NamedTypeRepr>(P.Name, /*IsConst=*/false, C.Range);
+  Expr *Check = makeConceptCheck(C, Asked);
+  return Check && P.IsPack ? makeForEach(Check, P.Name) : Check;
+}
+
 Expr *Parser::makeConceptCheck(const ConceptName &C, llvm::StringRef Param) {
+  return makeConceptCheck(
+      C, Ctx.create<NamedTypeRepr>(Param, /*IsConst=*/false, C.Range));
+}
+
+Expr *Parser::makeConceptCheck(const ConceptName &C, TypeRepr *Asked) {
   llvm::SmallVector<TypeRepr *, 2> Args;
-  Args.push_back(Ctx.create<NamedTypeRepr>(Param, /*IsConst=*/false, C.Range));
+  Args.push_back(Asked);
   Args.append(C.Args.begin(), C.Args.end());
   // The two the compiler provides: "std::same_as<int32_t> T".
   if (C.Qualifier == "std" &&
@@ -870,7 +900,7 @@ bool Parser::isTemplateName(llvm::StringRef Qualifier,
          Module->second->contains(Name);
 }
 
-bool Parser::isMemberTemplateName(llvm::StringRef Name) const {
+bool Parser::isAnyTemplateName(llvm::StringRef Name) const {
   if (TemplateNames.contains(Name))
     return true;
   for (const auto &Module : ModuleTemplateNames)
@@ -879,30 +909,61 @@ bool Parser::isMemberTemplateName(llvm::StringRef Name) const {
   return false;
 }
 
+bool Parser::isMemberTemplateName(llvm::StringRef Name) const {
+  return isAnyTemplateName("." + Name.str());
+}
+
+void Parser::noteDataMembers() {
+  unsigned Depth = 0;
+  for (size_t I = Index; I + 1 < Tokens.size(); ++I) {
+    const Token &Tok = Tokens[I];
+    if (Tok.isOneOf(tok::l_brace, tok::l_paren)) {
+      ++Depth;
+    } else if (Tok.isOneOf(tok::r_brace, tok::r_paren)) {
+      if (Depth-- == 0)
+        return;
+    } else if (Depth == 0 && Tok.is(tok::identifier) &&
+               Tokens[I + 1].isOneOf(tok::semi, tok::equal, tok::l_brace) &&
+               (Tokens[I - 1].isOneOf(tok::identifier, tok::greater,
+                                      tok::greatergreater, tok::star, tok::amp,
+                                      tok::ampamp) ||
+                getBuiltinTypeKind(Tokens[I - 1].getKind())) &&
+               isTemplateName("", Tok.getText())) {
+      MemberNames.push_back(Tok.getText());
+    }
+  }
+}
+
 unsigned Parser::templateArgsLength(unsigned Offset) const {
   if (peek(Offset).isNot(tok::less))
     return 0;
   // Only what can be part of a type, or of a value up to the first '>',
-  // may stand between the brackets. Inside parentheses a value can be
-  // any expression. A '<' opens arguments after the name of a template,
-  // and is less-than after anything else: "Box<N < 4>".
+  // may stand between the brackets. Inside parentheses and braces a value
+  // can be any expression: "f<P{1}>", "f<[](int32_t x) { return x; }>". A '<'
+  // opens arguments after the name of a template, and is less-than after
+  // anything else: "Box<N < 4>".
   int Depth = 0;
   unsigned Parens = 0;
   for (unsigned I = Offset;; ++I) {
     const Token &Tok = peek(I);
-    if (Tok.isOneOf(tok::eof, tok::semi, tok::l_brace, tok::r_brace))
+    if (Tok.is(tok::eof) || (Tok.is(tok::semi) && Parens == 0))
       return 0;
-    if (Tok.is(tok::l_paren)) {
+    // A '{' belongs to a value only behind its type or the head of a
+    // lambda; "if (o.n < 3) {" has got to a ')' first.
+    if (Tok.isOneOf(tok::l_paren, tok::l_square, tok::l_brace)) {
       ++Parens;
       continue;
     }
     if (Parens != 0) {
-      Parens -= Tok.is(tok::r_paren);
+      Parens -= Tok.isOneOf(tok::r_paren, tok::r_square, tok::r_brace);
       continue;
     }
     if (Tok.is(tok::less))
-      Depth += I == Offset || (peek(I - 1).is(tok::identifier) &&
-                               isMemberTemplateName(peek(I - 1).getText()));
+      Depth += I == Offset || peek(I - 1).is(tok::kw_static_cast) ||
+               (peek(I - 1).is(tok::identifier) &&
+                (isAnyTemplateName(peek(I - 1).getText()) ||
+                 (I >= Offset + 3 && peek(I - 2).is(tok::coloncolon) &&
+                  atStd(I - 3))));
     else if (Tok.is(tok::greater))
       --Depth;
     else if (Tok.is(tok::greatergreater))
@@ -911,9 +972,10 @@ unsigned Parser::templateArgsLength(unsigned Offset) const {
                           tok::star, tok::amp, tok::ampamp, tok::kw_const,
                           tok::kw_typename, tok::ellipsis, tok::kw_decltype) &&
              !Tok.isOneOf(tok::integer_literal, tok::char_literal,
-                          tok::kw_true, tok::kw_false, tok::plus, tok::minus,
-                          tok::slash, tok::percent, tok::kw_sizeof,
-                          tok::kw_alignof) &&
+                          tok::float_literal, tok::kw_nullptr, tok::arrow,
+                          tok::kw_static_cast, tok::kw_true, tok::kw_false,
+                          tok::plus, tok::minus, tok::slash, tok::percent,
+                          tok::kw_sizeof, tok::kw_alignof) &&
              !Tok.isOneOf(tok::equalequal, tok::exclaimequal, tok::exclaim,
                           tok::pipepipe, tok::pipe, tok::caret, tok::tilde,
                           tok::lessequal, tok::lessless, tok::question,
@@ -2377,7 +2439,7 @@ Decl *Parser::parseTopLevelDecl() {
 bool Parser::parseTemplateParams(
     llvm::SMLoc Start, llvm::SmallVectorImpl<TemplateParam> &Params,
     llvm::SmallVectorImpl<llvm::StringRef> &TypeParams,
-    Expr *&ParamConstraints, bool ManyPacks) {
+    Expr *&ParamConstraints) {
   // A parameter is a type name from where it is written: the concept of
   // a later one can name it, "template<typename T, ConvertibleTo<T> U>".
   // The caller puts TemplateParams and PackNames back afterwards.
@@ -2398,98 +2460,109 @@ bool Parser::parseTemplateParams(
     return false;
   };
   do {
-    TypeRepr *ValueType = nullptr;
-    // "template<Color C>", "template<gfx::Color C>": a value, of a type
-    // that is not built in. Semantic analysis finds out which type.
-    // "template<typename T, T... Is>": of the type of a parameter before
-    // it, known with the arguments.
-    if (unsigned Length = typeNameLength();
-        Length != 0 && !getBuiltinTypeKind(cur().getKind()) &&
-        peek(Length).isOneOf(tok::identifier, tok::ellipsis)) {
+    if (cur().is(tok::kw_template)) {
+      errorAtCur("Kern has no template parameters that are templates; take "
+                 "the type made from the template, as in 'typename Box' for "
+                 "'Box<int32_t>'");
+      return false;
+    }
+    TemplateParam P;
+    // What the concept in front of the parameter asks about: the parameter,
+    // or the type of the value.
+    ConceptName Asked;
+    bool HasConcept = false;
+    // 'typename' starts a type, unless a member type follows: "typename
+    // T::type N" is a value.
+    bool IsType = cur().isOneOf(tok::kw_typename, tok::kw_class) &&
+                  !(peek().is(tok::identifier) && peek(2).is(tok::coloncolon));
+    if (IsType) {
+      consume();
+    } else if (unsigned Length = conceptNameLength(0);
+               Length != 0 && typeNameLength() == 0 &&
+               peek(Length).isOneOf(tok::identifier, tok::ellipsis, tok::comma,
+                                    tok::equal, tok::greater)) {
+      if (!parseConceptName(Asked))
+        return false;
+      IsType = HasConcept = true;
+    } else {
+      // "size_t N", "Color C", "Point P", "auto V", "T... Is": the type of a
+      // value. "Small auto V": V's type is Small.
       unsigned TypeStart = Index;
-      ValueType = parseType();
-      if (!ValueType)
-        return false;
-      bool NamesParam = false;
-      for (unsigned I = TypeStart; I != Index; ++I)
-        NamesParam |= Tokens[I].is(tok::identifier) &&
-                      llvm::is_contained(TypeParams, Tokens[I].getText());
-      bool IsPack = tryConsume(tok::ellipsis);
-      if (cur().isNot(tok::identifier)) {
-        errorAtCur("expected the name of the template parameter");
-        return false;
+      if (peek(conceptNameLength(0)).is(tok::kw_auto) &&
+          conceptNameLength(0) != 0) {
+        if (!parseConceptName(Asked))
+          return false;
+        HasConcept = true;
       }
-      if (Taken(cur().getText()))
-        return false;
-      if (IsPack)
-        PackNames.push_back(cur().getText());
-      Params.push_back({consume().getText(), ValueType, IsPack});
-      Params.back().TypeNamesParam = NamesParam;
-      if (!parseTemplateParamDefault(Params.back()))
-        return false;
-      continue;
-    }
-    if (unsigned Length = conceptNameLength(0);
-        Length != 0 && peek(Length).is(tok::identifier)) {
-      ConceptName C;
-      if (!parseConceptName(C))
-        return false;
-      if (Taken(cur().getText()))
-        return false;
-      ParamConstraints =
-          makeConjunction(ParamConstraints, makeConceptCheck(C, cur().getText()));
-      TypeParams.push_back(cur().getText());
-      Params.push_back({consume().getText(), nullptr});
-      // The default cannot name the parameter it is for.
-      if (!parseTemplateParamDefault(Params.back()))
-        return false;
-      TemplateParams.push_back(Params.back().Name);
-      continue;
-    }
-    if (!cur().isOneOf(tok::kw_typename, tok::kw_class)) {
-      std::optional<BuiltinTypeKind> Kind = getBuiltinTypeKind(cur().getKind());
-      if (!Kind || *Kind < BuiltinTypeKind::Bool ||
-          *Kind > BuiltinTypeKind::PtrDiff) {
+      if (typeNameLength() == 0 &&
+          !cur().isOneOf(tok::kw_const, tok::kw_auto)) {
         errorAtCur("expected 'typename' or the name of a concept to start a "
-                   "template parameter, or the type of one that is a value: "
-                   "an integer type, 'bool', 'char' or an enum");
+                   "template parameter, or the type of one that is a value");
         return false;
       }
-      ValueType = Ctx.create<BuiltinTypeRepr>(
-          *Kind, /*IsConst=*/false,
-          cur().getRange());
+      size_t Mark = PackUses.size();
+      P.ValueType = parseTypeId();
+      if (!P.ValueType)
+        return false;
+      // "template<Ts... Vs>" in a class with a pack Ts.
+      if (llvm::ArrayRef<llvm::StringRef> Packs = takePackUses(Mark);
+          !Packs.empty()) {
+        error(P.ValueType->getRange().Start,
+              "'" + Packs[0] +
+                  "' is a pack of types, and the values of a "
+                  "template parameter have one type; 'auto... Vs' takes values "
+                  "of any type");
+        return false;
+      }
+      if (HasConcept && !llvm::isa<BuiltinTypeRepr>(P.ValueType)) {
+        error(P.ValueType->getRange().Start,
+              "write 'auto' alone behind the concept, and what is asked of "
+              "the type it points to in a requires-clause");
+        return false;
+      }
+      for (unsigned I = TypeStart; I != Index; ++I)
+        P.TypeNamesParam |= Tokens[I].is(tok::identifier) &&
+                            llvm::any_of(Params, [&](const TemplateParam &Q) {
+                              return Q.Name == Tokens[I].getText();
+                            });
     }
-    consume();
     // "typename... Ts": a parameter pack.
-    bool IsPack = tryConsume(tok::ellipsis);
-    if (cur().isNot(tok::identifier)) {
-      errorAtCur("expected the name of the template parameter");
+    P.IsPack = tryConsume(tok::ellipsis);
+    if (cur().is(tok::identifier)) {
+      if (Taken(cur().getText()))
+        return false;
+      P.Name = consume().getText();
+    } else if (cur().isOneOf(tok::comma, tok::equal, tok::greater)) {
+      // "template<typename, size_t>": nobody names it, and messages say
+      // which one it is.
+      P.Name = Ctx.copyString(
+          "(unnamed " +
+          std::to_string(EnclosingParams.size() + Params.size() + 1) + ")");
+    } else {
+      errorAtCur(P.ValueType && cur().is(tok::l_paren)
+                     ? "give the function pointer type a name to take one as a "
+                       "template argument: 'using Fn = R(*)(Args...);', then "
+                       "'template<Fn F>'"
+                     : "expected the name of the template parameter");
       return false;
     }
-    if (Taken(cur().getText()))
+    if (P.IsPack)
+      PackNames.push_back(P.Name);
+    if (HasConcept)
+      ParamConstraints =
+          makeConjunction(ParamConstraints, makeParamConstraint(Asked, P));
+    // The default cannot name the parameter it is for.
+    if (!parseTemplateParamDefault(P))
       return false;
-    if (IsPack)
-      PackNames.push_back(cur().getText());
-    Params.push_back({consume().getText(), ValueType, IsPack});
-    if (!parseTemplateParamDefault(Params.back()))
-      return false;
-    if (!ValueType) {
-      TypeParams.push_back(Params.back().Name);
-      TemplateParams.push_back(Params.back().Name);
+    Params.push_back(P);
+    if (IsType) {
+      TypeParams.push_back(P.Name);
+      TemplateParams.push_back(P.Name);
     }
   } while (tryConsume(tok::comma));
   if (!consumeTemplateClose("to close the template parameters"))
     return false;
-  // Arguments are given from the left, so the parameters that can go
-  // without one are the last ones.
-  for (size_t I = 1; I < Params.size(); ++I)
-    if (Params[I - 1].Default && !Params[I].Default && !Params[I].IsPack) {
-      error(Start, "template parameter '" + Params[I].Name +
-                       "' has no default, but '" + Params[I - 1].Name +
-                       "' before it has one");
-      return false;
-    }
-  return ManyPacks || checkPacksLast(Start, Params);
+  return true;
 }
 
 /// Whether Name, a template parameter, is in a part of R that a call's
@@ -2560,8 +2633,17 @@ bool Parser::checkPacksDeducible(llvm::SMLoc Start,
   return true;
 }
 
-bool Parser::checkPacksLast(llvm::SMLoc Start,
-                            llvm::ArrayRef<TemplateParam> Params) {
+bool Parser::checkParamOrder(llvm::SMLoc Start,
+                             llvm::ArrayRef<TemplateParam> Params) {
+  // Arguments are given from the left, so the parameters that can go
+  // without one are the last ones.
+  for (size_t I = 1; I < Params.size(); ++I)
+    if (Params[I - 1].Default && !Params[I].Default && !Params[I].IsPack) {
+      error(Start, "template parameter '" + Params[I].Name +
+                       "' has no default, but '" + Params[I - 1].Name +
+                       "' before it has one");
+      return false;
+    }
   for (size_t I = 0; I + 1 < Params.size(); ++I)
     if (Params[I].IsPack) {
       error(Start, "the parameter pack '" + Params[I].Name +
@@ -2617,10 +2699,9 @@ Decl *Parser::parseTemplateDecl() {
     PackNames.clear();
     PackUses.clear();
   });
-  // A partial specialization can have several packs; what it is is known
-  // after the declaration.
-  if (!parseTemplateParams(Start, Params, TypeParams, ParamConstraints,
-                           /*ManyPacks=*/true))
+  // Which parameters can be packs and which need a default depends on what
+  // it is, known after the declaration.
+  if (!parseTemplateParams(Start, Params, TypeParams, ParamConstraints))
     return nullptr;
 
   // Inside the declaration the parameters are type names. The bodies are
@@ -2663,6 +2744,8 @@ Decl *Parser::parseTemplateDecl() {
       !F->getName().starts_with("~"))
     checkSkimmed(F->getNameLoc(), F->getName(), /*Template=*/true);
   if (Concept) {
+    if (!checkParamOrder(Start, Params))
+      return nullptr;
     if (ParamConstraints)
       error(Start, "the parameters of a concept are written with 'typename'; "
                    "what the concept requires goes after the '='");
@@ -2672,6 +2755,16 @@ Decl *Parser::parseTemplateDecl() {
     InventedParams.clear();
     return nullptr;
   }
+  for (const TemplateParam &P : Params)
+    if (P.Name == Pattern->getName()) {
+      error(Pattern->getNameLoc(),
+            "'" + P.Name +
+                "' is a parameter of this template; the template "
+                "cannot have the same name");
+      InventedParams.clear();
+      RejectedWhole = true;
+      return nullptr;
+    }
   // The declaration has been parsed to its end, so after these errors the
   // parser carries on with the next one as usual.
   // "template<typename... As, typename... Bs> struct S<L<As...>,
@@ -2683,15 +2776,16 @@ Decl *Parser::parseTemplateDecl() {
   const auto *Fn = llvm::dyn_cast<FunctionDecl>(Pattern);
   if (Fn ? !checkPacksDeducible(Start, Params, Fn)
          : (!Partial || !Partial->isSpecialization()) &&
-               !checkPacksLast(Start, Params)) {
+               !checkParamOrder(Start, Params)) {
     RejectedWhole = true;
     return nullptr;
   }
   if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern)) {
-    if (!F->getQualifier().empty())
+    if (!F->getQualifier().empty()) {
       error(Start, "a member function that is a template, or that belongs to "
                    "one, is defined inside its class");
-    else if (F->isExternC())
+      Ctx.addRejectedDefinition(F->getQualifier(), F->getName());
+    } else if (F->isExternC())
       error(Start, "an extern \"C\" function cannot be a template");
   } else if (!llvm::isa<RecordDecl>(Pattern) &&
              !llvm::isa<AliasDecl>(Pattern)) {
@@ -2793,10 +2887,7 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
   llvm::SmallVector<TemplateParam, 2> Params;
   llvm::SmallVector<llvm::StringRef, 2> TypeParams;
   Expr *Requires = nullptr;
-  // Packs anywhere, as for a function template at namespace scope; this
-  // is checked once the function is read.
-  if (!parseTemplateParams(Start, Params, TypeParams, Requires,
-                           /*ManyPacks=*/true))
+  if (!parseTemplateParams(Start, Params, TypeParams, Requires))
     return nullptr;
   TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
   TemplateParams.append(TypeParams.begin(), TypeParams.end());
@@ -2880,8 +2971,7 @@ void Parser::parseTemplateFriend(
     size_t OuterPacks = PackNames.size(), OuterUses = PackUses.size();
     llvm::SmallVector<llvm::StringRef, 2> TypeParams;
     bool Read = expect(tok::less, "after 'template'") &&
-                parseTemplateParams(Start, Params, TypeParams, Requires,
-                                    /*ManyPacks=*/true);
+                parseTemplateParams(Start, Params, TypeParams, Requires);
     if (Read && tryConsume(tok::kw_requires)) {
       TemplateParams.append(TypeParams.begin(), TypeParams.end());
       Expr *Clause = parseConstraintClause();
@@ -3182,6 +3272,7 @@ Decl *Parser::parseAlias(bool Local) {
                cur().getText() + "' in front of '" + peek().getText() + "'");
     consume();
   }
+  size_t First = Index;
   TypeRepr *Target = parseType(/*AfterTypename=*/true);
   if (!Target)
     return nullptr;
@@ -3199,6 +3290,19 @@ Decl *Parser::parseAlias(bool Local) {
     errorAtCur("a requires-clause constrains a template; a type has none");
     return nullptr;
   }
+  // "template<typename T> using A = A<T>*;": the name exists only after the
+  // declaration ([basic.scope.pdecl]/3), and every use would lead to
+  // another one without end.
+  if (InTemplate && !Local)
+    for (size_t I = First; I != Index; ++I)
+      if (Tokens[I].is(tok::identifier) &&
+          Tokens[I].getText() == Name.getText() &&
+          (I == First || Tokens[I - 1].isNot(tok::coloncolon))) {
+        error(Tokens[I].getLocation(),
+              "an alias cannot use its own name in its definition");
+        RejectedWhole = true;
+        return nullptr;
+      }
   if (!expect(tok::semi, "after the type of an alias"))
     return nullptr;
   auto *Alias = Ctx.create<AliasDecl>(Name.getText(), Name.getLocation(),
@@ -3729,6 +3833,9 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
       isTypeName(Name)) {
     error(Start, "a member function that is a template, or that belongs to "
                  "one, is defined inside its class");
+    if (unsigned Args = templateArgsLength(0);
+        peek(Args).is(tok::coloncolon) && peek(Args + 1).is(tok::identifier))
+      Ctx.addRejectedDefinition(Name.getText(), peek(Args + 1).getText());
     return nullptr;
   }
 
@@ -4092,6 +4199,9 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
                          ? Name.getText().str()
                          : ClassPath + "::" + Name.getText().str();
   ClassScope InClass(*this, Path);
+  llvm::scope_exit Leave(
+      [this, Before = MemberNames.size()] { MemberNames.truncate(Before); });
+  noteDataMembers();
 
   llvm::SmallVector<EnumDecl *, 2> Enums;
   llvm::SmallVector<AliasDecl *, 2> Aliases;
@@ -5710,11 +5820,7 @@ ParamDecl *Parser::parseParam() {
     Invented.IsPack = cur().is(tok::ellipsis);
     if (Invented.IsPack && Invented.Constraint) {
       // "C auto... xs": each of them satisfies C.
-      llvm::SMRange At = Invented.Constraint->getRange();
-      Invented.Constraint = Ctx.create<FoldExpr>(
-          BinaryOp::LogicalAnd, Invented.Constraint, nullptr,
-          /*PackOnLeft=*/true, Ctx.copyArray<llvm::StringRef>(Invented.Name),
-          llvm::ArrayRef<Expr *>(), At.Start, At);
+      Invented.Constraint = makeForEach(Invented.Constraint, Invented.Name);
     }
     InventedParams.push_back(Invented);
   }

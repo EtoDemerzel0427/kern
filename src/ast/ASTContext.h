@@ -4,16 +4,18 @@
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/SMLoc.h"
-#include "llvm/ADT/SmallVector.h"
-#include <map>
 #include <functional>
+#include <map>
 #include <memory>
-#include <vector>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace kern {
 
@@ -93,6 +95,24 @@ public:
   QualType getInt32Type() const { return getBuiltinType(BuiltinTypeKind::Int32); }
   QualType getDoubleType() const {
     return getBuiltinType(BuiltinTypeKind::Double);
+  }
+
+  /// "T Box<T>::get() {...}" outside the class, which has been reported:
+  /// that Box::get has no body is no second mistake.
+  void addRejectedDefinition(llvm::StringRef Class, llvm::StringRef Name) {
+    RejectedDefinitions.insert((llvm::Twine(Class) + "::" + Name).str());
+  }
+  bool isDefinitionRejected(llvm::StringRef Class, llvm::StringRef Name) const {
+    return RejectedDefinitions.contains(
+        (llvm::Twine(Class) + "::" + Name).str());
+  }
+
+  /// The one TemplateValue for V, a value of type T.
+  const TemplateValue *getTemplateValue(QualType T, const ConstValue *V);
+  /// All of them so far.
+  const std::map<std::pair<uintptr_t, std::string>, const TemplateValue *> &
+  getTemplateValues() const {
+    return TemplateValues;
   }
 
   //===--- Templates ------------------------------------------------------===//
@@ -196,6 +216,9 @@ private:
   llvm::DenseMap<uintptr_t, const ReferenceType *> ReferenceTypes;
   std::map<std::vector<uintptr_t>, const FunctionType *> FunctionTypes;
   std::map<std::pair<uintptr_t, uint64_t>, const ArrayType *> ArrayTypes;
+  std::map<std::pair<uintptr_t, std::string>, const TemplateValue *>
+      TemplateValues;
+  llvm::StringSet<> RejectedDefinitions;
 };
 
 } // namespace kern

@@ -1,0 +1,31 @@
+// Template arguments that are objects and addresses across modules (spec
+// §8.1): the same value makes the same class in every module, and the
+// object a parameter of a class type names is one for the program, also
+// after optimization. An argument can be a function other modules cannot
+// name.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/template-value-objects/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// RUN: %kernc -O2 %t/src --cache-dir %t/cache -o %t/a
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
+// COLD-DAG:   compiling geo
+// COLD-DAG:   compiling mid
+// COLD-DAG:   compiling (root)
+// FIRST:      6 true
+// FIRST-NEXT: 4
+// FIRST-NEXT: 2 2
+
+// Another body of the function in the argument: the others only name it.
+// RUN: cp %S/Inputs/template-value-objects/edits/geo-area.kn %t/src/geo/geo.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
+// RUN: %t/a | FileCheck %s --check-prefix=SUM --match-full-lines
+// BODY-DAG:   compiling geo
+// BODY-DAG:   up to date mid
+// BODY-DAG:   up to date (root)
+// SUM:        5 true
+
+// Another value of the constant in the argument: other classes.
+// RUN: cp %S/Inputs/template-value-objects/edits/geo-small.kn %t/src/geo/geo.kn
+// RUN: not %kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=VALUE
+// VALUE: main.kn:7:31: error: cannot initialize a variable of type 'geo::Grid<geo::Size{4, 5}, area>' with a value of type 'geo::Grid<geo::Size{2, 3}, area>'

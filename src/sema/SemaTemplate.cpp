@@ -71,7 +71,7 @@ void Sema::bindTemplateParams(llvm::ArrayRef<TemplateParam> Params,
                               llvm::SMLoc Loc) {
   auto Make = [&](llvm::StringRef Name, const TemplateArg &Arg) -> Decl * {
     if (Arg.IsValue)
-      return Ctx.create<ConstantDecl>(Name, Loc, Arg.Ty, Arg.Value);
+      return Ctx.create<ConstantDecl>(Name, Loc, Arg);
     return Ctx.create<TypeAliasDecl>(Name, Loc, Arg.Ty);
   };
   auto ByParam = argsByParam(Params, Args);
@@ -505,14 +505,84 @@ bool Sema::resolveTemplateArgs(const TemplateDecl *T,
       Written, Range, Args);
 }
 
-bool Sema::isValueParamType(QualType Ty) {
+/// An integer, bool, char or enum: TemplateArg keeps the number itself.
+static bool isNumberArg(QualType Ty) {
   return Ty->isInteger() || Ty->isBool() || Ty->isChar() || Ty->isEnum();
+}
+
+bool Sema::isValueParamType(QualType Ty, std::string &Why) {
+  // Two arguments are the same if their values are, member by member, so
+  // the members have to be what a value of the type is ([temp.param]/7).
+  if (isNumberArg(Ty) || Ty->isFloating() || Ty->isPointer() ||
+      Ty->isNullPtr() || hasPlaceholder(Ty))
+    return true;
+  if (Ty->isReference()) {
+    Why = "a reference";
+    return false;
+  }
+  if (!Ty->isRecord()) {
+    Why = "no type of an object";
+    return false;
+  }
+  const RecordDecl *R = Ty->getRecordDecl();
+  completeClass(R);
+  if (!R->isValid())
+    return false;
+  if (R->isPolymorphic() || R->needsDestruction()) {
+    Why = R->isPolymorphic() ? "a class with virtual functions"
+                             : "a class with a destructor to run";
+    return false;
+  }
+  for (const FieldDecl *F : R->getFields()) {
+    QualType FT = F->getType();
+    if (!FT)
+      return false;
+    if (F->isVirtualBase()) {
+      Why = "a class with a virtual base";
+      return false;
+    }
+    std::string Name = F->isBase() ? "its base '" + toString(FT) + "'"
+                                   : "its member '" + F->getName().str() + "'";
+    if (F->isArray())
+      FT = FT->getElementType();
+    else if (F->getAccess() != AccessSpecifier::Public && !F->isBase())
+      Why = "a class whose values cannot be compared from outside: " + Name +
+            " is not public";
+    else if (F->isMutable())
+      Why = "a class whose values can change: " + Name + " is 'mutable'";
+    std::string Inner;
+    if (Why.empty() && !isValueParamType(FT.withoutConst(), Inner)) {
+      if (Inner.empty())
+        return false;
+      Why = "a class, and " + Name + " is " + Inner;
+    }
+    if (!Why.empty())
+      return false;
+  }
+  return true;
+}
+
+bool Sema::checkValueParamType(const TemplateParam &P, QualType Ty,
+                               llvm::SMRange Range) {
+  std::string Why;
+  if (isValueParamType(Ty, Why))
+    return true;
+  if (!Why.empty())
+    error(Range.Start,
+          "a template parameter cannot be a value of type '" + toString(Ty) +
+              "': that is " + Why +
+              (Ty->isReference() ? "; use a pointer, and '&x' as the argument"
+                                 : ""),
+          Range);
+  return false;
 }
 
 QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
                               llvm::ArrayRef<TemplateArg> Earlier) {
   if (const auto *Builtin = dyn_cast<BuiltinTypeRepr>(P.ValueType))
-    return Ctx.getBuiltinType(Builtin->getBuiltinKind());
+    if (QualType Ty = Ctx.getBuiltinType(Builtin->getBuiltinKind());
+        isNumberArg(Ty))
+      return Ty;
   const auto *T = dyn_cast<TemplateDecl>(Owner);
   // In a member of a class made from a template it can be a type of that
   // class, which is another one in the next such class.
@@ -539,7 +609,7 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
     if (T)
       bindOuterClass(T->getOuterClass());
     Trap = nullptr;
-    QualType Ty = resolveType(P.ValueType);
+    QualType Ty = resolveType(P.ValueType, /*AllowAuto=*/true);
     return Ty ? Ty.withoutConst() : Ty;
   }
   if (auto It = ValueParamTypes.find(&P); It != ValueParamTypes.end())
@@ -556,15 +626,13 @@ QualType Sema::valueParamType(const TemplateParam &P, const Decl *Owner,
     CurRecord = Outer;
     Trap = nullptr;
     InInstantiation = false;
-    Ty = resolveType(P.ValueType).withoutConst();
+    Ty = resolveType(P.ValueType, /*AllowAuto=*/true).withoutConst();
   }
-  if (Ty && !isValueParamType(Ty)) {
-    error(P.ValueType->getRange().Start,
-          "a template parameter that is a value has an integer type, 'bool', "
-          "'char' or an enum, not '" + toString(Ty) + "'",
-          P.ValueType->getRange());
+  // What a class is made of is looked at when the classes are known
+  // (checkModule), or for the first argument.
+  if (Ty && !Ty->isRecord() &&
+      !checkValueParamType(P, Ty, P.ValueType->getRange()))
     Ty = {};
-  }
   // The values are needed to tell the arguments apart and to print them.
   if (Ty && Ty->isEnum())
     completeEnum(const_cast<EnumDecl *>(Ty->getEnumDecl()));
@@ -650,25 +718,21 @@ bool Sema::resolveArgsFor(const TemplateHead &Head,
               : QualType();
       if (Param.ValueType && !ParamTy)
         ; // the template, or an argument before, is wrong: reported
-      else if (Param.TypeNamesParam && !isValueParamType(ParamTy))
-        // "template<typename T, T V>" with T = double.
-        error(Repr->getRange().Start,
-              "template parameter '" + Param.Name + "' of '" + Head.Name +
-                  "' would be a value of type '" + toString(ParamTy) +
-                  "'; a template parameter that is a value has an integer "
-                  "type, 'bool', 'char' or an enum",
-              Repr->getRange());
+      else if (Param.ValueType &&
+               !checkValueParamType(Param, ParamTy, Repr->getRange()))
+        ; // "template<typename T, T V>" with T = std::string
       else if (!Value || !Param.ValueType)
         error(Repr->getRange().Start,
               "template parameter '" + Param.Name + "' of '" + Head.Name +
                   "' is a " +
                   (Value ? llvm::Twine("type, but a value was given")
-                         : "value of type '" + toString(ParamTy) +
-                               "', but a type was given"),
+                         : (hasPlaceholder(ParamTy)
+                                ? std::string("value")
+                                : "value of type '" + toString(ParamTy) + "'") +
+                               ", but a type was given"),
               Repr->getRange());
-      else if (std::optional<uint64_t> V =
-                   checkValueArg(Value->getValue(), ParamTy))
-        Arg = TemplateArg::value(ParamTy, *V);
+      else
+        Arg = checkValueArg(Value->getValue(), ParamTy);
       Valid &= !Arg.isNull();
       Args.push_back(Arg);
       return;
@@ -758,7 +822,21 @@ void Sema::noteInstantiation(const Decl *D, unsigned ErrorsBefore) {
                           "' requested here");
 }
 
-std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
+/// What a pointer in the value of a template argument may not point to:
+/// two of them would be the same or not by chance ([temp.arg.nontype]/3).
+static const char *findUnstableAddress(const ConstValue *V) {
+  if (V->TheKind == ConstValue::String)
+    return "a string literal";
+  if ((V->TheKind == ConstValue::Object && V->Members[0]->Symbol.empty()) ||
+      (V->TheKind == ConstValue::Address && V->Temporary))
+    return "an object without a name";
+  for (const ConstValue *M : V->Members)
+    if (const char *Found = findUnstableAddress(M))
+      return Found;
+  return nullptr;
+}
+
+TemplateArg Sema::checkValueArg(Expr *E, QualType ParamTy) {
   // Written in the body being checked, the expression can name the
   // constexpr variables there. Anywhere else - the type of a parameter,
   // of a member - it has a record of its own.
@@ -767,12 +845,57 @@ std::optional<uint64_t> Sema::checkValueArg(Expr *E, QualType ParamTy) {
   llvm::SaveAndRestore<unsigned> Compiling(CompileTimeOnly, CompileTimeOnly + 1);
   TypedChecker C(*this, typedBody());
   Operand O = C.check(E);
-  const hir::Expr *Value = C.finish(
+  // "template<auto V>": the argument says which type.
+  if (O && hasPlaceholder(ParamTy)) {
+    O = C.settle(O, QualType());
+    if (!O)
+      return {};
+    QualType Auto, Given = O.type().withoutConst();
+    ParamTy = deducePlaceholder(ParamTy, Given, Auto);
+    if (!ParamTy) {
+      error(E->getLoc(),
+            "the template parameter is a pointer, and this argument is of "
+            "type '" +
+                toString(Given) + "'",
+            E->getRange());
+      return {};
+    }
+    std::string Why;
+    if (!isValueParamType(ParamTy, Why)) {
+      if (!Why.empty())
+        error(E->getLoc(),
+              "a template argument cannot be a value of type '" +
+                  toString(ParamTy) + "': that is " + Why,
+              E->getRange());
+      return {};
+    }
+  }
+  hir::Expr *Value = C.finish(
       O ? C.initialize(O, ParamTy, ConversionSite::Argument) : nullptr);
   if (!Value)
-    return std::nullopt;
-  std::optional<llvm::APSInt> V = requireConstant(Value, "a template argument");
-  return V ? std::optional(V->getZExtValue()) : std::nullopt;
+    return {};
+  if (isNumberArg(ParamTy)) {
+    std::optional<llvm::APSInt> V =
+        requireConstant(Value, "a template argument");
+    return V ? TemplateArg::value(ParamTy, V->getZExtValue()) : TemplateArg();
+  }
+  const ConstValue *V = constantValue(Value, ParamTy);
+  if (!V && !reportUnknown(evaluate(Value)))
+    V = runConstant(Value, ParamTy, "a template argument");
+  if (!V) {
+    markBroken();
+    return {};
+  }
+  if (const char *What = findUnstableAddress(V)) {
+    error(E->getLoc(),
+          llvm::Twine("a template argument cannot hold the address of ") +
+              What +
+              ": whether two of them are the same would be chance; "
+              "use a variable, or a class that holds the characters",
+          E->getRange());
+    return {};
+  }
+  return TemplateArg::value(ParamTy, Ctx.getTemplateValue(ParamTy, V));
 }
 
 QualType Sema::instantiateClass(const TemplateDecl *T,
@@ -1519,6 +1642,13 @@ void Sema::markUsed(const FunctionDecl *F) {
     return;
   }
   const RecordDecl *R = F->getParent();
+  // "template<typename T> T make();": a declaration, for what does not
+  // evaluate a call.
+  if (F->isInstantiated() && F->getTemplate() && !F->getBody() &&
+      !F->isDeleted() && !F->isDefaulted() && !F->isImplicit() &&
+      !F->isSynthesized() && !F->isClosureConversion() &&
+      !F->getInheritedFrom())
+    UsedWithoutBody.insert({F, UseLoc});
   // Whether it is defined is known once its module has been checked.
   if (!F->getDefinition() && !F->isExternC() && !F->isDeleted() &&
       !F->isDefaulted() && !F->isImplicit() && !F->isPure() &&
@@ -1997,7 +2127,7 @@ bool Sema::deduceArgList(const TemplateDecl *T,
     // "T... Is" before T is known: whether the types agree is checked when
     // everything has been deduced (deducedValuesHaveTheirTypes).
     if (QualType Ty = valueParamType(*Param, T, Deduced);
-        (Ty || !Param->TypeNamesParam) && Ty != Arg.Ty)
+        (Ty || !Param->TypeNamesParam) && !fitsValueParam(Ty, Arg.Ty))
       continue;
     if (!Record(Param - T->getParams().begin(), Arg))
       return false;
@@ -2016,6 +2146,13 @@ bool Sema::deduceArgList(const TemplateDecl *T,
     }
   }
   return true;
+}
+
+bool Sema::fitsValueParam(QualType ParamTy, QualType Ty) {
+  if (!ParamTy || !hasPlaceholder(ParamTy))
+    return ParamTy == Ty;
+  QualType Auto;
+  return deducePlaceholder(ParamTy, Ty, Auto) == Ty;
 }
 
 bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
@@ -2267,6 +2404,16 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
                       "its template parameter '" + Param.Name.str() +
                           "' is a " + (Param.ValueType ? "value" : "type"));
       }
+      // "f<3>" of "template<char C>": this one does not take it, and
+      // another one may. What no template could take is reported below.
+      llvm::SmallVector<TemplateArg, 4> Tried;
+      DiagTrap Unfit;
+      llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Unfit);
+      if (!resolveTemplateArgs(T, Written, Call.NameRange, Tried) &&
+          Unfit.Errors && !Unfit.Undeclared)
+        return Fail(Call.NameLoc, Call.NameRange,
+                    "it does not take these template arguments: " +
+                        Unfit.First);
     }
     if (!resolveTemplateArgs(T, Written, Call.NameRange, Args)) {
       Failure.Reported = true;
@@ -2731,7 +2878,7 @@ bool Sema::deducedValuesHaveTheirTypes(const TemplateDecl *T,
                                  llvm::ArrayRef<TemplateArg>(Slots).take_front(I));
     // A pack: each of its elements.
     for (const TemplateArg &Arg : ByParam[I]) {
-      if (Ty && Arg.IsValue && Arg.Ty == Ty)
+      if (Ty && Arg.IsValue && fitsValueParam(Ty, Arg.Ty))
         continue;
       Why = "template parameter '" + Params[I].Name.str() + "' of '" +
             T->getName().str() + "' is a value of type '" +
@@ -2768,8 +2915,13 @@ public:
     bool PConst = !IgnoreConst && Pr->Const;
     bool AConst = !IgnoreConst && Ar->Const;
     if (Pr->K == Shape::Param) {
+      // "int32_t N" does not stand for a parameter "auto V"; the other way
+      // round it does.
       if (Pr->Flag)
-        return Ar->isValue() && bind(Pr->Index, Ar);
+        return Ar->isValue() &&
+               (Ar->K != Shape::Param ||
+                match(Pr->Kids[0], Ar->Kids[0], /*IgnoreConst=*/true)) &&
+               bind(Pr->Index, Ar);
       // "const T" against "const X" gives T = X; against a type that is
       // not const it gives nothing.
       if (Ar->isValue() || (PConst && !AConst))
@@ -2777,6 +2929,10 @@ public:
       return bind(Pr->Index,
                   AConst && !PConst ? Ar : Shapes.withConst(Ar, false));
     }
+    // The type of a parameter "auto V".
+    if (Pr->K == Shape::Builtin &&
+        Pr->Index == unsigned(BuiltinTypeKind::Auto) && PConst == AConst)
+      return true;
     if (Pr->K != Ar->K || PConst != AConst || Pr->Flag != Ar->Flag)
       return false;
     switch (Pr->K) {
@@ -3159,16 +3315,26 @@ void Sema::declareFunctionTemplate(TemplateDecl *T) {
   }
   // Another template that takes exactly the same arguments, whatever its
   // parameters are called, is the same template written twice.
-  for (const TemplateDecl *Prev : List) {
+  for (auto &Prev : List) {
     if (!haveSameSignature(Prev, T))
       continue;
     // Templates that require different things are different templates.
     if (!sameConstraint(Prev, T))
       continue;
-    error(T->getNameLoc(), "redefinition of '" + T->getName() +
-                               "': there is already a template of this name "
-                               "with the same parameters");
-    note(Prev->getNameLoc(), "previous definition is here");
+    bool Twice = cast<FunctionDecl>(Prev->getPattern())->getBody() &&
+                 cast<FunctionDecl>(T->getPattern())->getBody();
+    error(T->getNameLoc(),
+          Twice ? "redefinition of '" + T->getName() +
+                      "': there is already a template of this name with the "
+                      "same parameters"
+                : "'" + T->getName() +
+                      "' is declared twice; a template is "
+                      "written once, with its definition, and can be used "
+                      "before it");
+    note(Prev->getNameLoc(), Twice ? "previous definition is here"
+                                   : "the other declaration is here");
+    if (!cast<FunctionDecl>(Prev->getPattern())->getBody())
+      Prev = T;
     return;
   }
   List.push_back(T);
@@ -3838,7 +4004,7 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
           if (auto *A = dyn_cast<TypeAliasDecl>(D))
             Value = toString(A->getType());
           else if (auto *C = dyn_cast<ConstantDecl>(D))
-            Value = toString(TemplateArg::value(C->getType(), C->getValue()));
+            Value = toString(C->getArg());
           else
             continue;
           *Why += Lead + Pack->getName().str() + "' = '" + Value + "'";
@@ -4883,9 +5049,10 @@ bool Sema::resolveName(EnumeratorExpr *E, Named &N) {
 
 void Sema::reportUsedWithoutBody() {
   for (auto [F, Loc] : UsedWithoutBody) {
-    if (F->getDefinition())
-      continue;
     const RecordDecl *R = F->getParent();
+    if (F->getDefinition() ||
+        (R && Ctx.isDefinitionRejected(R->getName(), F->getName())))
+      continue;
     const ModuleDecl *M = F->getOwningModule();
     std::string Name =
         "'" +

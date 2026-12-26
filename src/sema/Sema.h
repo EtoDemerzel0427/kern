@@ -1193,8 +1193,16 @@ private:
   /// (resolveArgsFor).
   QualType valueParamType(const TemplateParam &P, const Decl *Owner,
                           llvm::ArrayRef<TemplateArg> Earlier = {});
-  /// Whether a template parameter that is a value can have type Ty.
-  static bool isValueParamType(QualType Ty);
+  /// Whether a template parameter that is a value can have type Ty (spec
+  /// §8.1). If not, Why says what is wrong with it, to complete "that is
+  /// ..."; it is empty after an error that has been reported.
+  bool isValueParamType(QualType Ty, std::string &Why);
+  /// The same, with an error at Range if it cannot.
+  bool checkValueParamType(const TemplateParam &P, QualType Ty,
+                           llvm::SMRange Range);
+  /// Whether an argument of type Ty can be deduced for a parameter of type
+  /// ParamTy: the same type, or one that its "auto" can be.
+  bool fitsValueParam(QualType ParamTy, QualType Ty);
   /// Whether the values deduced for parameters like "T... Is" have the
   /// type the deduced T gives them, as C++ requires. If not, Why says
   /// which does not.
@@ -1223,8 +1231,8 @@ private:
                            llvm::SMRange Range,
                            llvm::SmallVectorImpl<TemplateArg> &Args);
   /// Checks a template argument that is a value: it has to be a constant
-  /// of the parameter's type. Returns it zero-extended to 64 bits.
-  std::optional<uint64_t> checkValueArg(Expr *E, QualType ParamTy);
+  /// of the parameter's type. Null after an error.
+  TemplateArg checkValueArg(Expr *E, QualType ParamTy);
   /// The class a class template gives for these arguments. It is created
   /// on first use: its members get their types at once, the bodies of its
   /// member functions are checked when they are used

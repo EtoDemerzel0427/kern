@@ -25,7 +25,10 @@ using Void = void;
 using Ref = Point&;
 
 template <typename T> using Boxed = box<T>;
-template <typename T> using Loop = Loop<T*>;
+template <typename T> using Self = Self<T*>;
+// CHECK-DAG: :[[@LINE-1]]:36: error: an alias cannot use its own name in its definition
+template <typename T> using Pool = Loop<T*>;
+template <typename T> using Loop = Pool<T*>;
 // CHECK-DAG: :[[@LINE-1]]:29: error: the alias template 'Loop' is more than 512 aliases deep; it probably leads to itself
 template <Small T> using SmallBox = box<T>;
 template <> using Spec = int32_t;

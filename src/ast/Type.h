@@ -232,13 +232,19 @@ QualType getBaseElementType(QualType T);
 /// The stages after semantic analysis only ever see this one.
 QualType getRepresentation(QualType T);
 
+struct ConstValue;
+struct TemplateValue;
+
 /// What a template parameter stands for in one instantiation: a type for
 /// "typename T", a value for a parameter such as "size_t N".
 struct TemplateArg {
   /// The type, or the type of the value.
   QualType Ty;
-  /// The value, zero-extended to 64 bits.
+  /// The value of an integer, bool, char or enum, zero-extended to 64 bits.
   uint64_t Value = 0;
+  /// Any other value: a floating-point number, a pointer, an object. There
+  /// is one for equal values, so comparing the pointers compares them.
+  const TemplateValue *Other = nullptr;
   bool IsValue = false;
 
   TemplateArg() = default;
@@ -249,11 +255,17 @@ struct TemplateArg {
     A.IsValue = true;
     return A;
   }
+  static TemplateArg value(QualType T, const TemplateValue *V) {
+    TemplateArg A = value(T, uint64_t(0));
+    A.Other = V;
+    return A;
+  }
   /// Nothing yet: not written, not worked out, or ill-formed.
   bool isNull() const { return Ty.isNull(); }
 
   friend bool operator==(const TemplateArg &A, const TemplateArg &B) {
-    return A.Ty == B.Ty && A.Value == B.Value && A.IsValue == B.IsValue;
+    return A.Ty == B.Ty && A.Value == B.Value && A.Other == B.Other &&
+           A.IsValue == B.IsValue;
   }
 };
 
@@ -309,8 +321,11 @@ bool forEachTypeDeclIn(QualType T,
 /// Prints the type the way it is written in source: "const char*".
 void printType(QualType T, llvm::raw_ostream &OS);
 std::string toString(QualType T);
-/// A type the way it is written; a value as a number, or "true"/"false".
+/// A type the way it is written; a value as it could be written: "4",
+/// "true", "Color::Red", "&count", "Point{1, 2}".
 std::string toString(const TemplateArg &A);
+/// The value of a constant of type T.
+std::string toString(const ConstValue *V, QualType T);
 
 } // namespace kern
 

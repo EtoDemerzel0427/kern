@@ -1604,7 +1604,7 @@ Operand TypedChecker::call(CallExpr *E) {
     auto *F = llvm::dyn_cast_if_present<FunctionDecl>(D);
     auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
     if (Sema::isVariableTemplate(D) ||
-        llvm::isa_and_present<VarDecl, ParamDecl, FieldDecl>(D))
+        llvm::isa_and_present<VarDecl, ParamDecl, FieldDecl, ConstantDecl>(D))
       return callValue(E, check(Ref), Args);
     const RecordDecl *Owner = F && !F->isInClosure() ? F->getParent()
                               : T                    ? T->getOuterClass()
@@ -1664,6 +1664,14 @@ Operand TypedChecker::call(CallExpr *E) {
         return callValue(E, check(M), Args);
       S.error(M->getNameLoc(), "'" + R->getName() +
                                    "' has no member function '" + C.Name + "'");
+      // "o.n < 3 && k > (2)", with a member template n in another class.
+      if (M->hasTemplateArgs() && R->findField(C.Name))
+        S.note(M->getNameLoc(),
+               "'" + C.Name +
+                   "' is a data member here, and the name of a "
+                   "member template of some class, so the '<' was "
+                   "read as the beginning of template arguments; "
+                   "to compare, put the member in parentheses");
       S.note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
       return invalid("no such member function");
     }
@@ -1968,6 +1976,17 @@ Operand TypedChecker::named(const Sema::Named &N, Expr *E) {
     return O;
   }
   S.warnDeprecated(N.D, Loc);
+  // A template parameter that is a value of a class is a const object that
+  // lives as long as the program; any other is the value.
+  if (const auto *D = dyn_cast<ConstantDecl>(N.D); D && D->getArg().Other) {
+    const TemplateValue *V = D->getArg().Other;
+    if (N.Ty->isRecord())
+      return typed(make<hir::Const>(V->Object, N.Ty.withConst(),
+                                    hir::Category::Place, Loc),
+                   E);
+    return typed(make<hir::Const>(V->Value, N.Ty, hir::Category::Value, Loc),
+                 E);
+  }
   if (N.isConstant()) {
     uint64_t Value = N.Holds ? *N.Holds
                      : isa<ConstantDecl>(N.D)

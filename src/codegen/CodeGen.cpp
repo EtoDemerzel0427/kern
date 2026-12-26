@@ -785,10 +785,9 @@ llvm::Constant *CodeGen::constantOf(const ConstValue *V, QualType T) {
   }
   case ConstValue::Object: {
     // In read-only data, as clang puts the place of a source_location.
-    QualType Object = T->isPointer() ? T->getPointee() : T->getReferent();
     llvm::Constant *G =
-        getConstObject(V->Members[0], Object.withoutConst(), "__const.object");
-    uint64_t Offset = offsetOfPath(Object, V->Path, V->Int64 != 0);
+        getConstObject(V->Members[0], V->ObjectType, "__const.object");
+    uint64_t Offset = offsetOfPath(V->ObjectType, V->Path, V->Int64 != 0);
     if (!Offset)
       return G;
     return llvm::ConstantExpr::getInBoundsGetElementPtr(B.getInt8Ty(), G,
@@ -1814,7 +1813,13 @@ llvm::GlobalVariable *CodeGen::getConstObject(const ConstValue *Value,
   auto *G = new llvm::GlobalVariable(*M, Init->getType(), /*isConstant=*/true,
                                      llvm::GlobalValue::PrivateLinkage, Init,
                                      Name);
-  G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  if (Value->Symbol.empty()) {
+    G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  } else {
+    // One object for the program, whose address tells it from others.
+    G->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+    G->setName(Value->Symbol);
+  }
   G->setAlignment(llvm::Align(getLayout(T).Align));
   ConstObjects[Value] = G;
   return G;

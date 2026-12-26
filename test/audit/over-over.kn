@@ -250,9 +250,9 @@ int32_t main() { std::println("{}", call(f)); } // expect-error: template parame
 import std;
 using Fi = int32_t (*)(int32_t);
 int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
-template <Fi P> int32_t call() { return P(0); } // expect-error: a template parameter that is a value has an integer type,
+template <Fi P> int32_t call() { return P(0); }
 int32_t main() { std::println("{} {}", call<f>(), call<&f>()); }
-// differs: §8.1 a value argument is not a function pointer
+//> 1 1
 
 //--- tf-init.kn
 import std;
@@ -436,9 +436,9 @@ int32_t main() { std::println("{}", call(ident)); } // expect-error: template pa
 import std;
 using Fi = int32_t (*)(int32_t);
 template <typename T> T ident(T x) { return x; }
-template <Fi P> int32_t call() { return P(5); } // expect-error: a template parameter that is a value has an integer type,
+template <Fi P> int32_t call() { return P(5); }
 int32_t main() { std::println("{} {}", call<ident<int32_t>>(), call<ident>()); }
-// differs: §8.1 a value argument is not a function pointer
+//> 5 5
 
 //--- tf-std-function.kn
 import std;

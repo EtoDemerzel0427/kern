@@ -317,6 +317,12 @@ private:
     return N;
   }
 
+  /// A value is part of the name of the instance and depends on nothing,
+  /// unless its type is declared somewhere.
+  static bool dependsOnType(const TemplateArg &Arg) {
+    return !Arg.IsValue || Arg.Ty->isEnum() || Arg.Other;
+  }
+
   /// A class or function made from a template: the template, the
   /// arguments, and what its code looked up.
   unsigned instanceNode(const Decl *D) {
@@ -341,14 +347,12 @@ private:
     if (F && F->getParent()) {
       addType(F->getParent()->getType(), Edges);
       for (const TemplateArg &Arg : F->getTemplateArgs())
-        if (!Arg.IsValue || Arg.Ty->isEnum())
+        if (dependsOnType(Arg))
           addType(Arg.Ty, Edges);
     } else if (const TemplateDecl *T = D->getTemplate()) {
       Edges.push_back(nameNode(T->getModule(), T->getName()));
-      // A value is part of the name of the instance and depends on
-      // nothing, unless it is a value of an enum.
       for (const TemplateArg &Arg : D->getTemplateArgs())
-        if (!Arg.IsValue || Arg.Ty->isEnum())
+        if (dependsOnType(Arg))
           addType(Arg.Ty, Edges);
     }
     // Made from a partial specialization: that is its code.
@@ -625,7 +629,7 @@ private:
     case ConstValue::Object:
       Text += "&(";
       appendValue(V->Members[0], Text, Edges);
-      Text += ')';
+      Text += ')' + V->Members[0]->Symbol.str();
       Path();
       return;
     }

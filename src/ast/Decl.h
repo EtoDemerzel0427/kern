@@ -275,10 +275,10 @@ struct ConstValue {
                // end of the part.
     Object,    // the address of a part of a constant object without a
                // name that lives as long as the program, as a String is:
-               // its value is Members[0], its type the one the address
-               // is of; Path and Int64 as for an Address. What a
-               // consteval function can give, such as the place
-               // __builtin_source_location() makes.
+               // its value is Members[0], its type ObjectType; Path and
+               // Int64 as for an Address. What a consteval function can
+               // give, such as the place __builtin_source_location()
+               // makes, and a template parameter of a class type.
   };
   Kind TheKind = Zero;
   uint64_t Int64 = 0;
@@ -294,6 +294,26 @@ struct ConstValue {
   /// The digits of a Float, the bytes of a String.
   llvm::StringRef Digits;
   llvm::ArrayRef<const ConstValue *> Members;
+  QualType ObjectType;
+  /// The value of a template parameter of a class type: the symbol of the
+  /// one object of the program that has it, whichever modules name it
+  /// ([temp.param]/8).
+  llvm::StringRef Symbol;
+};
+
+/// A template argument that is a value but not an integer, bool, char or
+/// enum. ASTContext::getTemplateValue makes one for all equal values of a
+/// type.
+struct TemplateValue {
+  /// Written in one way only: what is all zero is Zero, however it was
+  /// computed, and a Float has the digits of getFloatDigits.
+  const ConstValue *Value;
+  /// The address of an object with that value (ConstValue::Object). In the
+  /// template the parameter is that object if it is of a class type
+  /// ([temp.param]/8).
+  const ConstValue *Object;
+  /// The value in a symbol name.
+  llvm::StringRef Mangled;
 };
 
 /// The digits of a Float constant that read back as exactly F: the
@@ -1823,24 +1843,26 @@ class ConstantDecl : public Decl {
 public:
   ConstantDecl(llvm::StringRef Name, llvm::SMLoc NameLoc, QualType Ty,
                uint64_t Value)
-      : Decl(K_Constant, Name, NameLoc, {NameLoc, NameLoc}), Ty(Ty),
-        Value(Value) {}
-  QualType getType() const { return Ty; }
-  /// Zero-extended to 64 bits.
-  uint64_t getValue() const { return Value; }
+      : ConstantDecl(Name, NameLoc, TemplateArg::value(Ty, Value)) {}
+  ConstantDecl(llvm::StringRef Name, llvm::SMLoc NameLoc,
+               const TemplateArg &Arg)
+      : Decl(K_Constant, Name, NameLoc, {NameLoc, NameLoc}), Arg(Arg) {}
+  QualType getType() const { return Arg.Ty; }
+  /// Zero-extended to 64 bits. Not for one with an Other value.
+  uint64_t getValue() const { return Arg.Value; }
+  const TemplateArg &getArg() const { return Arg; }
   static bool classof(const Decl *D) { return D->getKind() == K_Constant; }
 
 private:
-  QualType Ty;
-  uint64_t Value;
+  TemplateArg Arg;
 };
 
 /// One parameter of a template: "typename T", or a value, "size_t N".
 struct TemplateParam {
   llvm::StringRef Name;
-  /// For a value: its type as written. It names an integer type, bool,
-  /// char or an enum; which one, semantic analysis finds out in the
-  /// module of the template (Sema::valueParamType).
+  /// For a value: its type as written, "auto" if the argument decides it.
+  /// Which type that is, semantic analysis finds out in the module of the
+  /// template (Sema::valueParamType).
   TypeRepr *ValueType = nullptr;
   /// "typename... Ts": any number of arguments, also none. Only the last
   /// parameter can be one.
@@ -1849,9 +1871,9 @@ struct TemplateParam {
   /// none is written. It can name the parameters before it. A value is a
   /// ValueTypeRepr, as among written arguments.
   TypeRepr *Default = nullptr;
-  /// "template<typename T, T... Is>": the type of the value names a
-  /// parameter before it, so it is known only with the arguments
-  /// (Sema::valueParamType).
+  /// "template<typename T, T... Is>", "template<size_t N, Str<N> S>": the
+  /// type of the value names a parameter before it, so it is known only with
+  /// the arguments (Sema::valueParamType).
   bool TypeNamesParam = false;
 };
 

@@ -1082,7 +1082,7 @@ int32_t main() { return B{}.f(); }
 import std;
 template <typename T> struct A { virtual T f() = 0; };
 template <typename T> T A<T>::f() { return T{3}; } // expect-error: a member function that is a template, or that belongs to
-struct B : A<int32_t> { int32_t f() override { return A<int32_t>::f(); } }; // expect-error: 'A<int32_t>::f' is used but never defined; a function is
+struct B : A<int32_t> { int32_t f() override { return A<int32_t>::f(); } };
 int32_t main() { std::println("{}", B{}.f()); }
 // differs: §8.1 a member of a class template is defined in the class
 

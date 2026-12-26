@@ -1,0 +1,14 @@
+import std;
+import geo;
+import mid;
+
+int32_t main() {
+    // The same value is the same class, wherever it is written.
+    geo::Grid<geo::small> g = mid::make();
+    static_assert(std::is_same_v<decltype(g), geo::Grid<geo::Size{2, 3}>>);
+    std::println("{} {}", g.cells(), g.size() == mid::where());
+    std::println("{}", geo::Grid<geo::small, mid::twice>::cells());
+    geo::bump_own();
+    geo::bump_own();
+    std::println("{} {}", geo::hits(), geo::Counted::get());
+}

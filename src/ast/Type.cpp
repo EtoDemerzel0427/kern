@@ -204,6 +204,8 @@ std::string kern::toString(const TemplateArg &A) {
     return toString(A.Ty);
   if (A.Ty->isBool())
     return A.Value ? "true" : "false";
+  if (A.Other)
+    return toString(A.Other->Value, A.Ty);
   QualType Stored = getRepresentation(A.Ty);
   std::string Number =
       Stored->isSignedInteger()

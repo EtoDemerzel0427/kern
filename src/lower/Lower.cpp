@@ -340,7 +340,7 @@ Value Lowerer::Impl::emitConstScalar(const ConstValue *C, QualType T,
   // The address of a whole object without a name: the object itself.
   if (R->isPointer() && C->TheKind == ConstValue::Object && C->Path.empty() &&
       !C->Int64) {
-    QualType Object = R->getPointee().withoutConst();
+    QualType Object = C->ObjectType;
     return B.constObject({nullptr, CurDecl, Object, Object, C->Members[0], {}});
   }
   // Anything else, as clang does it: loaded from an object in read-only

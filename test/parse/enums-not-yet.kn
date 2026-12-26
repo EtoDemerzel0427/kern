@@ -2,8 +2,6 @@
 // RUN: not %kernc --dump-ast %s 2>&1 | FileCheck %s
 
 enum class Color { Red };
-template<Color* P> struct B { };
-// CHECK: :[[@LINE-1]]:10: error: expected 'typename' or the name of a concept to start a template parameter, or the type of one that is a value: an integer type, 'bool', 'char' or an enum
 struct S { enum class In { X }; using enum In; };
 // CHECK: :[[@LINE-1]]:33: error: 'using enum' is written inside a function; inside a class it would make the names of the enum members of the class
 S::Out bad();
