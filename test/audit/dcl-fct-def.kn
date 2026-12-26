@@ -114,7 +114,7 @@ int32_t main() {
 // kern-only: the spelling of the name is up to the compiler; clang says "void f()"
 
 //--- default1-which.kn
-int32_t f() = default; // expect-error: can be '= default'
+int32_t f() = default; // expect-error: '= default' is written in a class
 struct S {
     int32_t x = 0;
     void g() = default; // expect-error: can be '= default'
@@ -141,14 +141,22 @@ int32_t main() {
 //--- default1-comparison.kn
 struct P {
     int32_t x = 1;
-    bool operator==(const P&) const = default; // expect-error: a comparison is written out
+    bool operator==(const P&) const = default;
 };
 int32_t main() {
     P a;
     P b;
     return a == b ? 0 : 1;
 }
-// differs: 5.6
+
+//--- default1-auto-parameter.kn
+struct S {
+    int32_t n = 0;
+    S(const auto& x) = default; // expect-error: a constructor template cannot be '= default'
+};
+int32_t main() {
+    return 0;
+}
 
 //--- default1-template.kn
 struct S {

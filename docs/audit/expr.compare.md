@@ -43,7 +43,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 |---|---|---|---|
 | [expr.spaceship]/1 | 优先级在移位和关系运算之间 | 同 | spaceship1-precedence |
 | /3 | 一个是 `bool`、一个不是时报错 | 同 | spaceship3-bool |
-| /4 | 两个 `bool` 也能比 | 异 | spaceship4-two-bools（§3.1） |
+| /4 | 两个 `bool` 也能比 | 同 | spaceship4-two-bools；审 [class.compare] 时改的，`<` 仍然不行（§5.6） |
 | /4、5 | 整数、浮点数、枚举；NaN 是 `unordered` | 同 | spaceship4-numbers-and-enums；两边要同类型（§4.2） |
 | /6 | 指针先转成共同类型 | 同 | spaceship6-pointers（审计中改的） |
 | /7 | 其他类型报错；`nullptr` 和函数没有先后 | 同 | spaceship7-operands |

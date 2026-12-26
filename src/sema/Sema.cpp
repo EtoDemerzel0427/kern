@@ -2183,7 +2183,7 @@ void Sema::checkRedeclaredConstexpr(const FunctionDecl *F,
     return D->isConsteval() ? "consteval" : D->isConstexpr() ? "constexpr" : "";
   };
   llvm::StringRef Was = Spec(First), Is = Spec(F);
-  if (Was == Is)
+  if (Was == Is || F->isDefaulted())
     return;
   if (Was.empty() || Is == "consteval")
     error(F->getNameLoc(),
@@ -3774,15 +3774,9 @@ const FieldDecl *Sema::findConstField(const RecordDecl *R) const {
   return nullptr;
 }
 
-/// What to do instead of defaulting a comparison, which C++ allows.
-static const char *comparisonHint(const FunctionDecl *F) {
-  return llvm::StringSwitch<const char *>(F->getName())
-      .Cases({"operator==", "operator!=", "operator<=>", "operator<",
-              "operator>", "operator<=", "operator>="},
-             "; a comparison is written out: Kern does not write one member "
-             "by member yet")
-      .Default("");
-}
+static const char OnlyDefaulted[] =
+    "only a constructor, a destructor, an assignment operator, 'operator==' "
+    "and 'operator<=>' can be '= default'";
 
 bool Sema::resolveSignature(FunctionDecl *F) {
   llvm::SaveAndRestore<const Decl *> Types(Resolving, F);
@@ -3796,15 +3790,13 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     Deduced = false;
     RetRepr = nullptr;
   }
-  if (Deduced && F->isDefaulted()) {
+  if (Deduced && F->isDefaulted() && !F->isDefaultedComparison()) {
     error(F->getNameLoc(),
           F->getName() == "operator="
               ? llvm::Twine("a defaulted assignment operator is declared as "
-                            "'") + F->getParent()->getName() +
-                    "& operator=(...)'"
-              : llvm::Twine("only a constructor, a destructor or an "
-                            "assignment operator can be '= default'") +
-                    comparisonHint(F));
+                            "'") +
+                    F->getParent()->getName() + "& operator=(...)'"
+              : llvm::Twine(OnlyDefaulted));
     return false;
   }
   if (Deduced) {
@@ -3820,7 +3812,9 @@ bool Sema::resolveSignature(FunctionDecl *F) {
     bool RootSpecialization = Parent && Parent->isSpecialization() &&
                               Parent->getModule() &&
                               Parent->getModule()->isRoot();
+    // That of a defaulted '<=>' comes from the members, which they see.
     bool Exported = !F->isInstantiated() && !RootSpecialization &&
+                    !F->isDefaultedComparison() &&
                     (Parent ? Parent->isExported() : F->isExported());
     if (Exported) {
       error(Loc, Name + " is exported, so its return type is written out: "
@@ -4814,6 +4808,20 @@ void Sema::declareMethod(RecordDecl *R, FunctionDecl *M) {
   checkOperatorDecl(M, R);
 }
 
+/// What the language makes of a comparison takes one type.
+static const char *comparisonResult(llvm::StringRef Op) {
+  return Op == "==" ? "'operator==' must return 'bool', because 'a != b' "
+                      "means '!(a == b)'"
+                    : "'operator<=>' must return 'std::strong_ordering' or "
+                      "'std::partial_ordering', because 'a < b' is worked "
+                      "out from it";
+}
+
+bool Sema::isComparisonResult(const FunctionDecl *F, QualType T) const {
+  llvm::StringRef Op = F->getOperatorSpelling();
+  return Op == "==" ? T->isBool() : Op != "<=>" || isOrderingType(T);
+}
+
 bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   auto Fail = [&](const llvm::Twine &Msg) {
     error(F->getNameLoc(), Msg);
@@ -4876,8 +4884,7 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
   }
   if (Op.empty()) {
     if (F->isDefaulted())
-      return Fail("only a constructor, a destructor or an assignment "
-                  "operator can be '= default'");
+      return Fail(OnlyDefaulted);
     return true;
   }
   std::string Name = ("'operator" + Op + "'").str();
@@ -4960,13 +4967,11 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
                          "written in the module of a class or enum that its "
                          "parameters are made of");
   }
-  if (Op == "<=>" && !isOrderingType(F->getReturnType()))
-    return Fail("'operator<=>' must return 'std::strong_ordering' or "
-                "'std::partial_ordering', because 'a < b' is worked out "
-                "from it");
-  if (Op == "==" && !F->getReturnType()->isBool())
-    return Fail("'operator==' must return 'bool', because 'a != b' means "
-                "'!(a == b)'");
+  if (F->isDefaultedComparison() && !checkDefaultedComparison(F))
+    return false;
+  // Of "auto operator<=>(...)" once it is known (checkReturn).
+  if (!F->hasPendingReturnType() && !isComparisonResult(F, F->getReturnType()))
+    return Fail(comparisonResult(Op));
 
   // "operator=" taking another object of the same class is the copy
   // assignment operator or the move assignment operator.
@@ -4995,10 +5000,8 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
         return Fail("a defaulted assignment operator is declared as '" +
                     R->getName() + "& operator=(...)'");
     }
-  } else if (F->isDefaulted()) {
-    return Fail(std::string("only a constructor, a destructor or an "
-                            "assignment operator can be '= default'") +
-                comparisonHint(F));
+  } else if (F->isDefaulted() && !F->isDefaultedComparison()) {
+    return Fail(OnlyDefaulted);
   }
   if (IsCopyOrMove && F->isDeleted())
     R->setDeleted(IsMove ? RecordDecl::SM_MoveAssign
@@ -5187,6 +5190,10 @@ void Sema::checkOutOfClassDefinition(FunctionDecl *F) {
 void Sema::checkFunctionBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return; // early, for its return type
+  if (F->isDefaultedComparison() && !hasComparison(F)) {
+    UnsoundBodies.insert(F);
+    return;
+  }
   // The values of its local constants go with it.
   size_t OuterConstants = LocalConstants.size();
   llvm::scope_exit DropConstants(
@@ -5475,6 +5482,23 @@ bool Sema::requireReturnType(FunctionDecl *F, llvm::SMLoc Loc,
                              llvm::SMRange Range) {
   if (!F->hasPendingReturnType())
     return !F->getReturnType().isNull();
+  if (F->isDefaultedComparison()) {
+    settleComparison(F);
+    if (!F->hasPendingReturnType())
+      return !F->getReturnType().isNull();
+    if (!F->isDeleted()) { // it is being worked out
+      AskedWhileCompared = F;
+      error(Loc,
+            "the return type of 'operator<=>' is worked out from the members "
+            "of '" +
+                F->getParent()->getName() +
+                "', and comparing one of them leads back here; write "
+                "'std::strong_ordering' instead of 'auto'",
+            Range);
+      note(F->getNameLoc(), "it is declared here");
+    }
+    return false;
+  }
   askDefinition(F);
   std::string Name = "'" + F->getName().str() + "'";
   if (BodiesChecked.count(F) || F->isAsked(Property::Body) ||
@@ -5815,6 +5839,7 @@ bool Sema::neverFallsThrough(const Stmt *S) const {
 
   switch (S->getKind()) {
   case Stmt::K_Return:
+  case Stmt::K_Compare:
     return true;
   case Stmt::K_Expr:
     // "std::panic(...);": a call of a function that does not come back.
@@ -7396,6 +7421,12 @@ hir::Stmt *Sema::checkReturn(ReturnStmt *R) {
         return Fail();
       }
     }
+    if (Pending && !isComparisonResult(CurFunction, Here)) {
+      error(CurFunction->getNameLoc(),
+            comparisonResult(CurFunction->getOperatorSpelling()));
+      CurFunction->setReturnType({});
+      return Fail();
+    }
     if (Pending) {
       CurFunction->setReturnType(Here);
       RetTy = Here;
@@ -7479,6 +7510,9 @@ hir::Stmt *Sema::checkStmt(Stmt *S) {
 
   case Stmt::K_Return:
     return checkReturn(cast<ReturnStmt>(S));
+
+  case Stmt::K_Compare:
+    return checkCompare(cast<CompareStmt>(S));
 
   case Stmt::K_Break:
     if (LoopDepth == 0 && SwitchDepth == 0)

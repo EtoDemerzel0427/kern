@@ -1,0 +1,30 @@
+import std;
+import part;
+import shape;
+
+struct Own {
+    shape::Shape shape;
+    std::string name;
+    auto operator<=>(const Own&) const = default;
+};
+
+constexpr shape::Shape one{part::Part{1}, 2};
+constexpr shape::Shape two{part::Part{1}, 3};
+constexpr bool less = one < two;
+constexpr bool same = one == two;
+
+template <typename T>
+bool isStrong(const T& a) {
+    return std::is_same_v<decltype(a <=> a), std::strong_ordering>;
+}
+
+int32_t main() {
+    std::println("{} {}", less, same);
+    Own a{one, "a"};
+    Own b{two, "a"};
+    std::println("{} {} {}", a < b, a == a, isStrong(a));
+    std::println("{} {}", shape::Box<Own>{a} < shape::Box<Own>{b},
+                 shape::Box<Own>{a} == shape::Box<Own>{b});
+    std::println("{} {}", part::holds(1) == part::holds(11), part::holds(1) == part::holds(2));
+    return 0;
+}

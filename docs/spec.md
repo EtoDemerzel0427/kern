@@ -578,7 +578,7 @@ size_t count(const std::array<T, N>& a) { return N; }
 - **类模板实参推导**：`std::array a{1, 2, 3}` 和 `std::array a = {1, 2, 3}` 是 `array<int32_t, 3>`，和 C++ 的推导指引一样，元素类型必须一致。
 - 可以做命名空间作用域的 `constexpr` 常量（查表用），放在只读数据段里。还不能在常量表达式里读元素，因为还没有 `constexpr` 函数。
 - `array<T, 0>` 占一个字节，`front()`、`back()` 报错。
-- 和 C++ 的差别：没有 `at`（§4.5 开头说过）、`rbegin`/`rend`、`<=>`、`std::get<I>`、`to_array`。`auto& [x, y] = a;` 给每个元素一个名字（§3.5）。
+- 和 C++ 的差别：没有 `at`（§4.5 开头说过）、`rbegin`/`rend`、`std::get<I>`、`to_array`。`auto& [x, y] = a;` 给每个元素一个名字（§3.5）。
 
 #### `std::span<T>`（M6b）
 
@@ -1054,11 +1054,11 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 
 源码在 `lib/std/vector.kn`，用 Kern 写的普通类模板。三个成员：指针、元素个数、容量，24 字节。
 
-- 有的成员：默认构造、`vector{n}`（n 个 `T{}`）、`vector{n, value}`、拷贝和移动、赋值、`size`、`capacity`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`（迭代器就是指针）、`push_back`（拷贝和移动两个版本）、`pop_back`、`reserve`、`shrink_to_fit`、`clear`、`resize`（两个版本）、`insert`、`erase`（一个位置或一段）、`swap`、`==`。
+- 有的成员：默认构造、`vector{n}`（n 个 `T{}`）、`vector{n, value}`、拷贝和移动、赋值、`size`、`capacity`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`（迭代器就是指针）、`push_back`（拷贝和移动两个版本）、`pop_back`、`reserve`、`shrink_to_fit`、`clear`、`resize`（两个版本）、`insert`、`erase`（一个位置或一段）、`swap`、`==`、`<=>`（逐个元素比，都相等时短的在前）。
 - 检查的有 `[]`、`front`、`back`、`pop_back`，以及 `insert`、`erase` 的位置。失败时往标准错误写一行（`std::vector: index 5 is out of range, the size is 3`）然后 `abort()`。迭代器是指针，和指针一样不检查，扩容之后失效。
 - **扩容**：容量翻倍。元素可平凡拷贝时用 `memcpy` 搬，否则逐个移动构造再析构。C++ 的 `vector` 在元素的移动构造函数可能抛异常时改用拷贝（`move_if_noexcept`），Kern 没有异常，一律移动。
 - `v.push_back(v[0])`、`v.insert(pos, v[i])`、`v.resize(n, v[0])` 这种实参是自己的元素的调用是对的：扩容时先造新元素，再搬旧元素。
-- **对元素类型的要求写在成员函数的 `requires` 上**，不满足时在调用的地方报错：`resize(n)` 要求 `std::default_initializable<T>`，拷贝版的 `push_back`、`insert`、`resize(n, value)`、`vector{n, value}` 要求 `std::copy_constructible<T>`，`==` 要求 `std::equality_comparable<T>`。C++ 的 `vector` 没有这些约束，错误报在标准库内部。这四个 concept 在 `lib/std/concepts.kn`。
+- **对元素类型的要求写在成员函数的 `requires` 上**，不满足时在调用的地方报错：`resize(n)` 要求 `std::default_initializable<T>`，拷贝版的 `push_back`、`insert`、`resize(n, value)`、`vector{n, value}` 要求 `std::copy_constructible<T>`，`==` 要求 `std::equality_comparable<T>`，`<=>` 要求 `std::three_way_comparable<T>`。C++ 的 `vector` 没有这些约束，错误报在标准库内部。这些 concept 在 `lib/std/concepts.kn` 和 `compare.kn`。
 - 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
 - `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
 - `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
@@ -1389,7 +1389,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
     - 只声明的 `template <size_t I, typename... Us> friend Us...[I]& get(variant<Us...>& v);`（以及 `friend R f(auto x);`）给同一模块命名空间作用域里**同一个**函数模板访问权，它的每个实例都是友元。同一个指模板参数（种类、个数、包）、函数参数、返回类型、`requires` 子句都相同，参数叫什么名字不管；比较的是写出来的类型，`decltype(...)` 和 `requires` 子句按写出来的文字比较（判断两个模板是不是同一个也是这样）。找不到报错（C++ 要到用的时候才报访问错误），返回类型不同时附一条说明指出那个模板。
     - 类里定义的 `template <typename U> friend bool operator==(const Box& a, const U& b) { ... }`、`friend T twice(const Box& b, auto k) { ... }` 和非模板的类里定义的友元一样，只能通过调用的实参找到（运算符按操作数），写模板实参的 `convert<double>(b)` 也行（C++20）。类模板里的，每个实例各有一个模板。函数体由调用它的模块生成，和别的模板一样（`test/modules/friend-templates.kn`）。和命名空间作用域里同一个模板并存、同一个类里定义两次，都报错。
     - 测试：`test/codegen/run-friend-templates.kn`（除去用了成员包的一行，输出和 clang、GCC 一样）、`test/sema/friend-templates.kn`。
-  - 还没有实现：`= default` 的友元比较运算符，函数模板的一个实例作友元（`friend void f<int32_t>(int32_t);`）。都报错并说明。
+  - 还没有实现：函数模板的一个实例作友元（`friend void f<int32_t>(int32_t);`）。都报错并说明。
   - 特化和偏特化的实参里可以写私有类型（`template <> struct Tr<A::P>`），和 C++ 一样：那里只是说给谁特化。
   - 符号名：类里定义的友元跟在类后面，加 `F` 和同名的静态成员函数区分。
 - **`mutable` 数据成员**：和 C++ 一样，const 对象的 `mutable` 成员仍然能改，`const` 成员函数里也一样，常用来做缓存和计数。只能用在非静态数据成员上，不能同时是 `const`（报错并说明）。类里有 `mutable` 成员（包括成员的成员）的 `constexpr` 常量不放进只读内存，和 clang 一样，否则改它会崩。
@@ -1619,10 +1619,33 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **`operator()`**：只能是成员函数，参数个数不限，可以重载。`o(x)` 里的 `o` 可以是任何表达式（变量、数据成员 `h.add(1)`、函数的返回值 `make()(1)`、临时对象 `Add{3}(4)`），先求值 `o`，再求值实参。同一个类里成员函数和数据成员不能同名，所以 `o.f(x)` 不会有两种读法。
 - **`operator->`**（M5）：只能是没有参数的成员函数，返回一个指针，或者另一个有 `operator->` 的对象。`p->m` 是 `(p.operator->())->m`。可以有 `const` 和非 `const` 两个版本，按对象选。返回的是对象（或它的引用）时接着调它的，直到得到指针，和 C++ 一样；途中的临时对象活到整个表达式结束。迭代器的 `*it` 是临时造出来的值时（`flat_map`），`it->second` 靠它。转了一圈又回到同一个 `operator->`、或者返回的类没有 `operator->`，在用到的地方报错。测试：`test/codegen/run-arrow-chain.kn`、`test/sema/arrow-chain.kn`。
 - 转换运算符见 §5.2。
-- **`operator<=>`**（M6）：类的大小比较只写这一个。它必须返回 `std::strong_ordering` 或 `std::partial_ordering`。`a < b`、`a <= b`、`a > b`、`a >= b` 都是先调用 `a <=> b` 再看结果，`operator<` 这四个不能自己写。`==` 不从 `<=>` 生成，要另写 `operator==`，和 C++ 对自己写的 `operator<=>` 的规定一样。
-  - 内置类型也有 `<=>`：两个同类型的整数、`char`、同一个枚举、两个有共同类型的指针（§4.3）得到 `std::strong_ordering`，两个同类型的浮点数得到 `std::partial_ordering`（有一个是 NaN 时是 `unordered`，这时四个关系运算全是 `false`）。`bool` 没有 `<=>`，和它没有 `<` 一样。
+- **`operator<=>`**（M6）：类的大小比较只写这一个。它必须返回 `std::strong_ordering` 或 `std::partial_ordering`，也可以写 `auto`，推导出来的要是这两个之一。`a < b`、`a <= b`、`a > b`、`a >= b` 都是先调用 `a <=> b` 再看结果，`operator<` 这四个不能自己写。`==` 不从 `<=>` 生成，要另写 `operator==`，和 C++ 对自己写的 `operator<=>` 的规定一样；写了 `= default` 的见下一条。
+  - 内置类型也有 `<=>`：两个同类型的整数、`char`、同一个枚举、两个有共同类型的指针（§4.3）得到 `std::strong_ordering`，两个同类型的浮点数得到 `std::partial_ordering`（有一个是 NaN 时是 `unordered`，这时四个关系运算全是 `false`）。两个 `bool` 得到 `std::strong_ordering`，`false` 在前；`bool` 仍然没有 `<`：`a < b < c` 这样的笔误要靠它报错，而写 `<=>` 只能是在排序，含 `bool` 成员的类要能默认排序也需要它。
   - **两个结果类型是标准库里的枚举**（`lib/std/compare.kn`），存成 `int8_t`：`less` 是 -1，`equal`（`partial_ordering` 里叫 `equivalent`）是 0，`greater` 是 1，`unordered` 是 2。编译器按名字找它们，所以用 `<=>` 的文件要 `import std;`。C++ 里它们是类，值是静态成员，并且可以和字面量 `0` 比较（`(a <=> b) < 0`）。Kern 里写 `c == std::strong_ordering::less`，或者 `std::is_lt(c)`、`is_lteq`、`is_gt`、`is_gteq`、`is_eq`、`is_neq`；因为是枚举，也可以 `switch`。`strong_ordering` 不会隐式转换成 `partial_ordering`。
-  - 和 C++ 的差别：没有 `= default` 的 `operator<=>` 和 `operator==`（按成员逐个比较）；不会把 `a < b` 反过来试 `b <=> a`，所以左操作数需要转换、而 `operator<=>` 是右操作数的成员函数时找不到，这时把 `operator<=>` 写成非成员函数。
+  - 和 C++ 的差别：不会把 `a < b` 反过来试 `b <=> a`，所以左操作数需要转换、而 `operator<=>` 是右操作数的成员函数时找不到，这时把 `operator<=>` 写成非成员函数。
+
+- **`= default` 的比较**（[class.compare]）：编译器按成员逐个比较。
+
+  ```cpp
+  struct Version {
+      int32_t major;
+      int32_t minor;
+      std::string tag;
+      auto operator<=>(const Version&) const = default;   // 也带来 operator==
+  };
+  ```
+
+  - 能这样写的只有 `operator==` 和 `operator<=>`（`!=`、`<` 这些本来就由它们生成），而且要写在类里，和别的 `= default` 一样。写法有两种：`const` 成员函数，参数是 `const T&`；友元，两个参数都是 `const T&` 或者都是 `T`。显式对象参数也行：`bool operator==(this const T&, const T&) = default;`。不能是模板。
+  - 先比直接基类，再比成员，都按声明的顺序，碰到第一个不相等的就停。每一步用的是 `a.x == b.x` 或 `a.x <=> b.x` 在这个类里的意思，所以成员自己的运算符、友元运算符、`std::vector` 的比较都会用上。
+  - 每一步是一个完整表达式，它的临时对象在下一步之前销毁。
+  - `operator<=>` 的返回类型写 `auto` 时，所有成员都是 `strong_ordering` 就是 `strong_ordering`，有一个是 `partial_ordering` 就是 `partial_ordering`，没有成员是 `strong_ordering`。导出的类也可以写 `auto`：结果由成员决定，而成员本来就是接口的一部分。写 `std::partial_ordering` 时，`strong_ordering` 的成员会转过去；写 `std::strong_ordering` 而有一个成员是 `double`，报错。
+  - 树这样的类型，成员里有自己的 `vector`，`auto` 推导不出来（要先知道自己的返回类型），写 `std::strong_ordering operator<=>(const Node&) const = default;`。
+  - **类里一个 `operator==` 都没声明时，`= default` 的 `operator<=>` 顺带生成一个 `operator==`**，也是逐个成员用 `==` 比，不是用 `<=>` 算的：两个长度不同的 `string` 比相等只看长度就够了。它的访问权限、`requires`、`consteval`、`virtual`、是不是友元都和 `<=>` 一样。成员没有 `==` 时这个函数不存在，用到才报错。
+  - 它们都是 `constexpr` 的，不用写；成员的运算符不是 `constexpr` 时，只是不能在编译期调用。
+  - **做不出来就在声明的地方报错**：成员没有这个运算符、运算符是私有的或者不是 `const` 的、有引用成员、有没有名字的 union 成员、类本身是 union。C++ 悄悄把函数当作被删除，clang 只给警告，这和 §5.4 的特殊成员函数是同一个取舍。**类模板里不报错**，这时它表示"看模板实参"：做不出来的实例没有这个运算符，`requires` 问到的是没有，用到才报错并说明是哪个成员。
+  - 可以是虚函数，比的仍然只是这个类的成员；派生类重写它的函数参数是基类，所以不能写 `= default`。
+  - 只有 `operator==` 和自己写的 `less` 的成员，不能用在 `= default` 的 `<=>` 里。C++ 在返回类型写明时会用 `==` 和 `<` 拼出结果，那是给没有 `<=>` 的旧类型用的；Kern 里有 `<` 的类型一定有 `<=>`。
+  - 测试：`test/audit/class-compare.kn`、`test/modules/defaulted-comparisons.kn`。
 
 ### 5.7 继承（M8）
 

@@ -47,6 +47,7 @@ public:
     K_Using,
     K_UsingNamespace,
     K_RangeFor,
+    K_Compare,
   };
 
   Kind getKind() const { return TheKind; }
@@ -340,6 +341,17 @@ public:
 
 private:
   Expr *Value;
+};
+
+/// The body of a comparison that is "= default" (spec §5.6): it compares
+/// the two objects base by base and member by member, and returns what
+/// comes out. What there is to compare is known once the class is, so it
+/// is found where the body is checked, for each class made from a template
+/// on its own.
+class CompareStmt : public Stmt {
+public:
+  explicit CompareStmt(llvm::SMRange Range) : Stmt(K_Compare, Range) {}
+  static bool classof(const Stmt *S) { return S->getKind() == K_Compare; }
 };
 
 class BreakStmt : public Stmt {

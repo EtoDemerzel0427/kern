@@ -101,4 +101,14 @@ public:
         }
         return true;
     }
+    /// The first two elements that differ decide.
+    constexpr auto operator<=>(const array& other) const requires three_way_comparable<T> {
+        members_ordering_<T> r{};
+        for (size_t i = 0; i < N; ++i) {
+            if (!compare_member_(r, data()[i], other.data()[i])) {
+                break;
+            }
+        }
+        return r;
+    }
 };

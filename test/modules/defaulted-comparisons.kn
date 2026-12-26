@@ -1,0 +1,29 @@
+// "= default" comparisons across modules (spec §5.6): what a class compares
+// is worked out by each module that uses it, from the members, with the
+// operators its own module sees. The return type 'auto' follows them.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/defaulted-comparisons/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
+// RUN: %t/a | FileCheck %s --match-full-lines
+// COLD: compiling shape
+// CHECK: true false
+// CHECK-NEXT: true true true
+// CHECK-NEXT: true false
+// CHECK-NEXT: true false
+
+// The same with the interfaces read from the cache.
+// RUN: echo "// changed" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --match-full-lines
+// WARM-DAG: up to date part
+// WARM-DAG: up to date shape
+
+// A member two modules away now has a partial order: so has every class
+// that holds it.
+// RUN: sed -e 's/std::strong_ordering/std::partial_ordering/' -e 's/return n <=> o.n/return double(n) <=> double(o.n)/' %S/Inputs/defaulted-comparisons/src/part/part.kn > %t/src/part/part.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=PARTIAL
+// RUN: %t/a | FileCheck %s --check-prefix=RUN2 --match-full-lines
+// PARTIAL: compiling shape
+// PARTIAL: compiling (root)
+// RUN2: true false
+// RUN2-NEXT: true true false

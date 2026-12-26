@@ -61,10 +61,9 @@ int32_t main() {
 // [expr.spaceship]/4: C++ compares them as numbers.
 import std;
 int32_t main() {
-    auto a = true <=> false; // expect-error: operator '<=>' cannot be applied to 'bool' and 'bool'
-    return 0;
+    auto a = true <=> false;
+    return a == std::strong_ordering::greater ? 0 : 1;
 }
-// differs: §3.1 bool is not a number
 
 //--- spaceship7-operands.kn
 // [expr.spaceship]/6, /7: nullptr and functions have no order.

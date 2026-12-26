@@ -834,8 +834,10 @@ void copyParsedParts(Decl *To, const Decl *From) {
   To->setNumLocals(From->getNumLocals());
 }
 
+/// Equality: an "operator==" is made of F, a defaulted "operator<=>".
 FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
-                            ASTContext &Ctx, const PackSizes &Sizes) {
+                            ASTContext &Ctx, const PackSizes &Sizes,
+                            bool Equality = false) {
   llvm::SmallVector<ParamDecl *, 8> Params;
   for (const ParamDecl *P : F->getParams()) {
     // "Ts... args": one parameter for each element, all called args.
@@ -851,8 +853,12 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
         Params.back()->setPackIndex(I, P->getPacks());
     }
   }
+  TypeRepr *Ret = F->getReturnTypeRepr();
+  if (Equality)
+    Ret = Ctx.create<BuiltinTypeRepr>(BuiltinTypeKind::Bool, /*IsConst=*/false,
+                                      Ret->getRange());
   auto *New = Ctx.create<FunctionDecl>(
-      F->getReturnTypeRepr(), F->getName(), F->getNameLoc(),
+      Ret, Equality ? "operator==" : F->getName(), F->getNameLoc(),
       Ctx.copyArray<ParamDecl *>(Params), F->getBody(), F->isExternC(),
       F->isVariadic(), F->getRange());
   copyParsedParts(New, F);
@@ -869,6 +875,8 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setConsteval();
   if (F->isDefaulted())
     New->setDefaulted();
+  if (Equality || F->isImpliedComparison())
+    New->setImpliedComparison();
   if (F->isDeleted())
     New->setDeleted();
   if (F->isVirtualWritten())
@@ -899,6 +907,11 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
 }
 
 } // namespace
+
+kern::FunctionDecl *kern::makeImpliedEquality(const FunctionDecl *Order,
+                                              ASTContext &Ctx) {
+  return cloneFunction(Order, nullptr, Ctx, PackSizes(), /*Equality=*/true);
+}
 
 kern::EnumDecl *kern::cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx) {
   llvm::SmallVector<EnumeratorDecl *, 8> Names;

@@ -46,9 +46,9 @@ bool operator==(const V& a, int32_t b) { return a.x == b; }
 struct D {
     int32_t v = 0;
     void f() = default;
-    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: only a constructor, a destructor or an assignment operator can be '= default'
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:10: error: only a constructor, a destructor, an assignment operator, 'operator==' and 'operator<=>' can be '= default'
     D& operator+=(const D& o) = default;
-    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: only a constructor, a destructor or an assignment operator can be '= default'
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: only a constructor, a destructor, an assignment operator, 'operator==' and 'operator<=>' can be '= default'
     D& operator=(int32_t n) = default;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:8: error: only the copy assignment operator, taking 'const D&', and the move assignment operator, taking 'D&&', can be '= default'
     void operator=(const D& o) = default;

@@ -8,7 +8,7 @@
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23" test/audit/dcl-fct-def.kn
 ```
 
-结果：50 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
+结果：51 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
 
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
@@ -55,7 +55,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /6 | 不用的参数可以没有名字 | 同 | general6-unnamed |
 | /7、/8 | `__func__` | 异 | general8-func：没有，用 `std::source_location`（§10）；general8-source-location |
 | [dcl.fct.def.default]/1.1 | 哪些函数可以 `= default` | 同 | default1-which、default1-template |
-| /1.1 | 比较运算符 | 无 | default1-comparison：审 [class.compare] 时做（§5.6） |
+| /1.1 | 比较运算符 | 同 | default1-comparison，见 `class.compare.md`；构造函数模板不行：default1-auto-parameter |
 | /1.2 | 不能有默认实参 | 同 | default1-default-argument |
 | /2.1 | 可以有引用限定 | 同 | default2-ref-qualified、default2-ref-qualified-temporary |
 | /2.2 | 可以写成显式对象参数 | 同 | default2-explicit-object |
@@ -80,7 +80,3 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /4 | 要写在第一个声明上，不能有函数体 | 同 | delete4-not-first、delete4-body |
 | /4 | 删除函数模板的特化 | 异 | 函数模板不能特化（§8.3），写重载：delete4-specialization |
 | [dcl.fct.def.coroutine] | 协程 | 无 | coroutine1-none：没有协程（§14） |
-
-## 留下的问题
-
-- `= default` 的 `operator==`、`operator<=>`：审 [class.compare] 时做。

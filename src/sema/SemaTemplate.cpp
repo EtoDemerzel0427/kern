@@ -1532,7 +1532,8 @@ void Sema::markUsed(const FunctionDecl *F) {
   }
   // "~T() = default;" is a function with an empty body, called like any
   // destructor; the members are destroyed after its body.
-  if (R && F->isDefaulted() && !F->isDestructor()) {
+  if (R && F->isDefaulted() && !F->isDestructor() &&
+      !F->isDefaultedComparison()) {
     // A constructor of a class with virtual bases is a function even when
     // the compiler writes it; one of a class made from a template is
     // written where it is first used.

@@ -94,3 +94,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [class.derived] 11.7（基类、多个基类、虚基类、虚函数、抽象类） | `docs/audit/class.derived.md` | `test/audit/class-derived.kn`，C++ 的在 `test/audit/Inputs/class-derived.cpp` | 2026-12-24 |
 | [class.access] 11.8（访问控制、友元） | `docs/audit/class.access.md` | `test/audit/class-access.kn`，C++ 的在 `test/audit/Inputs/class-access.cpp` | 2026-12-24 |
 | [class.init] 11.9（初始化列表、继承构造函数、构造和析构期间、省略拷贝） | `docs/audit/class.init.md` | `test/audit/class-init.kn`，C++ 的在 `test/audit/Inputs/class-init.cpp` | 2026-12-24 |
+| [class.compare] 11.10（默认的 `==` 和 `<=>`），第 11 章到此审完 | `docs/audit/class.compare.md` | `test/audit/class-compare.kn`，C++ 的在 `test/audit/Inputs/class-compare.cpp` | 2026-12-25 |

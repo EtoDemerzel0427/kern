@@ -706,6 +706,26 @@ private:
   /// The same for a constructor the compiler writes for a class with
   /// virtual bases, which is a function of its own (spec §5.7).
   void checkSynthesizedBody(FunctionDecl *F);
+
+  //===--- Defaulted comparisons (SemaCompare.cpp) ------------------------===//
+
+  /// Whether F, "operator==" or "operator<=>" that is "= default", is
+  /// declared as one can be. Says what is wrong.
+  bool checkDefaultedComparison(FunctionDecl *F);
+  /// "operator==" gives a bool and "operator<=>" an ordering; whether T is
+  /// that, if F is one of them.
+  bool isComparisonResult(const FunctionDecl *F, QualType T) const;
+  /// Finds out whether the members can be compared, and what F returns if it
+  /// is declared 'auto'. F is deleted if they cannot. While the answer is
+  /// being worked out it is taken to be yes: a tree whose nodes hold a vector
+  /// of nodes can be compared if the other members can.
+  void settleComparison(const FunctionDecl *F);
+  void workOutComparison(FunctionDecl *F);
+  /// The last one whose return type was asked for by its own members.
+  const FunctionDecl *AskedWhileCompared = nullptr;
+  /// The same, where its body is needed: reports it if that is a mistake.
+  bool hasComparison(FunctionDecl *F);
+  hir::Stmt *checkCompare(CompareStmt *S);
   /// For a function whose return type is worked out from its body (spec
   /// §6): checks the body now if that has not happened, so that a call at
   /// Loc knows what it gives. False, with an error, if the type cannot be

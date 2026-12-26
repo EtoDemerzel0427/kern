@@ -49,6 +49,11 @@ public:
   hir::Expr *inUnions(const FieldDecl *F, hir::Expr *Value,
                       const RecordDecl *Whole);
   hir::Expr *bound(const BindingInfo &B, llvm::SMLoc Loc);
+  /// What F, a comparison that is "= default", compares, in order: "a.x ==
+  /// b.x" or "a.x <=> b.x" for each base and member. Says why if there is
+  /// one it cannot compare; nothing is reported.
+  std::string compareParts(const FunctionDecl *F,
+                           llvm::SmallVectorImpl<hir::Expr *> &Out);
   /// H, one of the above, is all of a full expression: what running it takes
   /// is found (Sema::findUses). For null, what is known of the parts is,
   /// which are still code that uses what it names.

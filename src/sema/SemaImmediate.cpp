@@ -59,7 +59,7 @@ bool Sema::canEscalate(const FunctionDecl *F) {
     return !F->getParent()->hasVirtualBases();
   // A defaulted special member function ([expr.const]/17.2), unless its
   // class has virtual bases, which leave it no constexpr constructors.
-  if (F->isDefaulted())
+  if (F->isDefaulted() && !F->isDefaultedComparison())
     return !F->getParent() || !F->getParent()->hasVirtualBases();
   return (F->isInstantiated() ||
           (F->getParent() && F->getParent()->isTemplated())) &&

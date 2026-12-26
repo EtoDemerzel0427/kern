@@ -62,6 +62,9 @@ enum class Property : uint8_t {
   FriendFunctions,
   /// Of a function made from a template: its body, once the program uses it.
   Body,
+  /// Of a comparison that is "= default": whether there is one, and what
+  /// it returns.
+  Comparison,
 };
 
 /// Base class of everything that introduces a name.
@@ -671,6 +674,20 @@ public:
   /// expanded where the operation is used; there is no function to call.
   bool isDefaulted() const { return IsDefaulted; }
   void setDefaulted() { IsDefaulted = true; }
+  /// "bool operator==(const P&) const = default;", or "operator<=>": a
+  /// member or a friend. Unlike the special member functions it is a
+  /// function like any other, with a body: a CompareStmt.
+  bool isDefaultedComparison() const {
+    return IsDefaulted && (getName() == "operator==" || isDefaultedOrder());
+  }
+  bool isDefaultedOrder() const {
+    return IsDefaulted && getName() == "operator<=>";
+  }
+  /// The "operator==" a class gets with a defaulted "operator<=>" when it
+  /// declares none ([class.compare.default]/5). Nobody wrote it, so it is
+  /// no mistake if the members have no "==".
+  bool isImpliedComparison() const { return IsImpliedComparison; }
+  void setImpliedComparison() { IsImpliedComparison = true; }
   /// "void f(double) = delete;": the function takes part in overload
   /// resolution, and a call that chooses it is an error. Kept on the
   /// first declaration, which is the one that can say it.
@@ -796,6 +813,7 @@ private:
   unsigned CtorIndex = 0;
   FunctionKind FnKind = FunctionKind::Function;
   bool IsDefaulted = false;
+  bool IsImpliedComparison = false;
   bool IsDeleted = false;
   bool IsConstexpr = false;
   bool IsConsteval = false;
@@ -2078,6 +2096,10 @@ private:
 /// A new enum with the names of Pattern, without a type or values yet.
 /// The expressions that give the values are shared.
 EnumDecl *cloneEnum(const EnumDecl *Pattern, ASTContext &Ctx);
+
+/// The "operator==" that goes with Order, a defaulted "operator<=>": the
+/// same declaration but for the name and the return type.
+FunctionDecl *makeImpliedEquality(const FunctionDecl *Order, ASTContext &Ctx);
 
 /// Makes the declaration that an instantiation of a template is, from the
 /// template's pattern.

@@ -254,7 +254,7 @@ private:
   void addCode(const FunctionDecl *F, std::string &Text,
                std::vector<unsigned> &Edges) {
     const FunctionDecl *Def = F->getDefinition() ? F->getDefinition() : F;
-    if (!Def->getBody())
+    if (!Def->getBody() || Def->isDeleted())
       return;
     std::string KIR;
     std::vector<const FunctionDecl *> Callees;
@@ -690,7 +690,11 @@ private:
       Text += "constexpr ";
     appendAttributes(F, Text);
     if (!F->isConstructor() && !F->isDestructor()) {
-      if (F->isReturnDeduced())
+      // Known once somebody asks, who then depends on the members it is
+      // worked out from (Sema::settleComparison).
+      if (F->isDefaultedOrder() && F->isReturnDeduced())
+        Text += "auto ";
+      else if (F->isReturnDeduced())
         Text += "auto(" + typeText(F->getReturnType()) + ") ";
       else
         Text += typeText(F->getReturnType()) + " ";

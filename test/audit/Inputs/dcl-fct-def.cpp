@@ -170,6 +170,15 @@ int main() {
     return a == b ? 0 : 1;
 }
 
+//--- default1-auto-parameter.cpp
+struct S {
+    int n = 0;
+    S(const auto& x) = default;
+};
+int main() {
+    return 0;
+}
+
 //--- default1-template.cpp
 #include <cstdint>
 struct S {

@@ -355,6 +355,9 @@ void Dumper::dump(const Stmt *S) {
   case Stmt::K_Using:
     dump(cast<UsingStmt>(S)->getDecl());
     return;
+  case Stmt::K_Compare:
+    header("CompareStmt", S->getLoc()) << '\n';
+    return;
   case Stmt::K_UsingNamespace:
     header("UsingNamespaceStmt", S->getLoc())
         << ' ' << cast<UsingNamespaceStmt>(S)->getQualifier() << '\n';

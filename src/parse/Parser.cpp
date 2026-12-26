@@ -2725,6 +2725,20 @@ Decl *Parser::wrapInventedParams(FunctionDecl *F,
                                  llvm::SmallVectorImpl<TemplateParam> &Params,
                                  Expr *Requires, size_t FirstInvented,
                                  llvm::SMLoc Start) {
+  // Only the special members and the comparisons of a class can be what the
+  // compiler would write, and a template is never one of them: T(const T&)
+  // is the copy constructor also when a template could take the same
+  // argument.
+  if (F->isDefaulted()) {
+    InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
+    error(Start, F->isDefaultedComparison()
+                     ? "a comparison made from a template cannot be "
+                       "'= default': it compares two objects of the class it "
+                       "is in"
+                     : "a constructor template cannot be '= default'; only "
+                       "the default, copy and move constructors can");
+    return nullptr;
+  }
   // In the order of C++: the template parameters, the requires-clause,
   // the 'auto' parameters, and what follows the parameter list.
   for (size_t I = FirstInvented; I < InventedParams.size(); ++I) {
@@ -2829,15 +2843,7 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
     error(Start, "a destructor cannot be a template");
     return nullptr;
   }
-  // Only the special members can be what the compiler would write, and a
-  // template is never one of them: T(const T&) is the copy constructor
-  // also when a template could take the same argument.
-  if (F->isDefaulted()) {
-    error(Start, "a constructor template cannot be '= default'; only the "
-                 "default, copy and move constructors can");
-    return nullptr;
-  }
-  return llvm::cast<TemplateDecl>(
+  return llvm::cast_or_null<TemplateDecl>(
       wrapInventedParams(F, Params, Requires, FirstInvented, Start));
 }
 
@@ -3100,9 +3106,9 @@ bool Parser::checkFriendFunction(llvm::SMLoc FriendLoc, FunctionDecl *F) {
                      "so it cannot be 'const', '&' or '&&'");
     return false;
   }
-  if (F->isDefaulted()) {
-    error(FriendLoc, "a friend function cannot be '= default'; write it "
-                     "out");
+  if (F->isDefaulted() && (FriendOf || !F->isDefaultedComparison())) {
+    error(FriendLoc, "of the friend functions only 'operator==' and "
+                     "'operator<=>' of this class can be '= default'");
     return false;
   }
   F->setFriend();
@@ -4240,6 +4246,24 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     expect(tok::semi, "after the class definition");
   }
 
+  // "auto operator<=>(const P&) const = default;" brings an "operator=="
+  // along, unless the class declares one of any kind
+  // ([class.compare.default]/5).
+  auto IsEquality = [](const auto *D) { return D->getName() == "operator=="; };
+  if (llvm::none_of(Methods, IsEquality) &&
+      llvm::none_of(Friends, IsEquality) &&
+      llvm::none_of(MemberTemplates, IsEquality) &&
+      llvm::none_of(FriendFunctionTemplates, IsEquality) &&
+      llvm::none_of(FriendMembers, [&](const RecordDecl::FriendMember &F) {
+        return IsEquality(F.Member);
+      }))
+    for (llvm::SmallVectorImpl<FunctionDecl *> *List :
+         {static_cast<llvm::SmallVectorImpl<FunctionDecl *> *>(&Methods),
+          static_cast<llvm::SmallVectorImpl<FunctionDecl *> *>(&Friends)})
+      for (size_t I = 0, E = List->size(); I != E; ++I)
+        if ((*List)[I]->isDefaultedOrder())
+          List->push_back(makeImpliedEquality((*List)[I], Ctx));
+
   auto *R = Ctx.create<RecordDecl>(Name.getText(), Name.getLocation(), Tag,
                                    Ctx.copyArray<FieldDecl *>(Fields),
                                    Ctx.copyArray<FunctionDecl *>(Methods),
@@ -5221,8 +5245,9 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     expect(tok::semi, "after '= delete'");
   } else if (!IsMember && cur().is(tok::equal)) {
     errorAtCur(peek().is(tok::kw_default)
-                   ? "only a constructor, a destructor or an assignment "
-                     "operator can be '= default'"
+                   ? "'= default' is written in a class: on a constructor, "
+                     "a destructor, an assignment operator, 'operator==' or "
+                     "'operator<=>'"
                    : "expected the body of the function; after '=' only "
                      "'delete' can follow here");
     return nullptr;
@@ -5235,6 +5260,14 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     expect(tok::semi, "after '= default'");
   } else if (!expect(tok::semi, "after function declaration")) {
     return nullptr;
+  }
+
+  // What a comparison does is known once the class is (CompareStmt).
+  if (IsDefaulted &&
+      (OperatorName == "operator==" || OperatorName == "operator<=>")) {
+    Stmt *Compare = Ctx.create<CompareStmt>(rangeFrom(Name.getLocation()));
+    Body = Ctx.create<CompoundStmt>(Ctx.copyArray<Stmt *>(Compare),
+                                    Compare->getRange());
   }
 
   auto *F = Ctx.create<FunctionDecl>(ReturnType,
@@ -5253,6 +5286,9 @@ FunctionDecl *Parser::parseFunctionAfterName(llvm::SMLoc Start,
     F->setExplicitObject();
   if (IsDefaulted)
     F->setDefaulted();
+  // [class.compare.default]/4
+  if (F->isDefaultedComparison())
+    F->setConstexpr();
   if (IsDeleted)
     F->setDeleted();
   if (IsOverride)

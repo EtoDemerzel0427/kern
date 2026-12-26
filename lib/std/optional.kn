@@ -150,11 +150,21 @@ public:
         return data_.value;
     }
 
-    constexpr bool operator==(const optional& other) const {
+    constexpr bool operator==(const optional& other) const requires equality_comparable<T> {
         if (has_ != other.has_) {
             return false;
         }
         return !has_ || data_.value == other.data_.value;
+    }
+    /// An empty one comes before any value.
+    constexpr auto operator<=>(const optional& other) const requires three_way_comparable<T> {
+        members_ordering_<T> r{};
+        if (has_ && other.has_) {
+            compare_member_(r, data_.value, other.data_.value);
+        } else {
+            compare_member_(r, has_, other.has_);
+        }
+        return r;
     }
 
     // The monadic operations of C++23. f is called only when there is a

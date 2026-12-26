@@ -1,0 +1,19 @@
+import std;
+
+export struct Part {
+    int32_t n;
+    bool operator==(const Part&) const = default;
+    constexpr std::strong_ordering operator<=>(const Part& o) const { return n <=> o.n; }
+};
+
+/// Not exported: found from this module, and by a template of any other.
+struct Hidden {
+    int32_t n;
+};
+bool operator==(const Hidden& a, const Hidden& b) { return a.n % 10 == b.n % 10; }
+
+export struct Holds {
+    Hidden h;
+    bool operator==(const Holds&) const = default;
+};
+export Holds holds(int32_t n) { return Holds{Hidden{n}}; }

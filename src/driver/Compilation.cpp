@@ -690,7 +690,9 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
 /// class or by a separate top-level "T C::f() {...}".
 template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT Fn) {
   auto Visit = [&](const FunctionDecl *F) {
-    if (F && (F->getBody() || F->isSynthesized()))
+    // A comparison that is "= default" and cannot be made has a body all
+    // the same.
+    if (F && (F->getBody() || F->isSynthesized()) && !F->isDeleted())
       Fn(F);
   };
   // A class's own members, then those of the classes declared inside it.

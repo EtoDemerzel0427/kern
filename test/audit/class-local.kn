@@ -265,7 +265,7 @@ int32_t main() { O o{.i = 3, .k = 4}; auto [a, b] = o; std::println("{}", b); } 
 
 //--- anon-equality.kn
 import std;
-struct O { union { float s; int32_t i; }; int32_t k; bool operator==(const O&) const = default; }; // expect-error: only a constructor, a destructor or an assignment operator
+struct O { union { float s; int32_t i; }; int32_t k; bool operator==(const O&) const = default; }; // expect-error: 'operator==' of 'O' cannot be '= default' because it has a union without a name
 int32_t main() { O o{.i = 3, .k = 4}; std::println("{}", o == o); }
 
 //--- anon-constexpr.kn

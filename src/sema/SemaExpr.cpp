@@ -517,8 +517,15 @@ QualType Sema::literalHint(QualType Hint) const {
 
 bool Sema::rejectDeleted(const FunctionDecl *F, llvm::SMLoc Loc,
                          llvm::SMRange Range) {
+  settleComparison(F);
   if (!F->isDeleted())
     return false;
+  // "= default" that cannot be: hasComparison reports it where it stands.
+  if (!Trap && !Held && F->isDefaultedComparison() &&
+      !F->isImpliedComparison() && !F->getParent()->isTemplated()) {
+    markBroken();
+    return true;
+  }
   // "void f(double) = delete;": it was the best fit, and that is the error.
   error(Loc, "this calls '" + describeFunction(F) + "', which is deleted",
         Range);
@@ -533,7 +540,11 @@ void Sema::noteDeleted(const FunctionDecl *F) {
     note(F->getNameLoc(), "it is deleted here");
   else // by refuseDefault, maybe while another module was checked
     note(F->getNameLoc(),
-         "it is '= default' here, and the compiler cannot write it " +
+         (F->isImpliedComparison()
+              ? llvm::Twine("it comes with this 'operator<=>', and the "
+                            "compiler cannot write it ")
+              : llvm::Twine("it is '= default' here, and the compiler cannot "
+                            "write it ")) +
              (It == WhyDeleted.end() ? "for these template arguments"
                                      : "because " + It->second));
 }
@@ -966,6 +977,7 @@ QualType Sema::pointedToType(FunctionDecl *F, const Expr *E,
                              llvm::StringRef Name) {
   if (!F->getReturnType())
     return {}; // its declaration is broken, which was reported
+  settleComparison(F);
   if (F->isDeleted()) {
     error(E->getLoc(), "'" + Name + "' is deleted; there is no function to "
                        "point to", E->getRange());

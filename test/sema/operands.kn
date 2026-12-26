@@ -61,7 +61,7 @@ void f(int32_t a, int64_t b, uint32_t u, double d, bool t, char c, int32_t* p,
     a <=> a;
     // CHECK: operands.kn:[[@LINE-1]]:7: error: the result of '<=>' is a 'std::strong_ordering', and this file does not import 'std'; add 'import std;' at the top of the file
     t <=> t;
-    // CHECK: operands.kn:[[@LINE-1]]:7: error: operator '<=>' cannot be applied to 'bool' and 'bool'
+    // CHECK: operands.kn:[[@LINE-1]]:7: error: the result of '<=>' is a 'std::strong_ordering', and this file does not import 'std'; add 'import std;' at the top of the file
     a = t ? a : b;
     // CHECK: operands.kn:[[@LINE-1]]:9: error: the two branches of '?:' have different types, 'int32_t' and 'int64_t'
     p == vp;

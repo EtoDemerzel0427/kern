@@ -2015,7 +2015,8 @@ hir::Expr *TypedChecker::arithmetic(BinaryOp Op, hir::Expr *L, hir::Expr *R,
                : Ctx.getBoolType();
   };
   if (Alike && (A->isArithmetic() || A->isChar() || A->isEnum() ||
-                (Equality && (A->isBool() || A->isNullPtr()))))
+                ((Equality || Op == BinaryOp::Spaceship) && A->isBool()) ||
+                (Equality && A->isNullPtr())))
     return Is(Answer());
   auto Pointer = [&](QualType T) {
     return T->isPointer() || (Equality && T->isNullPtr());

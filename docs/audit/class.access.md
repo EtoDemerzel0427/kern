@@ -52,7 +52,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 还没实现的
 
 - **函数模板的一个实例作友元** `friend void f<int32_t>(int32_t);`：fr-template-one-instance。属于 [temp.friend]，审第 13 章时做。
-- **`= default` 的友元比较运算符**：属于 11.10，这里没有放例子。
 
 ## 逐条
 

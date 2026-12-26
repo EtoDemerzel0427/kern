@@ -1,0 +1,14 @@
+import std;
+import part;
+
+export struct Shape {
+    part::Part part;
+    int32_t id;
+    auto operator<=>(const Shape&) const = default;
+};
+
+export template <typename T>
+struct Box {
+    T value;
+    friend auto operator<=>(const Box&, const Box&) = default;
+};
