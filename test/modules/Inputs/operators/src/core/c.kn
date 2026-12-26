@@ -2,3 +2,4 @@ export template <typename T> struct box { T v; };
 // Whatever "a + b" is for T: looked up where T comes from.
 export template <typename T> T sum(const T& a, const T& b) { return a + b; }
 export template <typename T> bool same(const T& a, const T& b) { return a != b ? false : true; }
+export template <typename T, typename U> bool between(const T& a, const U& x, const T& b) { return a <= x && x < b && a != x; }

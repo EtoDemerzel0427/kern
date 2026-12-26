@@ -63,6 +63,22 @@ enum class BinaryOp : uint8_t {
   OrAssign,
 };
 
+/// The comparison that says of "b, a" what Op says of "a, b".
+inline BinaryOp mirrored(BinaryOp Op) {
+  switch (Op) {
+  case BinaryOp::Less:
+    return BinaryOp::Greater;
+  case BinaryOp::Greater:
+    return BinaryOp::Less;
+  case BinaryOp::LessEqual:
+    return BinaryOp::GreaterEqual;
+  case BinaryOp::GreaterEqual:
+    return BinaryOp::LessEqual;
+  default:
+    return Op;
+  }
+}
+
 enum class CastKind : uint8_t {
   Functional, // int64_t(x)
   Static,     // static_cast<T>(x)

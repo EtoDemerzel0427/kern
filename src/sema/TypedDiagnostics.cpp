@@ -112,8 +112,14 @@ struct TypedChecker::CallReport {
   CallReport(TypedChecker &T, const Candidates &C, const Choice &Failed,
              const Operands &Args)
       : T(T), S(T.S), C(C), Failed(Failed), Args(Args) {
+    // One that is written the same either way is named once.
+    auto Seen = [&](const Candidate &F) {
+      return F.Reversed && llvm::any_of(Closest, [&](const Candidate *Other) {
+               return Other->F == F.F;
+             });
+    };
     for (const Candidate &F : Failed.All)
-      if (F.Reached == Failed.Reached)
+      if (F.Reached == Failed.Reached && !Seen(F))
         Closest.push_back(&F);
   }
 
@@ -160,7 +166,7 @@ void TypedChecker::CallReport::say() {
   if (Failed.All.empty()) {
     if (C.Hidden)
       return notExported();
-    if (C.Scope && !C.Written.empty() && C.Templates.empty())
+    if (C.Scope && C.TemplatesOnly && C.Templates.empty())
       return noTemplate();
     IsOperator ? noOperator() : nothingFits();
     return noteOthers();
@@ -298,8 +304,10 @@ void TypedChecker::CallReport::arguments() {
 
 void TypedChecker::CallReport::noteCandidates(Detail Of) {
   for (const Candidate *F : Closest)
-    S.note(F->F->getNameLoc(), "candidate: '" + describeFunction(F->F) + "'" +
-                                   (Of ? ": " + Of(*F) : ""));
+    S.note(F->F->getNameLoc(),
+           (F->Reversed ? "candidate, with the operands turned round: '"
+                        : "candidate: '") +
+               describeFunction(F->F) + "'" + (Of ? ": " + Of(*F) : ""));
 }
 
 void TypedChecker::CallReport::noteOthers() {
@@ -353,7 +361,7 @@ std::string TypedChecker::CallReport::takes(const FunctionDecl *F) {
 
 /// The first argument F does not take.
 std::string TypedChecker::CallReport::misfit(const Candidate &F) {
-  size_t I = C.objectArgs(F.F);
+  size_t I = 0;
   while (F.Fit[I])
     ++I;
   std::string Which = IsOperator ? "operand " + std::to_string(I + 1)
@@ -363,7 +371,7 @@ std::string TypedChecker::CallReport::misfit(const Candidate &F) {
   return Which +
          (Args[I].Plain ? " is an integer literal"
                         : " has type " + quoted(Args[I].type())) +
-         ", which does not convert to '" + toString(C.paramOf(F.F, I)) + "'";
+         ", which does not convert to '" + toString(C.paramOf(F, I)) + "'";
 }
 
 void TypedChecker::CallReport::noConstructor() {

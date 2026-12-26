@@ -85,7 +85,9 @@ void g(V a, const V c, V* p) {
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: no 'operator*' accepts these operands
     // CHECK-DAG: operators.kn:23:7: note: candidate: 'operator*(const char*) const': operand 2 has type 'V', which does not convert to 'const char*'
     a * 1;
-    // CHECK-DAG: operators.kn:[[@LINE-1]]:9: error: cannot pass a value of type 'int32_t' to a parameter of type 'bool'
+    // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: no 'operator*' accepts these operands
+    // CHECK-DAG: operators.kn:23:7: note: candidate: 'operator*(const char*) const': operand 2 is an integer literal, which does not convert to 'const char*'
+    // CHECK-DAG: operators.kn:24:7: note: candidate: 'operator*(bool) const': operand 2 is an integer literal, which does not convert to 'bool'
     a - a;
     // CHECK-DAG: operators.kn:[[@LINE-1]]:7: error: this use of operator '-' is ambiguous: more than one 'operator-' fits equally well
     a / a;

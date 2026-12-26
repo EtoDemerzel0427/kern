@@ -196,6 +196,12 @@ Value Lowerer::Impl::value(const hir::Expr *E) {
     const auto *O = cast<hir::Order>(E);
     QualType Int8 = Ctx.getBuiltinType(BuiltinTypeKind::Int8);
     Value Answer = value(O->Answer);
+    if (O->Op == BinaryOp::Spaceship) { // ((1 - x) & 3) - 1
+      Value One = B.constInt(Int8, 1);
+      Value Turned = B.binary(Op::And, B.binary(Op::Sub, One, Answer, Int8),
+                              B.constInt(Int8, 3), Int8);
+      return B.binary(Op::Sub, Turned, One, Int8);
+    }
     if (O->Op == BinaryOp::Less)
       return B.binary(Op::Lt, Answer, B.constInt(Int8, 0), Int8);
     if (O->Op == BinaryOp::LessEqual)
@@ -372,7 +378,7 @@ Value Lowerer::Impl::call(const hir::Call *E, Value Dest) {
   llvm::SmallVector<Value, 8> Args;
   if (returnsIndirectly(F))
     Args.push_back(Dest);
-  if (E->ArgsFirst) {
+  if (E->RightToLeft) {
     Value Right = argument(E->Args.back());
     Args.push_back(F->isMethod() ? place(E->Object) : argument(E->Args[0]));
     Args.push_back(Right);

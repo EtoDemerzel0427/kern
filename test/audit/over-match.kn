@@ -1,0 +1,1272 @@
+// Audit of N4950 [over.pre], [over.match] (12.1-12.2, without class.deduct): which function is called;
+// docs/audit/over.match.md. test/audit/Inputs/over-match.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- call-ordinary.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; } int32_t f(std::string_view) { return 3; }
+int32_t main() { std::println("{} {} {}", f(1), f(1.5), f("x")); }
+//> 1 2 3
+
+//--- call-parenthesized.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { std::println("{} {}", (f)(1), ((f))(1.5)); }
+//> 1 2
+
+//--- call-addressed.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { std::println("{} {}", (&f)(1), (&f)(1.5)); }
+//> 1 2
+
+//--- call-addressed-single.kn
+import std;
+int32_t f(int32_t) { return 1; }
+int32_t main() { std::println("{} {}", (&f)(1), (*f)(2)); }
+//> 1 1
+
+//--- call-conditional.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t g(int32_t) { return 2; }
+int32_t main() { bool b = true; std::println("{} {}", (b ? f : g)(1), (b ? g : f)(1)); }
+//> 1 2
+
+//--- call-hidden-by-block.kn
+import std;
+int32_t f(int32_t) { return 1; }
+int32_t main() { auto f = [](double) { return 2; }; std::println("{}", f(1.0)); }
+//> 2
+
+//--- call-member-hides-function.kn
+import std;
+int32_t f(const char*) { return 1; }
+struct S { int32_t f(int32_t) { return 2; } int32_t g() { return f("x"); } }; // expect-error: cannot pass a value of type 'std::string_view' to a
+int32_t main() { S s; std::println("{}", s.g()); }
+
+//--- call-member-implicit-this-const.kn
+import std;
+struct S { int32_t f() { return 1; } int32_t f() const { return 2; } int32_t g() { return f(); } int32_t h() const { return f(); } };
+int32_t main() { S s; std::println("{} {}", s.g(), s.h()); }
+//> 1 2
+
+//--- call-static-and-not.kn
+import std;
+struct S { static int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; } };
+int32_t main() { S s; std::println("{} {} {}", s.f(1), s.f(1.0), S::f(1)); }
+//> 1 2 1
+
+//--- call-static-ambiguous-object.kn
+import std;
+struct S { static int32_t f(S&, int32_t) { return 1; } int32_t f(const S&, int32_t) const { return 2; } };
+int32_t main() { S s; std::println("{}", s.f(s, 1)); }
+//> 1
+
+//--- obj-call.kn
+import std;
+struct S { int32_t operator()(int32_t) { return 1; } int32_t operator()(int32_t) const { return 2; } int32_t operator()(double) const { return 3; } };
+int32_t main() { S s; const S c; std::println("{} {} {}", s(1), c(1), s(1.5)); }
+//> 1 2 3
+// differs: §4.2 no conversion from an integer to a floating-point number or back
+
+//--- obj-surrogate.kn
+import std;
+using F = int32_t(*)(int32_t);
+int32_t f(int32_t x) { return x + 1; }
+struct S { implicit operator F() const { return f; } };
+int32_t main() { S s; std::println("{}", s(1)); } // expect-error: an object of type 'S' cannot be called: 'S' has no
+// differs: §5.6 an object is called through its 'operator()' only
+
+//--- obj-surrogate-explicit.kn
+import std;
+using F = int32_t(*)(int32_t);
+int32_t f(int32_t x) { return x + 1; }
+struct S { implicit operator F() const { return f; } };
+int32_t main() { S s; std::println("{}", F(s)(1)); }
+//> 2
+
+//--- obj-surrogate-and-operator.kn
+import std;
+using F = int32_t(*)(double);
+int32_t f(double x) { return 9; }
+struct S { implicit operator F() const { return f; } int32_t operator()(int32_t) const { return 1; } };
+int32_t main() { S s; std::println("{}", s(1)); }
+//> 1
+
+//--- obj-lambda-captureless.kn
+import std;
+int32_t main() { auto l = [](int32_t a) { return a; }; std::println("{}", l(3)); }
+//> 3
+
+//--- viable-defaults.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double, int32_t = 0) { return 2; }
+int32_t main() { std::println("{} {} {}", f(1), f(1.0), f(1.0, 2)); }
+//> 1 2 2
+
+//--- viable-defaults-ambiguous.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(int32_t, int32_t = 0) { return 2; }
+int32_t main() { std::println("{}", f(1)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- viable-constraint.kn
+import std;
+template <typename T> int32_t f(T) requires (sizeof(T) == 4) { return 1; } template <typename T> int32_t f(T) requires (sizeof(T) == 8) { return 2; }
+int32_t main() { std::println("{} {}", f(1), f(1.0)); }
+//> 1 2
+
+//--- viable-nonconst-ref-temporary.kn
+import std;
+int32_t f(int32_t&) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { double d = 1.0; std::println("{}", f(d)); }
+//> 2
+
+//--- viable-nonconst-ref-literal.kn
+import std;
+struct T {}; int32_t f(T&) { return 1; } int32_t f(const T&) { return 2; }
+int32_t main() { T t; std::println("{} {}", f(t), f(T{})); }
+//> 1 2
+
+//--- best-each-argument.kn
+import std;
+int32_t f(int32_t, double) { return 1; } int32_t f(double, int32_t) { return 2; }
+int32_t main() { int32_t i = 1; std::println("{}", f(i, i)); } // expect-error: no overload of 'f' accepts these arguments
+
+//--- best-one-better.kn
+import std;
+int32_t f(int32_t, int64_t) { return 1; } int32_t f(int64_t, int64_t) { return 2; }
+int32_t main() { int32_t i = 1; std::println("{}", f(i, i)); }
+//> 1
+
+//--- best-not-template.kn
+import std;
+int32_t f(int32_t) { return 1; } template <typename T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{} {} {}", f(1), f(1.0), f<>(1)); }
+//> 1 2 2
+
+//--- best-template-better-conversion.kn
+import std;
+int32_t f(int64_t) { return 1; } template <typename T> int32_t f(T) { return 2; }
+int32_t main() { int32_t i = 1; std::println("{}", f(i)); }
+//> 2
+
+//--- best-more-specialized.kn
+import std;
+template <typename T> int32_t f(T) { return 1; } template <typename T> int32_t f(T*) { return 2; } template <typename T> int32_t f(const T*) { return 3; }
+int32_t main() { int32_t i = 1; const int32_t c = 2; std::println("{} {} {}", f(i), f(&i), f(&c)); }
+//> 1 2 3
+
+//--- best-more-constrained.kn
+import std;
+template <typename T> concept A = sizeof(T) >= 1; template <typename T> concept B = A<T> && sizeof(T) >= 8;
+template <A T> int32_t f(T) { return 1; } template <B T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{} {}", f(1), f(1.0)); }
+//> 1 2
+
+//--- best-more-constrained-member.kn
+import std;
+template <typename T> concept A = sizeof(T) >= 1; template <typename T> concept B = A<T> && sizeof(T) >= 8;
+template <typename T> struct S { int32_t f() requires A<T> { return 1; } int32_t f() requires B<T> { return 2; } int32_t f() { return 0; } };
+int32_t main() { S<int32_t> a; S<double> b; std::println("{} {}", a.f(), b.f()); }
+//> 1 2
+
+//--- best-constrained-unordered.kn
+import std;
+template <typename T> concept A = sizeof(T) >= 1; template <typename T> concept B = sizeof(T) >= 2;
+template <A T> int32_t f(T) { return 1; } template <B T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{}", f(1)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- best-constrained-different-params.kn
+import std;
+template <typename T> concept A = sizeof(T) >= 1;
+template <A T> int32_t f(T, int32_t) { return 1; } template <typename T> int32_t f(T, T) { return 2; }
+int32_t main() { std::println("{}", f(1, 2)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- best-ambiguous-base-pointers.kn
+import std;
+struct A {}; struct B : A {}; struct C : B {};
+int32_t f(A*) { return 1; } int32_t f(B*) { return 2; } int32_t f(const void*) { return 3; }
+int32_t main() { C c; std::println("{}", f(&c)); }
+//> 2
+
+//--- best-user-conversion-result.kn
+import std;
+struct A { implicit operator int32_t() const { return 1; } implicit operator double() const { return 2.0; } };
+int32_t main() { A a; int32_t i = a; double d = a; std::println("{} {}", i, d); }
+//> 1 2
+
+//--- best-user-conversion-result-2.kn
+import std;
+struct A { implicit operator int32_t() const { return 1; } implicit operator double() const { return 2.0; } };
+int32_t main() { A a; int64_t i = a; std::println("{}", i); }
+//> 1
+// differs: §4.2 no conversion from an integer to a floating-point number or back
+
+//--- ics-ambiguous-is-user.kn
+import std;
+struct A { A() {} implicit A(B&) {} }; struct B { implicit operator A() { return A(); } };
+int32_t f(A) { return 1; }
+int32_t main() { B b; std::println("{}", f(b)); } // expect-error: converting 'B' to 'A' is ambiguous: more than one
+
+//--- ics-ambiguous-and-exact.kn
+import std;
+struct A {}; struct B { B() {} implicit B(const A&) {} }; struct C { implicit C(const A&) {} };
+int32_t f(B) { return 1; } int32_t f(C) { return 2; } int32_t f(A) { return 3; }
+int32_t main() { A a; std::println("{}", f(a)); }
+//> 3
+
+//--- ics-user-conversions-ambiguous.kn
+import std;
+struct A {}; struct B { implicit B(const A&) {} }; struct C { implicit C(const A&) {} };
+int32_t f(B) { return 1; } int32_t f(C) { return 2; }
+int32_t main() { A a; std::println("{}", f(a)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- ics-standard-over-user.kn
+import std;
+struct A { implicit A(int32_t) {} }; int32_t f(A) { return 1; } int32_t f(int64_t) { return 2; }
+int32_t main() { int32_t i = 1; std::println("{}", f(i)); }
+//> 2
+
+//--- ics-user-over-ellipsis.kn
+import std;
+struct A { implicit A(int32_t) {} }; int32_t f(A) { return 1; }
+int32_t main() { std::println("{}", f(3)); }
+//> 1
+
+//--- ics-base-by-value-is-conversion.kn
+import std;
+struct A {}; struct B : A {}; int32_t f(const A&) { return 1; } int32_t f(const B&) { return 2; }
+int32_t main() { B b; std::println("{}", f(b)); }
+//> 2
+
+//--- ics-same-user-conversion-second.kn
+import std;
+struct A { implicit operator int32_t() const { return 1; } };
+int32_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+int32_t main() { A a; std::println("{}", f(a)); }
+//> 1
+
+//--- ics-same-user-conversion-second-ref.kn
+import std;
+struct A { implicit operator int32_t() const { return 1; } };
+int32_t f(const int64_t&) { return 1; } int32_t f(const int32_t&) { return 2; }
+int32_t main() { A a; std::println("{}", f(a)); }
+//> 2
+
+//--- ics-same-user-conversion-rvalue-ref.kn
+import std;
+struct A { implicit operator int32_t() const { return 1; } };
+int32_t f(const int32_t&) { return 1; } int32_t f(int32_t&&) { return 2; }
+int32_t main() { A a; std::println("{}", f(a)); }
+//> 2
+
+//--- ics-one-constructor-two-classes-base.kn
+import std;
+struct T {}; struct A { A() {} implicit A(const T&) {} }; struct B : A { implicit B(const T&) {} };
+int32_t f(const A&) { return 1; } int32_t f(const B&) { return 2; }
+int32_t main() { T t; std::println("{}", f(t)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- ics-user-conversion-to-derived.kn
+import std;
+struct A {}; struct B : A {}; struct C { implicit operator B() const { return B{}; } };
+int32_t f(const A&) { return 1; }
+int32_t main() { C c; std::println("{}", f(c)); }
+//> 1
+
+//--- ics-user-conversion-to-derived-ref.kn
+import std;
+struct A { int32_t x; }; struct B : A {}; constinit B g{}; struct C { implicit operator B&() const { return g; } };
+int32_t f(A& a) { return a.x; }
+int32_t main() { g.x = 4; C c; std::println("{}", f(c)); }
+//> 4
+
+//--- rank-ref-kinds.kn
+import std;
+struct T {}; int32_t f(T&) { return 1; } int32_t f(const T&) { return 2; } int32_t f(T&&) { return 3; } int32_t f(const T&&) { return 4; }
+int32_t main() { T t; const T c; std::println("{} {} {} {}", f(t), f(c), f(T{}), f(std::move(c))); }
+//> 1 2 3 4
+
+//--- rank-value-and-ref.kn
+import std;
+struct T {}; int32_t f(T) { return 1; } int32_t f(const T&) { return 2; }
+int32_t main() { T t; std::println("{}", f(t)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- rank-value-and-rvalue-ref.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(int32_t&&) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(i)); }
+//> 1
+
+//--- rank-value-and-rvalue-ref-2.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(int32_t&&) { return 2; }
+int32_t main() { std::println("{}", f(3)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- rank-pointer-const.kn
+import std;
+int32_t f(int32_t*) { return 1; } int32_t f(const int32_t*) { return 2; }
+int32_t main() { int32_t i = 0; const int32_t c = 0; std::println("{} {}", f(&i), f(&c)); }
+//> 1 2
+
+//--- rank-pointer-pointer-const.kn
+import std;
+int32_t f(int32_t* const*) { return 1; } int32_t f(const int32_t* const*) { return 2; }
+int32_t main() { int32_t i = 0; int32_t* p = &i; std::println("{}", f(&p)); }
+//> 1
+
+//--- rank-nullptr.kn
+import std;
+int32_t f(int32_t*) { return 1; } int32_t f(nullptr_t) { return 2; }
+int32_t main() { std::println("{}", f(nullptr)); }
+//> 2
+
+//--- rank-nullptr-two-pointers.kn
+import std;
+int32_t f(int32_t*) { return 1; } int32_t f(double*) { return 2; }
+int32_t main() { std::println("{}", f(nullptr)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- rank-pointer-const-ref.kn
+import std;
+int32_t f(int32_t* const&) { return 1; } int32_t f(const int32_t* const&) { return 2; }
+int32_t main() { int32_t i = 0; int32_t* p = &i; std::println("{}", f(p)); }
+//> 1
+
+//--- rank-pointer-const-ref-one.kn
+import std;
+int32_t f(const int32_t* const&) { return 2; }
+int32_t main() { int32_t i = 0; int32_t* p = &i; std::println("{} {}", f(p), f(&i)); }
+//> 2 2
+
+//--- rank-void-pointer.kn
+import std;
+struct A {}; int32_t f(void*) { return 1; } int32_t f(const void*) { return 2; }
+int32_t main() { A a; const A c; std::println("{} {}", f(&a), f(&c)); }
+//> 1 2
+
+//--- rank-base-of-pointer-const.kn
+import std;
+struct A {}; struct B : A {}; int32_t f(const A*) { return 1; } int32_t f(A*) { return 2; }
+int32_t main() { B b; std::println("{}", f(&b)); }
+//> 2
+
+//--- rank-member-ref-qualifiers.kn
+import std;
+struct S { int32_t f() & { return 1; } int32_t f() const& { return 2; } int32_t f() && { return 3; } int32_t f() const&& { return 4; } };
+int32_t main() { S s; const S c; std::println("{} {} {} {}", s.f(), c.f(), S{}.f(), std::move(c).f()); }
+//> 1 2 3 4
+
+//--- rank-widening-choice.kn
+import std;
+int32_t f(int64_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { int32_t i = 1; std::println("{}", f(i)); }
+//> 1
+// differs: §4.2 no conversion from an integer to a floating-point number or back
+
+//--- rank-widening-nearest.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+int32_t main() { int8_t i = 1; std::println("{}", f(i)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+// differs: §6 a widening is a widening; C++ prefers the promotion to int
+
+//--- rank-enum.kn
+import std;
+enum class E { A }; int32_t f(E) { return 1; } int32_t f(int32_t) { return 2; }
+int32_t main() { std::println("{} {}", f(E::A), f(0)); }
+//> 1 2
+
+//--- rank-string-literal.kn
+import std;
+int32_t f(const char*) { return 1; } int32_t f(std::string_view) { return 2; }
+int32_t main() { std::println("{}", f("x")); }
+//> 2
+// differs: §4.5 a string literal is a std::string_view
+
+//--- rank-string-and-view.kn
+import std;
+int32_t f(const std::string&) { return 1; } int32_t f(std::string_view) { return 2; }
+int32_t main() { std::println("{}", f("x")); }
+//> 2
+// differs: §4.5 a string literal is a std::string_view
+
+//--- rank-function-name.kn
+import std;
+int32_t g(int32_t x) { return x; }
+using P = int32_t(*)(int32_t); using Q = double(*)(double); int32_t f(P p) { return 1; } int32_t f(Q p) { return 2; }
+int32_t main() { std::println("{}", f(g)); }
+//> 1
+
+//--- rank-overloaded-function-name.kn
+import std;
+int32_t g(int32_t x) { return x; } char g(char x) { return x; }
+using P = int32_t(*)(int32_t); using Q = double(*)(double); int32_t f(P p) { return 1; } int32_t f(Q p) { return 2; }
+int32_t main() { std::println("{}", f(g)); } // expect-error: 'g' names 2 overloaded functions; say which one by giving
+// differs: §6 not yet: an overloaded name among several candidates
+
+//--- rank-template-array.kn
+import std;
+template <typename T, size_t N> size_t f(const std::array<T, N>&) { return N; } template <typename T> size_t f(const T&) { return 0; }
+int32_t main() { std::array<int32_t, 3> a{}; std::println("{} {}", f(a), f(1)); }
+//> 3 0
+
+//--- rank-template-forwarding.kn
+import std;
+template <typename T> int32_t f(T&&) { return 1; } template <typename T> int32_t f(const T&) { return 2; }
+int32_t main() { int32_t i = 0; const int32_t c = 0; std::println("{} {} {}", f(i), f(c), f(1)); }
+//> 1 2 1
+
+//--- rank-template-value-ref.kn
+import std;
+template <typename T> int32_t f(T) { return 1; } template <typename T> int32_t f(T&) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(i)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- deleted-chosen.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) = delete;
+int32_t main() { std::println("{}", f(1)); std::println("{}", f(1.0)); } // expect-error: this calls 'f(double)', which is deleted
+
+//--- private-chosen.kn
+import std;
+struct S { int32_t f(int32_t) { return 1; } private: int32_t f(double) { return 2; } };
+int32_t main() { S s; std::println("{}", s.f(1)); std::println("{}", s.f(1.0)); } // expect-error: 'f' is a private member of 'S'
+
+//--- narrow-argument.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(const char*) { return 2; }
+int32_t main() { int64_t x = 1; std::println("{}", f(x)); } // expect-error: no overload of 'f' accepts these arguments
+// differs: §4.2 no narrowing conversion
+
+//--- op-reversed-equal-member.kn
+import std;
+struct N { int32_t v; implicit N(int32_t v) : v{v} {} bool operator==(const N& o) const { return v == o.v; } };
+int32_t main() { N n{4}; std::println("{} {} {} {}", 4 == n, n == 4, 5 != n, n != 5); }
+//> true true true true
+
+//--- op-reversed-equal-other-type.kn
+import std;
+struct N { int32_t v; bool operator==(int32_t o) const { return v == o; } };
+int32_t main() { N n{4}; std::println("{} {} {}", 4 == n, n == 4, 4 != n); }
+//> true true false
+
+//--- op-reversed-equal-free.kn
+import std;
+struct A { int32_t v; }; struct B { int32_t v; };
+bool operator==(const A& a, const B& b) { return a.v == b.v; }
+int32_t main() { A a{1}; B b{1}; std::println("{} {} {} {}", a == b, b == a, a != b, b != a); }
+//> true true false false
+
+//--- op-reversed-order-member.kn
+import std;
+struct N { int32_t v; std::strong_ordering operator<=>(int32_t o) const { return v <=> o; } };
+int32_t main() { N n{4}; std::println("{} {} {} {} {}", 3 < n, 4 <= n, 5 > n, 4 >= n, n < 5); std::println("{} {}", std::is_lt(3 <=> n), std::is_gt(3 <=> n)); }
+//> true true true true true
+//> true false
+
+//--- op-reversed-order-partial.kn
+import std;
+struct N { double v; std::partial_ordering operator<=>(double o) const { return v <=> o; } };
+int32_t main() { double z = 0.0; N n{z / z}; N m{1.0}; std::println("{} {} {} {}", 3.0 < n, 3.0 >= n, 3.0 > m, 0.5 > m); std::println("{} {} {}", std::is_lt(0.5 <=> m), std::is_gt(0.5 <=> m), std::is_neq(0.5 <=> n)); }
+//> false false true false
+//> true false true
+
+//--- op-written-better-than-reversed.kn
+import std;
+struct A { int32_t v; }; struct B { int32_t v; };
+bool operator==(const A& a, const B& b) { std::println("ab"); return true; }
+bool operator==(const B& b, const A& a) { std::println("ba"); return true; }
+int32_t main() { A a{1}; B b{1}; bool x = a == b; bool y = b == a; bool z = a != b; bool w = b != a; }
+//> ab
+//> ba
+//> ab
+//> ba
+
+//--- op-reversed-better-conversion.kn
+import std;
+struct S { implicit S(const char*) {} implicit S(int32_t) {} };
+bool operator==(const S&, const S&) { std::println("ss"); return true; }
+bool operator==(const S&, int32_t) { std::println("si"); return true; }
+int32_t main() { S s{1}; bool a = 3 == s; bool b = s == 3; }
+//> si
+//> si
+
+//--- op-reversed-nonconst-member.kn
+import std;
+struct A { int32_t v; bool operator==(const A& o) { std::println("{} {}", v, o.v); return v == o.v; } };
+int32_t main() { A a{1}; A b{2}; bool x = a == b; bool y = b == a; }
+//> 1 2
+//> 2 1
+
+//--- op-reversed-derived.kn
+import std;
+struct A { int32_t v; bool operator==(const A& o) const { std::println("{} {}", v, o.v); return v == o.v; } };
+struct B : A { };
+int32_t main() { A a{1}; B b{}; b.v = 2; bool x = a == b; bool y = b == a; }
+//> 1 2
+//> 2 1
+
+//--- op-reversed-derived-member.kn
+import std;
+struct A { int32_t v; };
+struct B : A { bool operator==(const A& o) const { std::println("{} {}", v, o.v); return v == o.v; } };
+int32_t main() { A a{1}; B b{}; b.v = 2; bool x = a == b; bool y = b == a; }
+//> 2 1
+//> 2 1
+
+//--- op-reversed-derived-both.kn
+import std;
+struct A { int32_t v; bool operator==(const A& o) const { std::println("A {} {}", v, o.v); return v == o.v; } };
+struct B : A { bool operator==(const A& o) const { std::println("B {} {}", v, o.v); return v == o.v; } };
+int32_t main() { A a{1}; B b{}; b.v = 2; bool x = a == b; bool y = b == a; }
+//> B 2 1
+//> B 2 1
+
+//--- op-reversed-template.kn
+import std;
+template <typename T> struct W { T v; }; template <typename T> bool operator==(const W<T>& w, const T& t) { return w.v == t; }
+int32_t main() { W<int32_t> w{3}; std::println("{} {}", w == 3, 3 == w); }
+//> true true
+
+//--- op-reversed-friend.kn
+import std;
+struct W { int32_t v; friend bool operator==(const W& w, int32_t t) { return w.v == t; } };
+int32_t main() { W w{3}; std::println("{} {} {}", w == 3, 3 == w, 3 != w); }
+//> true true false
+
+//--- op-reversed-hidden-friend-order.kn
+import std;
+struct W { int32_t v; friend std::strong_ordering operator<=>(const W& w, int32_t t) { return w.v <=> t; } };
+int32_t main() { W w{3}; std::println("{} {} {}", w < 4, 4 < w, 4 > w); }
+//> true false true
+
+//--- op-reversed-order-evaluation.kn
+import std;
+struct W { int32_t v; bool operator==(int32_t t) const { std::println("op"); return v == t; } };
+int32_t a() { std::println("a"); return 1; } W b() { std::println("b"); return W{1}; }
+int32_t main() { std::println("{}", a() == b()); }
+//> a
+//> b
+//> op
+//> true
+// differs: §7.1 operands are evaluated from left to right
+
+//--- op-reversed-not-others.kn
+import std;
+struct W { int32_t v; int32_t operator+(int32_t t) const { return v + t; } };
+int32_t main() { W w{3}; std::println("{}", 4 + w); } // expect-error: operator '+' cannot be applied to 'int32_t' and 'W': no
+
+//--- op-reversed-deleted.kn
+import std;
+struct W { int32_t v; bool operator==(int32_t t) const = delete; };
+int32_t main() { W w{3}; std::println("{}", 4 == w); } // expect-error: this calls 'operator==(int32_t) const', which is deleted
+
+//--- op-reversed-access.kn
+import std;
+struct W { int32_t v; private: bool operator==(int32_t t) const { return true; } };
+int32_t main() { W w{3}; std::println("{}", 4 == w); } // expect-error: 'operator==' is a private member of 'W'
+
+//--- op-reversed-defaulted.kn
+import std;
+struct B { int32_t v; implicit B(int32_t v) : v{v} {} bool operator==(const B&) const = default; auto operator<=>(const B&) const = default; };
+int32_t main() { B b{3}; std::println("{} {} {}", 3 == b, 2 < b, 3 < b); }
+//> true true false
+
+//--- op-reversed-concept.kn
+import std;
+struct W { int32_t v; bool operator==(int32_t t) const { return v == t; } }; struct U {};
+template <typename T, typename U> concept Eq = requires(const T& t, const U& u) { t == u; u == t; t != u; u != t; };
+int32_t main() { std::println("{} {}", Eq<W, int32_t>, Eq<U, int32_t>); }
+//> true false
+
+//--- op-reversed-constexpr.kn
+import std;
+struct W { int32_t v; constexpr bool operator==(int32_t t) const { return v == t; } constexpr std::strong_ordering operator<=>(int32_t t) const { return v <=> t; } };
+static_assert(3 == W{3}); static_assert(2 < W{3}); static_assert((2 <=> W{3}) == std::strong_ordering::less);
+int32_t main() { std::println("ok"); }
+//> ok
+
+//--- op-reversed-ref-args.kn
+import std;
+struct T { int32_t v; T(int32_t v) : v{v} {} T(const T& o) : v{o.v} { std::println("copy"); } T(T&& o) : v{o.v} { std::println("move"); } };
+struct W { int32_t v; bool operator==(T t) const { return v == t.v; } };
+int32_t main() { W w{1}; T t{1}; bool a = t == w; bool b = T{1} == w; bool c = std::move(t) == w; }
+//> copy
+//> move
+
+//--- op-member-and-free.kn
+import std;
+struct A { int32_t operator+(int32_t) const { return 1; } }; int32_t operator+(const A&, double) { return 2; }
+int32_t main() { A a; std::println("{} {}", a + 1, a + 1.0); }
+//> 1 2
+
+//--- op-member-and-free-ambiguous.kn
+import std;
+struct A { int32_t operator+(int32_t) const { return 1; } }; int32_t operator+(const A&, int32_t) { return 2; }
+int32_t main() { A a; std::println("{}", a + 1); } // expect-error: this use of operator '+' is ambiguous: more than one
+
+//--- op-member-nonconst-and-free.kn
+import std;
+struct A { int32_t operator+(int32_t) { return 1; } }; int32_t operator+(const A&, int32_t) { return 2; }
+int32_t main() { A a; const A c; std::println("{} {}", a + 1, c + 1); }
+//> 1 2
+
+//--- op-left-member-no-conversion.kn
+import std;
+struct A { implicit A(int32_t) {} int32_t operator+(const A&) const { return 1; } };
+int32_t main() { A a{1}; std::println("{}", 1 + a); } // expect-error: operator '+' cannot be applied to 'int32_t' and 'A': no
+
+//--- op-block-declaration-ignored.kn
+import std;
+struct A {}; int32_t operator+(A, A) { return 1; }
+struct B { int32_t operator+(int32_t) { return 9; } int32_t f() { A a; return a + a; } };
+int32_t main() { B b; std::println("{}", b.f()); }
+//> 1
+
+//--- op-named-in-member.kn
+import std;
+struct A {}; void operator+(A, A) {}
+struct B { void operator+(B) {} void f() { A a; operator+(a, a); } }; // expect-error: 'operator+' takes 1 argument, but 2 were given
+int32_t main() { B b; b.f(); }
+
+//--- op-enum-overload.kn
+import std;
+enum class E { A, B }; int32_t operator+(E, E) { return 7; }
+int32_t main() { std::println("{}", E::A + E::B); }
+//> 7
+
+//--- op-enum-equal-replaced.kn
+import std;
+enum class E { A, B }; bool operator==(E, E) { return true; } // expect-error: '==' between two values of 'E' compares their values and
+int32_t main() { std::println("{}", E::A == E::B); }
+// differs: §4.6 '==' of an enum is not redefined
+
+//--- op-enum-equal-reversed.kn
+import std;
+enum class E { A, B }; bool operator==(E e, int32_t i) { return static_cast<int32_t>(e) == i; }
+int32_t main() { std::println("{} {} {}", E::B == 1, 1 == E::B, 1 != E::B); }
+//> true true false
+
+//--- op-enum-order-other-type.kn
+import std;
+enum class E { A, B }; std::strong_ordering operator<=>(E e, int32_t i) { return static_cast<int32_t>(e) <=> i; }
+int32_t main() { std::println("{} {}", E::B < 2, 0 < E::B); }
+//> true true
+
+//--- op-address-and-comma.kn
+import std;
+struct S { int32_t v; }; int32_t main() { S s{3}; S* p = &s; std::println("{}", p->v); }
+//> 3
+
+//--- op-assign-braces.kn
+import std;
+struct S { int32_t a; int32_t b; }; int32_t main() { S s{1, 2}; s = {3, 4}; std::println("{} {}", s.a, s.b); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 a '{...}' without a type is only an initializer
+
+//--- op-arrow-chain.kn
+import std;
+struct T { int32_t m = 5; }; struct P { T* t; T* operator->() { return t; } }; struct Q { P p; P& operator->() { return p; } };
+int32_t main() { T t; Q q{P{&t}}; std::println("{}", q->m); }
+//> 5
+
+//--- op-builtin-for-class-conversion.kn
+import std;
+struct W { implicit operator int32_t() const { return 3; } };
+int32_t main() { W w; std::println("{}", w + 1); } // expect-error: operator '+' cannot be applied to 'W' and 'int32_t': no
+// differs: §5.6 operands are not converted for a built-in operator
+
+//--- op-overload-conversion-beats-builtin.kn
+import std;
+struct A { implicit operator int32_t() const { return 3; } }; int32_t operator+(const A&, const A&) { return 8; }
+int32_t main() { A a; std::println("{}", a + a); }
+//> 8
+
+//--- op-shift-stream.kn
+import std;
+struct O { }; O& operator<<(O& o, int32_t i) { std::println("{}", i); return o; } O& operator<<(O& o, const char* s) { std::println("s"); return o; }
+int32_t main() { O o; o << 1 << 2; }
+//> 1
+//> 2
+
+//--- op-subscript-overloads.kn
+import std;
+struct S { int32_t operator[](int32_t) const { return 1; } int32_t operator[](const char*) const { return 2; } int32_t operator[](int32_t, int32_t) const { return 3; } int32_t operator[]() const { return 4; } };
+int32_t main() { S s; std::println("{} {} {}", s[1], s[1, 2], s[]); }
+//> 1 3 4
+
+//--- op-not-overload.kn
+import std;
+struct S { int32_t operator!() const { return 5; } }; int32_t main() { S s; std::println("{}", !s); }
+//> 5
+
+//--- op-rewritten-returns-nonbool.kn
+import std;
+struct S { int32_t operator==(const S&) const { return 5; } }; int32_t main() { S s; std::println("{}", s != s); } // expect-error: 'operator==' must return 'bool', because 'a != b' means
+// differs: §5.6 'operator==' returns bool
+
+//--- op-order-returns-int.kn
+import std;
+struct S { int32_t operator<=>(const S&) const { return 5; } }; int32_t main() { S s; std::println("{}", s < s); } // expect-error: 'operator<=>' must return 'std::strong_ordering' or
+// differs: §5.6 'operator<=>' returns one of the two orderings
+
+//--- op-less-ordering-used-by-equal.kn
+import std;
+struct S { std::strong_ordering operator<=>(const S&) const { return std::strong_ordering::equal; } }; int32_t main() { S s; std::println("{}", s == s); } // expect-error: operator '==' cannot be applied to 'S' and 'S': no
+
+//--- ctor-direct-explicit.kn
+import std;
+struct A { /*explicit*/ A(int32_t) { std::println("int"); } implicit A(double) { std::println("double"); } };
+int32_t main() { A a{1}; A b{1.0}; A c = 1.0; }
+//> int
+//> double
+//> double
+
+//--- ctor-copy-init-skips-explicit.kn
+import std;
+struct A { /*explicit*/ A(int32_t) { std::println("int"); } implicit A(int64_t) { std::println("long"); } };
+int32_t main() { int32_t i = 1; A c = i; }
+//> long
+
+//--- ctor-overload-most.kn
+import std;
+struct A { A(int32_t, int64_t) { std::println("1"); } A(int32_t, int32_t) { std::println("2"); } };
+int32_t main() { int32_t i = 1; int64_t l = 2; A a{i, i}; A b{i, l}; }
+//> 2
+//> 1
+
+//--- copy-init-derived-conversion.kn
+import std;
+struct X { int32_t v; X(int32_t v) : v{v} {} }; struct Y { implicit operator X() const { return X{3}; } };
+int32_t main() { Y y; X x = y; X z{y}; X w{y}; std::println("{} {} {}", x.v, z.v, w.v); }
+//> 3 3 3
+
+//--- copy-init-two-ways.kn
+import std;
+struct Y { }; struct X { implicit X(const Y&) { std::println("ctor"); } };
+int32_t main() { Y y; X x = y; X z{y}; }
+//> ctor
+//> ctor
+
+//--- conv-const-object.kn
+import std;
+struct Y { implicit operator int32_t() { return 1; } implicit operator int32_t() const { return 2; } };
+int32_t main() { Y y; const Y c; int32_t a = y; int32_t b = c; std::println("{} {}", a, b); }
+//> 1 2
+
+//--- conv-ref-qualified.kn
+import std;
+struct Y { implicit operator int32_t() & { return 1; } implicit operator int32_t() && { return 2; } };
+int32_t main() { Y y; int32_t a = y; int32_t b = Y{}; std::println("{} {}", a, b); }
+//> 1 2
+
+//--- conv-explicit-direct.kn
+import std;
+struct Y { /*explicit*/ operator int32_t() const { return 1; } implicit operator int64_t() const { return 2; } };
+int32_t main() { Y y; int64_t a = y; std::println("{} {}", a, int32_t(y)); }
+//> 2 1
+
+//--- ref-init-conversion-lvalue-first.kn
+import std;
+struct T { int32_t v; }; struct Y { T t{1}; implicit operator T&() { std::println("ref"); return t; } implicit operator const T&() const { std::println("cref"); return t; } };
+int32_t main() { Y y; const T& r = y; T& q = y; const Y c; const T& s = c; }
+//> ref
+//> ref
+//> cref
+
+//--- ref-init-rvalue-conversion.kn
+import std;
+struct T { int32_t v; }; struct Y { implicit operator T() const { return T{3}; } };
+int32_t f(T&& t) { return t.v; } int32_t f(const T& t) { return -t.v; }
+int32_t main() { Y y; std::println("{}", f(y)); const T& r = y; T&& q = y; std::println("{} {}", r.v, q.v); }
+//> 3
+//> 3 3
+
+//--- ref-init-const-of-base.kn
+import std;
+struct A { int32_t v; }; struct B : A { }; int32_t f(const A& a) { return a.v; } int32_t f(A&& a) { return -a.v; }
+int32_t main() { B b{}; b.v = 2; std::println("{} {}", f(b), f(B{A{3}})); }
+//> 2 -3
+
+//--- list-init-overload.kn
+import std;
+struct A { A(std::initializer_list<int32_t> l) { std::println("list {}", l.size()); } A(int32_t, int32_t) { std::println("two"); } };
+int32_t main() { A a{{1, 2}}; A b{1, 2}; }
+//> list 2
+//> two
+// differs: §3.2 'T{{...}}' is the list and 'T{...}' the constructor
+
+//--- list-init-empty-default.kn
+import std;
+struct A { A() { std::println("default"); } A(std::initializer_list<int32_t> l) { std::println("list {}", l.size()); } };
+int32_t main() { A a{}; }
+//> default
+
+//--- list-init-falls-to-others.kn
+import std;
+struct A { A(std::initializer_list<int32_t> l) { std::println("list {}", l.size()); } A(const char*, int32_t) { std::println("two"); } };
+int32_t main() { const char* s = nullptr; A a{s, 2}; }
+//> two
+
+//--- list-init-explicit-chosen.kn
+import std;
+struct A { /*explicit*/ A(int32_t) { std::println("int"); } implicit A(int64_t) { std::println("long"); } };
+A f() { int32_t i = 1; return {i}; } // expect-error: a '{...}' here needs its type written in front of it:
+int32_t main() { A a = f(); }
+
+//--- list-init-argument.kn
+import std;
+struct A { int32_t a; int32_t b; }; int32_t f(A a) { return a.a + a.b; }
+int32_t main() { std::println("{}", f({1, 2})); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 a '{...}' without a type is only an initializer
+
+//--- conv-derived-choices.kn
+import std;
+struct A { int32_t x; }; struct B : A { }; struct D : B { }; struct C { D d{}; implicit operator D() const { return d; } };
+int32_t f(const A&) { return 1; } int32_t f(const B&) { return 2; }
+int32_t main() { C c; c.d.x = 5; std::println("{}", f(c)); const A& a = c; std::println("{}", a.x); B&& b = c; std::println("{}", b.x); }
+//> 2
+//> 5
+//> 5
+
+//--- conv-derived-ref-rvalue.kn
+import std;
+struct A { int32_t x; }; struct B : A { }; struct C { B b{}; implicit operator B&() { return b; } };
+int32_t main() { C c; A&& r = c; } // expect-error: cannot bind a reference of type 'A&&' to what the
+
+//--- conv-derived-ref-binds-direct.kn
+import std;
+struct A { int32_t x; }; struct B : A { }; struct C { B b{}; implicit operator B&() { return b; } };
+int32_t main() { C c; A& a = c; const A& k = c; c.b.x = 7; std::println("{} {}", a.x, k.x); }
+//> 7 7
+
+//--- conv-derived-temporary-lifetime.kn
+import std;
+struct A { int32_t x = 3; ~A() { std::println("~A"); } }; struct B : A { B() {} ~B() { std::println("~B"); } }; struct C { implicit operator B() const { return B{}; } };
+int32_t f(const A& a) { return a.x; }
+int32_t main() { C c; std::println("{}", f(c)); const A& r = c; std::println("end"); }
+//> 3
+//> ~B
+//> ~A
+//> end
+//> ~B
+//> ~A
+
+//--- conv-derived-by-value.kn
+import std;
+struct A { int32_t x = 3; }; struct B : A { }; struct C { implicit operator B() const { return B{}; } };
+int32_t main() { C c; A a = c; std::println("{}", a.x); } // expect-error: cannot initialize a variable of type 'A' with a value of
+// differs: §5.7 no copy of only the base class part
+
+//--- rev-explicit-object.kn
+import std;
+struct W { int32_t v; bool operator==(this const W& w, int32_t t) { return w.v == t; } };
+int32_t main() { W w{3}; std::println("{} {}", 3 == w, 4 != w); }
+//> true true
+
+//--- rev-inherited.kn
+import std;
+struct B { int32_t v = 3; bool operator==(int32_t t) const { return v == t; } }; struct D : B { };
+int32_t main() { D d; std::println("{} {}", 3 == d, 4 == d); }
+//> true false
+
+//--- rev-ambiguous-bases.kn
+import std;
+struct A { bool operator==(int32_t) const { return true; } }; struct B { bool operator==(int32_t) const { return true; } }; struct C : A, B {};
+int32_t main() { C c; std::println("{}", 4 == c); } // expect-error: 'operator==' is ambiguous: bases 'A' and 'B' of 'C' both
+
+//--- rev-virtual.kn
+import std;
+struct B { virtual bool operator==(int32_t) const { return false; } }; struct D : B { bool operator==(int32_t) const override { return true; } };
+int32_t main() { D d; const B& b = d; std::println("{}", 4 == b); }
+//> true
+
+//--- rev-nonconst-member-const-object.kn
+import std;
+struct W { bool operator==(int32_t) { return true; } };
+int32_t main() { const W w; std::println("{}", 4 == w); } // expect-error: cannot call 'operator==' on a const object because it is
+
+//--- rev-const-one-side.kn
+import std;
+struct A { int32_t v; }; bool operator==(A& a, const A& b) { std::println("{} {}", a.v, b.v); return true; }
+int32_t main() { const A c{1}; A a{2}; bool x = c == a; bool y = a == c; bool z = a == a; }
+//> 2 1
+//> 2 1
+//> 2 2
+
+//--- rev-template-and-function.kn
+import std;
+struct A { }; struct B { }; template <typename T> bool operator==(const T&, const B&) { std::println("t"); return true; } bool operator==(const B&, const A&) { std::println("f"); return true; }
+int32_t main() { A a; B b; bool x = a == b; }
+//> f
+
+//--- rev-two-templates.kn
+import std;
+template <typename T> struct W { T v; }; struct Z {};
+template <typename T> bool operator==(const W<T>&, const Z&) { std::println("wz"); return true; }
+template <typename T> bool operator==(const T&, const W<Z>&) { std::println("tw"); return true; }
+int32_t main() { W<Z> w; Z z; bool a = z == w; }
+//> tw
+
+//--- rev-ordering-lt-both.kn
+import std;
+struct A { int32_t v; std::strong_ordering operator<=>(const A& o) const { std::println("{} {}", v, o.v); return v <=> o.v; } };
+int32_t main() { A a{1}; A b{2}; std::println("{} {}", a < b, a > b); }
+//> 1 2
+//> 1 2
+//> true false
+
+//--- rev-literal-adapts.kn
+import std;
+struct W { int64_t v; bool operator==(uint8_t t) const { return v == int64_t(t); } };
+int32_t main() { W w{200}; std::println("{}", 200 == w); }
+//> true
+
+//--- rev-literal-too-big.kn
+import std;
+struct W { int64_t v; bool operator==(uint8_t t) const { return v == int64_t(t); } };
+int32_t main() { W w{200}; std::println("{}", 300 == w); } // expect-error: literal 300 does not fit in 'uint8_t'
+// differs: §1 a literal has to fit in the type it gets
+
+//--- rev-destruction-order.kn
+import std;
+struct T { int32_t v; T(int32_t v) : v{v} {} ~T() { std::println("~{}", v); } }; struct W { int32_t v; W(int32_t v) : v{v} {} ~W() { std::println("~w{}", v); } bool operator==(const T& t) const { return v == t.v; } };
+int32_t main() { bool b = T{1} == W{1}; std::println("{}", b); }
+//> ~w1
+//> ~1
+//> true
+// differs: §7.1 operands are evaluated from left to right
+
+//--- rev-nullptr.kn
+import std;
+struct P { int32_t* p = nullptr; bool operator==(nullptr_t) const { return p == nullptr; } };
+int32_t main() { P p; std::println("{} {}", nullptr == p, nullptr != p); }
+//> true false
+
+//--- rev-unique-ptr.kn
+import std;
+int32_t main() { std::unique_ptr<int32_t> p; std::println("{} {}", nullptr == p, p == nullptr); std::optional<int32_t> o{3}; std::println("{} {} {}", 3 == o, 2 < o, std::nullopt == o); std::string s{"ab"}; std::println("{} {}", "ab" == s, "aa" < s); }
+//> true true
+//> true true false
+//> true true
+
+//--- rev-self-recursion.kn
+import std;
+struct A { int32_t v; }; bool operator==(const A& a, int32_t i) { return i == a.v; } bool operator==(int32_t i, const A& a) { return a == i; }
+int32_t main() { A a{1}; std::println("{} {}", a == 1, 1 == a); }
+//> true true
+
+//--- fn-explicit-empty-args.kn
+import std;
+int32_t f(int32_t) { return 1; } struct S { int32_t g(int32_t) { return 1; } template <typename T> int32_t g(T) { return 2; } };
+template <typename T> int32_t f(T) { return 2; }
+int32_t main() { S s; std::println("{} {} {} {}", f(1), f<>(1), s.g(1), s.g<>(1)); }
+//> 1 2 1 2
+
+//--- fn-explicit-empty-no-template.kn
+import std;
+int32_t f(int32_t) { return 1; }
+int32_t main() { std::println("{}", f<>(1)); } // expect-error: expected an expression
+
+//--- addr-static-members.kn
+import std;
+struct S { static int32_t f(int32_t) { return 1; } static int32_t f(double) { return 2; } };
+int32_t main() { std::println("{} {}", (&S::f)(1), (&S::f)(2.0)); }
+//> 1 2
+
+//--- addr-overloaded-variadic.kn
+import std;
+int32_t f(int32_t, int32_t = 4) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { std::println("{}", (&f)(2)); }
+//> 1
+
+//--- addr-overloaded-none.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(double) { return 2; }
+int32_t main() { std::println("{}", (&f)(nullptr)); } // expect-error: no overload of 'f' accepts these arguments
+
+//--- rank-explicit-object-vs-implicit.kn
+import std;
+struct S { int32_t f(this S& s) { return 1; } int32_t f() const { return 2; } };
+int32_t main() { S s; const S c; std::println("{} {}", s.f(), c.f()); }
+//> 1 2
+
+//--- rank-explicit-by-value.kn
+import std;
+struct S { int32_t f(this S s, int32_t) { return 1; } int32_t f(double) const { return 2; } };
+int32_t main() { S s; std::println("{} {}", s.f(1), s.f(1.0)); }
+//> 1 2
+
+//--- rank-ctor-value-and-ref.kn
+import std;
+struct T {}; struct A { A(T) { std::println("v"); } A(const T&) { std::println("r"); } };
+int32_t main() { T t; A a{t}; } // expect-error: this call to a constructor of 'A' is ambiguous: more than
+
+//--- rank-template-value-constref.kn
+import std;
+template <typename T> int32_t f(T) { return 1; } template <typename T> int32_t f(const T&) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(i)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- rank-function-value-template-ref.kn
+import std;
+struct T {}; int32_t f(T) { return 1; } template <typename U> int32_t f(const U&) { return 2; }
+int32_t main() { T t; std::println("{} {}", f(t), f(T{})); }
+//> 1 1
+
+//--- rank-two-args-value-ref.kn
+import std;
+struct T {}; int32_t f(T, int32_t) { return 1; } int32_t f(const T&, int64_t) { return 2; }
+int32_t main() { T t; int32_t i = 0; int64_t l = 0; std::println("{} {}", f(t, i), f(t, l)); }
+//> 1 2
+
+//--- rank-two-args-const-worse.kn
+import std;
+struct T {}; int32_t f(const T&, int32_t) { return 1; } int32_t f(T&, int64_t) { return 2; }
+int32_t main() { T t; int32_t i = 0; std::println("{}", f(t, i)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- rank-conversion-functions-const-pointer.kn
+import std;
+struct A { int32_t v = 1; implicit operator int32_t*() { return &v; } implicit operator const int32_t*() { return nullptr; } };
+int32_t main() { A a; const int32_t* p = a; int32_t* q = a; std::println("{} {}", p == nullptr, q == nullptr); }
+//> true false
+
+//--- op-base-member-and-free.kn
+import std;
+struct A { int32_t operator+(int32_t) { return 1; } }; struct B : A {}; int32_t operator+(B&, int32_t) { return 2; }
+int32_t main() { B b; std::println("{}", b + 1); }
+//> 2
+
+//--- op-using-member-and-free.kn
+import std;
+struct A { int32_t operator+(int32_t) { return 1; } }; struct B : A { using A::operator+; int32_t operator+(double) { return 3; } }; int32_t operator+(const B&, int32_t) { return 2; }
+int32_t main() { B b; std::println("{} {}", b + 1, b + 1.0); }
+//> 1 3
+
+//--- op-explicit-object-base.kn
+import std;
+struct A { int32_t operator+(this A&, int32_t) { return 1; } }; struct B : A {}; int32_t operator+(B&, int32_t) { return 2; }
+int32_t main() { B b; std::println("{}", b + 1); }
+//> 2
+
+//--- op-same-template-deduction-base.kn
+import std;
+template <typename T> struct A { }; struct B : A<int32_t> { };  template <typename T> bool operator==(const A<T>&, const A<T>&) { std::println("t"); return true; }
+int32_t main() { A<int32_t> a; B b; bool x = a == b; bool y = b == a; bool z = b == b; }
+//> t
+//> t
+//> t
+
+//--- rank-const-pointer-and-void.kn
+import std;
+int32_t f(const int32_t*) { return 1; } int32_t f(void*) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(&i)); }
+//> 1
+
+//--- rank-const-pointer-and-const-void.kn
+import std;
+int32_t f(const int32_t*) { return 1; } int32_t f(const void*) { return 2; }
+int32_t main() { int32_t i = 0; int8_t b = 0; std::println("{} {}", f(&i), f(&b)); }
+//> 1 2
+
+//--- rank-const-pointer-and-base.kn
+import std;
+struct A {}; struct B : A {}; int32_t f(const B*) { return 1; } int32_t f(A*) { return 2; }
+int32_t main() { B b; std::println("{}", f(&b)); }
+//> 1
+
+//--- rank-const-pointer-ref-and-value.kn
+import std;
+int32_t f(const int32_t* const&) { return 1; } int32_t f(const void*) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(&i)); }
+//> 1
+
+//--- rank-const-pointer-second-argument.kn
+import std;
+int32_t f(const int32_t*, int64_t) { return 1; } int32_t f(void*, int32_t) { return 2; }
+int32_t main() { int32_t i = 0; int32_t n = 1; std::println("{}", f(&i, n)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- rank-const-pointer-template.kn
+import std;
+int32_t f(const int32_t*) { return 1; } template <typename T> int32_t f(T*) { return 2; }
+int32_t main() { int32_t i = 0; const int32_t c = 0; std::println("{} {}", f(&i), f(&c)); }
+//> 2 1
+
+//--- rank-pointer-to-derived-chain.kn
+import std;
+struct A {}; struct B : A {}; struct C : B {}; int32_t f(const A*) { return 1; } int32_t f(const B*) { return 2; }
+int32_t main() { C c; std::println("{}", f(&c)); }
+//> 2
+
+//--- rank-pointer-user-conversion.kn
+import std;
+struct P { implicit P(const int32_t*) {} }; int32_t f(P) { return 1; } int32_t f(const void*) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(&i)); }
+//> 2
+
+//--- rank-same-constructor-two-bases.kn
+import std;
+struct A { }; struct B : A { implicit B(int32_t) {} }; int32_t f(const A&) { return 1; } int32_t f(const B&) { return 2; }
+int32_t main() { std::println("{}", f(3)); }
+//> 2
+
+//--- rank-lambda-pointer-and-template.kn
+import std;
+using F = int32_t(*)(int32_t); int32_t f(F) { return 1; } template <typename T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{}", f([](int32_t x) { return x; })); }
+//> 2
+
+//--- rank-lambda-pointer-two.kn
+import std;
+using F = int32_t(*)(int32_t); using G = double(*)(double); int32_t f(F) { return 1; } int32_t f(G) { return 2; }
+int32_t main() { std::println("{}", f([](int32_t x) { return x; })); }
+//> 1
+
+//--- rank-ref-to-function-pointer.kn
+import std;
+using F = int32_t(*)(int32_t); int32_t g(int32_t x) { return x; } int32_t f(const F&) { return 1; } int32_t f(F&&) { return 2; }
+int32_t main() { F p = g; std::println("{} {}", f(p), f(g)); }
+//> 1 2
+
+//--- rank-optional-and-value.kn
+import std;
+int32_t f(int32_t) { return 1; } int32_t f(std::optional<int32_t>) { return 2; }
+int32_t main() { std::println("{} {}", f(3), f(std::nullopt)); }
+//> 1 2
+
+//--- rank-optional-inner.kn
+import std;
+int32_t f(std::optional<int32_t>) { return 1; } int32_t f(std::optional<const char*>) { return 2; }
+int32_t main() { std::println("{}", f(3)); }
+//> 1
+
+//--- rank-binding-const-temporary-widened.kn
+import std;
+int32_t f(const int64_t&) { return 1; } int32_t f(int64_t&&) { return 2; } int32_t f(int64_t&) { return 3; }
+int32_t main() { int32_t i = 0; int64_t l = 0; std::println("{} {} {}", f(i), f(l), f(int64_t(1))); }
+//> 2 3 2
+
+//--- rank-enum-to-user.kn
+import std;
+enum class E { A }; struct S { implicit S(E) {} }; int32_t f(S) { return 1; } int32_t f(int32_t) { return 2; }
+int32_t main() { std::println("{}", f(E::A)); }
+//> 1
+
+//--- viable-pack-and-fixed.kn
+import std;
+int32_t f(int32_t) { return 1; } template <typename... Ts> int32_t f(Ts...) { return 2; } template <typename T, typename... Ts> int32_t f(T, Ts...) { return 3; }
+int32_t main() { std::println("{} {} {}", f(1), f(), f(1, 2)); }
+//> 1 2 3
+
+//--- viable-constraint-hides-better.kn
+import std;
+template <typename T> int32_t f(const T&) { return 1; } template <typename T> int32_t f(T&&) requires (sizeof(T) > 100) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{}", f(i)); }
+//> 1
+
+//--- viable-too-few.kn
+import std;
+int32_t f(int32_t, int32_t) { return 1; } int32_t f(int32_t, int32_t, int32_t) { return 2; }
+int32_t main() { std::println("{}", f(1)); } // expect-error: no overload of 'f' takes 1 argument
+
+//--- viable-return-type-ignored.kn
+import std;
+int64_t f(int32_t) { return 1; } int32_t f(int64_t) { return 2; }
+int32_t main() { int32_t i = 0; int32_t r = f(i); } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+// differs: §4.2 no narrowing conversion
+
+//--- best-explicit-args-one-of-two.kn
+import std;
+template <typename T> int32_t f(T) { return 1; } template <typename T, typename U> int32_t f(U) { return 2; }
+int32_t main() { std::println("{}", f<int32_t>(1.0)); }
+//> 2
+
+//--- best-default-template-args.kn
+import std;
+template <typename T, typename U = int32_t> int32_t f(T) { return 1; } template <typename T> int32_t f(T*) { return 2; }
+int32_t main() { int32_t i = 0; std::println("{} {}", f(i), f(&i)); }
+//> 1 2
+
+//--- ctor-inherited-tie.kn
+import std;
+struct A { A(int32_t) { std::println("A"); } }; struct B : A { using A::A; B(int32_t v) : A(v) { std::println("B"); } };
+int32_t main() { B b{1}; }
+//> A
+//> B
+
+//--- ctor-copy-elided-for-template.kn
+import std;
+struct A { int32_t v; A(int32_t v) : v{v} {} A(const A& o) : v{o.v} { std::println("copy"); } template <typename T> A(T&& t) : v{0} { std::println("t"); } };
+int32_t main() { const A a{1}; A b{a}; }
+//> copy
+
+//--- rev-order-template.kn
+import std;
+template <typename T> struct W { T v; }; template <typename T> auto operator<=>(const W<T>& w, const T& t) { return w.v <=> t; }
+int32_t main() { W<int32_t> w{3}; std::println("{} {}", w < 4, 4 < w); }
+//> true false
+
+//--- rev-constrained.kn
+import std;
+struct W { int32_t v; template <typename T> bool operator==(const T& t) const requires (sizeof(T) == 4) { return v == t; } };
+int32_t main() { W w{3}; std::println("{}", 3 == w); }
+//> true
+
+//--- rev-constrained-out.kn
+import std;
+struct W { int32_t v; template <typename T> bool operator==(const T& t) const requires (sizeof(T) == 4) { return v == t; } };
+int32_t main() { W w{3}; double d = 1.0; std::println("{}", d == w); } // expect-error: operator '==' cannot be applied to 'double' and 'W': no
+
+//--- rev-two-classes-both-members.kn
+import std;
+//cpp struct B;
+struct A { bool operator==(const B&) const { std::println("A"); return true; } }; struct B { bool operator==(const A&) const { std::println("B"); return true; } };
+int32_t main() { A a; B b; bool x = a == b; bool y = b == a; }
+//> A
+//> B
+
+//--- rev-two-classes-one-const.kn
+import std;
+//cpp struct B;
+struct A { bool operator==(const B&) { std::println("A"); return true; } }; struct B { bool operator==(const A&) const { std::println("B"); return true; } };
+int32_t main() { A a; B b; const A c; bool x = a == b; bool y = b == a; bool z = c == b; }
+//> A
+//> A
+//> B
+
+//--- rev-condition.kn
+import std;
+struct W { int32_t v; bool operator==(int32_t t) const { return v == t; } };
+int32_t main() { W w{3}; if (3 == w && !(4 == w)) { std::println("yes"); } int32_t n = 5 != w ? 1 : 2; std::println("{}", n); }
+//> yes
+//> 1
+
+//--- rev-sizeof.kn
+import std;
+struct W { int32_t v; bool operator==(int32_t t) const { return v == t; } std::partial_ordering operator<=>(double) const { return std::partial_ordering::unordered; } };
+int32_t main() { W w{3}; std::println("{} {}", sizeof(3 == w), std::same_as<decltype(3.0 <=> w), std::partial_ordering>); }
+//> 1 true
+
+//--- rev-converted-argument.kn
+import std;
+struct S { std::string s; bool operator==(std::string_view v) const { return std::string_view(s) == v; } };
+int32_t main() { S s{std::string("ab")}; std::string t{"ab"}; std::println("{} {} {}", "ab" == s, t == s, "x" != s); }
+//> true true true
+
+//--- op-reversed-when-in-doubt.kn
+import std;
+struct A { }; struct B { implicit B(const A&) {} B() {} };
+bool operator==(const A&, const B&) { std::println("ab"); return true; }
+int32_t main() { A a; B b; bool x = a == a; bool y = b == a; }
+//> ab
+//> ab
+
+//--- op-reversed-doubt-written.kn
+import std;
+struct A { bool operator==(const A&) { return true; } };
+int32_t main() { A a; A b; const A c; std::println("{} {}", a == b, a == c); }
+//> true true
+
+//--- op-reversed-doubt-converting.kn
+import std;
+struct I { int32_t v; implicit I(int32_t v) : v{v} {} }; struct J { int32_t v; implicit J(int32_t v) : v{v} {} };
+bool operator==(const I&, int64_t) { std::println("i"); return true; } bool operator==(int32_t, const I&) { std::println("j"); return true; }
+int32_t main() { I i{1}; int32_t n = 1; bool x = i == n; bool y = n == i; }
+//> j
+//> j

@@ -33,9 +33,11 @@ void f(Perm p, Day d, uint8_t n) {
     Perm h = p & p;
     // CHECK: :[[@LINE-1]]:16: error: operator '&' cannot be applied to 'Perm' and 'Perm': no 'operator&' is declared for them
     bool i = p < n;
-    // CHECK: :[[@LINE-1]]:16: error: operator '<' cannot be applied to 'Perm' and 'uint8_t'
+    // CHECK: :[[@LINE-1]]:16: error: operator '<' cannot be applied to 'Perm' and 'uint8_t': '<' is worked out from 'operator<=>', and none is declared for them
     bool j = p == d;
-    // CHECK: :[[@LINE-1]]:19: error: cannot pass a value of type 'Day' to a parameter of type 'uint8_t'
+    // CHECK: :[[@LINE-1]]:16: error: no 'operator==' accepts these operands
+    // CHECK: candidate: 'operator==(Perm, uint8_t)': operand 2 has type 'Day', which does not convert to 'uint8_t'
+    // CHECK-NOT: candidate
     Perm::Read |= p;
     // CHECK: :[[@LINE-1]]:5: error: cannot bind a reference of type 'Perm&' to a temporary value
     p |= 1;

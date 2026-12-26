@@ -74,7 +74,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /4.3.2 | 切片出基类部分 | 异 | cond4-slicing（§5.7） |
 | /4.3.3 | 一边隐式转换成另一边的类型 | 同 | cond4-class-conversion（审计中改的）；字符串字面量是 `string_view`，跟着另一个分支走（§7.1） |
 | /4 | 两边能互相转换，或者都不能时报错 | 同 | cond4-both-ways、cond7-different-types |
-| /6 | 两个不同的类各自转换成同一个内建类型 | 无 | 和类对象用内建运算符是一回事，留到审 [over] 时，见"留下的问题" |
+| /6 | 两个不同的类各自转换成同一个内建类型 | 异 | 和类对象用内建运算符是一回事，不做（§5.6） |
 | /7.1 | 新的值由选中的分支初始化 | 同 | cond5-given-up、cond6-copy-that-is-deleted（审计中改的） |
 | /7.2 | 常用算术转换 | 异 | cond7-numbers（§4.2） |
 | /7.3、7.5 | 指针取共同类型；`nullptr` | 同 | cond7-pointers、type4-composite-pointer |
@@ -97,4 +97,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- 类对象经过转换函数使用内建运算符（`w < 1`、`c ? w1 : w2` 里两个类各自转成 `int32_t`）还没有，和一元、算术运算符一起留到审 [over] 时，见 `expr.unary.md`。
+- 类对象经过转换函数使用内建运算符（`w < 1`、`c ? w1 : w2` 里两个类各自转成 `int32_t`）没有，审 [over] 时定下来不做（§5.6），见 `over.match.md`。

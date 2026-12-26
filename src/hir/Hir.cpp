@@ -88,11 +88,12 @@ void hir::forEachPart(Expr *E, llvm::function_ref<void(Expr *&)> Visit) {
     return Visit(cast<Cond>(E)->Else);
   case Kind::Call: {
     auto *C = cast<Call>(E);
-    if (C->ArgsFirst)
-      All(C->Args);
+    if (C->RightToLeft)
+      for (Expr *Arg : llvm::reverse(C->Args))
+        Visit(Arg);
     if (C->Object)
       Visit(C->Object);
-    if (!C->ArgsFirst)
+    if (!C->RightToLeft)
       All(C->Args);
     return;
   }

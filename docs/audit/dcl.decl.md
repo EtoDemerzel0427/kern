@@ -106,5 +106,5 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 留下的问题
 
 - 转换运算符、`operator->`、`operator=` 的显式对象参数不能按值传，前两个也不能写成模板。
-- `4 == n`，而 `operator==` 是 `n` 的成员、另一个参数是 `int32_t`：C++20 会把两边倒过来再找一次，Kern 不会。留到审 [over.match.oper] 时。
+- `4 == n`，而 `operator==` 是 `n` 的成员、另一个参数是 `int32_t`：C++20 会把两边倒过来再找一次。审 [over.match.oper] 时做了，见 `over.match.md`。
 - 默认实参里的 lambda 还没有。

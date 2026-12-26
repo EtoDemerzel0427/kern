@@ -29,7 +29,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | 条款 | 规则 | 类别 | 例子 / 说明 |
 |---|---|---|---|
 | [expr.unary.op]/1 | `*p` 是左值；`p` 要是指向对象或函数的指针 | 同 | op1-indirection、op1-indirection-needs-an-object-pointer、op1-indirection-through-void |
-| [over.built] | 类对象经过转换函数用内建运算符：`-w`、`*lambda` | 无 | op-through-a-conversion-function、op1-indirection-of-a-lambda；二元运算符也一样，留给 [over.match.oper] |
+| [over.built] | 类对象经过转换函数用内建运算符：`-w`、`*lambda` | 异 | op-through-a-conversion-function、op1-indirection-of-a-lambda。不做（§5.6），二元运算符也一样 |
 | [expr.unary.op]/3 | `&` 的操作数是左值；结果带上对象的 `const` | 同 | op3-address、op3-address-of-a-prvalue |
 | /3 | 字符串字面量的地址 | 异 | op3-address-of-a-string-literal：字面量是 `std::string_view` 的值（§3.1） |
 | /3.2 | 静态成员函数的地址 | 同 | op3-address-of-a-static-member-function（审计中改的）、op3-overloaded-static-member-function-through-an-object、op3-address-of-a-private-static-member-function |
@@ -58,4 +58,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- **类对象经过转换函数使用内建运算符**（`-w`、`w + 1`、`*lambda`）：要把内建运算符当作候选参加重载决议（[over.match.oper]/3.3、[over.built]），一元、二元一起做，放到审 [over] 时。现在报"没有给它声明 `operator-`"，要写 `-int32_t(w)`。
+- **类对象经过转换函数使用内建运算符**（`-w`、`w + 1`、`*lambda`）：审 [over] 时定下来不做（§5.6），写一个转换运算符不等于给这个类全部的算术和比较，见 `over.match.md`。报"没有给它声明 `operator-`"，要写 `-int32_t(w)`。

@@ -97,5 +97,5 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- `a < b` 找不到时，C++ 会把两边倒过来再找一次（`b <=> a`），`==` 也是。Kern 没有（§5.6），审 [over.match.oper] 时做。
+- `a < b` 找不到时，C++ 会把两边倒过来再找一次（`b <=> a`），`==` 也是。审 [over.match.oper] 时做了，见 `over.match.md`。
 - `std::unique_ptr`、迭代器等其余的 `<=>`：审标准库时看。

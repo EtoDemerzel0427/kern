@@ -93,8 +93,15 @@ public:
     };
     Kind K = None;
     QualType To;
-    /// How well it fits, spec §6: smaller is better, -1 not at all.
-    int Rank = -1, Ref = 0, Up = 0;
+    /// How well it fits, spec §6: smaller is better, -1 not at all. After
+    /// that, what comes after the function it goes through, and how far up
+    /// a base is.
+    int Rank = -1, Second = 0, Up = 0;
+    /// The object of a member function declared without '&' and '&&', which
+    /// takes any.
+    bool AnyObject = false;
+    /// From a pointer, not from nullptr.
+    bool OfPointer = false;
     /// The 'implicit' constructor or operator it goes through, if any.
     const FunctionDecl *Through = nullptr;
     explicit operator bool() const { return Rank >= 0; }
@@ -102,6 +109,13 @@ public:
   enum FunctionUse { NoFunctions, ImplicitFunctions, AnyFunctions };
   Conversion convert(const Operand &From, QualType To,
                      FunctionUse Use = ImplicitFunctions);
+  /// The object of a call to its member function F, found in Scope: its
+  /// class or a base of that.
+  Conversion convertObject(const Operand &Object, const FunctionDecl *F,
+                           const RecordDecl *Scope);
+  /// Which of two conversions of one operand is better: negative for A, 0
+  /// for neither ([over.ics.rank]).
+  int compare(const Conversion &A, const Conversion &B) const;
   using ConversionSite = Sema::ConversionSite;
   /// Null after saying why it cannot be done.
   hir::Expr *apply(const Operand &From, const Conversion &C,
@@ -195,9 +209,11 @@ private:
   bool onlyOneBase(QualType From, QualType To, llvm::SMLoc Loc);
   /// The value of E, a T made for Site, if E may be copied or moved.
   hir::Expr *newValue(hir::Expr *E, const Operand &Of, ConversionSite Site);
-  /// The function that makes a To of From; Ambiguous if several do.
+  /// The function that makes a To of From; Ambiguous if several do. ForRef:
+  /// an object of a class derived from To will do.
   const FunctionDecl *findFunction(const Operand &From, QualType To,
-                                   FunctionUse Use, bool &Ambiguous);
+                                   FunctionUse Use, bool &Ambiguous,
+                                   bool ForRef = false);
   const FunctionDecl *findReferenceFunction(const Operand &From, QualType To);
   /// The conversion operators of From, those of its bases too, that can be
   /// used here, and what templates of them make for a To.
@@ -216,64 +232,6 @@ private:
   static bool isMember(const FunctionDecl *F) {
     return F->isMethod() || F->isStatic();
   }
-  /// What a call chooses among. The object of a member function, if there
-  /// is one, is the first argument; that is all the difference there is
-  /// between "o.f(a)", "f(a)" and "o + a".
-  struct Candidates {
-    /// What is written: "f(a)", "o(a)", "o + a", "T{a}".
-    enum Form : uint8_t { Function, Object, Operator, Constructor };
-    Form As = Function;
-    llvm::StringRef Name;
-    Expr *Site = nullptr;
-    llvm::SmallVector<FunctionDecl *, 8> Functions;
-    /// Each with whether it is a member of the class of the object.
-    llvm::SmallVector<std::pair<const TemplateDecl *, bool>, 2> Templates;
-    /// The templates that make no function for these arguments, and why.
-    llvm::SmallVector<std::pair<const TemplateDecl *, std::string>, 0> Refused;
-    /// One of the name that is not exported.
-    const Decl *Hidden = nullptr;
-    llvm::ArrayRef<TypeRepr *> Written;
-    bool HasObject = false;
-    /// The object is *this, and not written.
-    bool OnThis = false;
-    /// The class the function is named in: that of the object in "o.f()", B
-    /// in "o.B::f()" and "B::f()". What access the name gives is decided
-    /// there.
-    const RecordDecl *Naming = nullptr;
-    /// The class of the object, which protected members are used through.
-    const RecordDecl *ObjectClass = nullptr;
-    /// Where members of the name were found: that class or a base of it.
-    const RecordDecl *Scope = nullptr;
-    /// Several bases have such members, which has been reported.
-    bool SeveralBases = false;
-    /// Members of this class, named where there is no object of it: only
-    /// static ones can be called.
-    const RecordDecl *StaticOnly = nullptr;
-    /// Parameters that only mark "a++".
-    unsigned Markers = 0;
-    /// For constructors: copying a T is what its copy constructor is for,
-    /// and no constructor template.
-    const RecordDecl *Made = nullptr;
-
-    /// The object of a member function is not one of its parameters.
-    size_t objectArgs(const FunctionDecl *F) const {
-      return HasObject && isMember(F);
-    }
-    /// The first parameter is the object, and there is none to give it.
-    bool lacksObject(const FunctionDecl *F) const {
-      return StaticOnly && F->isExplicitObject();
-    }
-    /// The type of the parameter that takes argument I, if there is one.
-    QualType paramOf(const FunctionDecl *F, size_t I) const {
-      size_t First = objectArgs(F);
-      if (I < First)
-        return {};
-      I += lacksObject(F) - First;
-      return I >= F->getParams().size() - Markers
-                 ? QualType()
-                 : F->getParams()[I]->getType();
-    }
-  };
   /// How far a candidate gets: the first thing in its way, in the order
   /// they are looked at. What a failed call says is about those that got
   /// furthest.
@@ -290,14 +248,92 @@ private:
   };
   struct Candidate {
     const FunctionDecl *F;
-    Stage Reached;
-    /// For each argument, from Arguments on.
-    llvm::SmallVector<Conversion, 6> Fit;
+    /// "b == a" for what is written "a == b" (spec §5.6): F takes the
+    /// arguments in the opposite order.
+    bool Reversed = false;
+    Stage Reached = Stage::Broken;
+    /// For each argument, as written, from Arguments on.
+    llvm::SmallVector<Conversion, 6> Fit = {};
+  };
+  /// What a call chooses among. The object of a member function, if there
+  /// is one, is the first argument; that is all the difference there is
+  /// between "o.f(a)", "f(a)" and "o + a".
+  struct Candidates {
+    /// What is written: "f(a)", "o(a)", "o + a", "T{a}".
+    enum Form : uint8_t { Function, Object, Operator, Constructor };
+    Form As = Function;
+    llvm::StringRef Name;
+    Expr *Site = nullptr;
+    llvm::SmallVector<FunctionDecl *, 8> Functions;
+    /// Each with whether it is a member of the class of the object.
+    llvm::SmallVector<std::pair<const TemplateDecl *, bool>, 2> Templates;
+    /// The same for the two operands in the opposite order.
+    llvm::SmallVector<FunctionDecl *, 0> Reversed;
+    llvm::SmallVector<std::pair<const TemplateDecl *, bool>, 0>
+        ReversedTemplates;
+    /// The templates that make no function for these arguments, and why.
+    llvm::SmallVector<std::pair<const TemplateDecl *, std::string>, 0> Refused;
+    /// One of the name that is not exported.
+    const Decl *Hidden = nullptr;
+    llvm::ArrayRef<TypeRepr *> Written;
+    /// "f<int32_t>(a)" and "f<>(a)", which are only ever templates.
+    bool TemplatesOnly = false;
+    bool HasObject = false;
+    /// The object is *this, and not written.
+    bool OnThis = false;
+    /// The class the function is named in: that of the object in "o.f()", B
+    /// in "o.B::f()" and "B::f()". What access the name gives is decided
+    /// there.
+    const RecordDecl *Naming = nullptr;
+    /// The class of the object, which protected members are used through.
+    const RecordDecl *ObjectClass = nullptr;
+    /// Where members of the name were found: that class or a base of it.
+    const RecordDecl *Scope = nullptr;
+    /// The same for the second operand, if it is the object.
+    const RecordDecl *ReversedScope = nullptr;
+    /// Several bases have such members, which has been reported.
+    bool SeveralBases = false;
+    /// Members of this class, named where there is no object of it: only
+    /// static ones can be called.
+    const RecordDecl *StaticOnly = nullptr;
+    /// Parameters that only mark "a++".
+    unsigned Markers = 0;
+    /// For constructors: copying a T is what its copy constructor is for,
+    /// and no constructor template.
+    const RecordDecl *Made = nullptr;
+
+    /// The object of a member function is not one of its parameters.
+    size_t objectArgs(const Candidate &F) const {
+      return (HasObject || F.Reversed) && isMember(F.F);
+    }
+    /// The first parameter is the object, and there is none to give it.
+    bool lacksObject(const FunctionDecl *F) const {
+      return StaticOnly && F->isExplicitObject();
+    }
+    /// The place among the arguments, the object being the first, of the one
+    /// written as number I.
+    static size_t placeOf(const Candidate &F, size_t I) {
+      return F.Reversed ? 1 - I : I;
+    }
+    /// Argument I is the object that member function F is called on.
+    bool isObject(const Candidate &F, size_t I) const {
+      return placeOf(F, I) < objectArgs(F);
+    }
+    /// The type of the parameter that takes argument I, if there is one.
+    QualType paramOf(const Candidate &F, size_t I) const {
+      if (isObject(F, I))
+        return {};
+      I = placeOf(F, I) + lacksObject(F.F) - objectArgs(F);
+      return I >= F.F->getParams().size() - Markers
+                 ? QualType()
+                 : F.F->getParams()[I]->getType();
+    }
   };
   struct Choice {
     enum Kind : uint8_t { NoMatch, Ambiguous, Found };
     Kind K = NoMatch;
     const FunctionDecl *F = nullptr;
+    bool Reversed = false;
     /// What is passed to F, converted to its parameters.
     llvm::SmallVector<hir::Expr *, 6> Args;
     /// All there were, and the furthest one of them got.
@@ -309,7 +345,7 @@ private:
   /// why. In steps: which could be meant, which fits best, and whether that
   /// one may be used.
   Choice resolve(Candidates &C, Operands &Args);
-  Stage judge(const FunctionDecl *F, const Candidates &C, const Operands &Args);
+  Stage judge(const Candidate &F, const Candidates &C, const Operands &Args);
   void compare(const Candidates &C, Operands &Args, Choice &Result);
   bool mayUse(const Candidates &C, const FunctionDecl *F);
   /// Adds the functions the templates make for these arguments.
@@ -317,10 +353,14 @@ private:
   /// Object is null if there is none; it goes through Naming, "o.B::f()".
   hir::Call *makeCall(const Choice &Chosen, hir::Expr *Object, Expr *E,
                       const RecordDecl *Naming = nullptr);
+  /// Made, if wanted, is what was chosen.
   Operand callOperator(llvm::StringRef Spelling, Operands &Args, Expr *E,
-                       unsigned Markers = 0,
-                       const FunctionDecl **Chosen = nullptr,
-                       llvm::SmallVectorImpl<hir::Expr *> *Converted = nullptr);
+                       unsigned Markers = 0, Choice *Made = nullptr);
+  /// Adds what "b == a" could call, for "a == b": the functions of C from
+  /// Free and FreeTemplates on, which are no members, and the members of the
+  /// class of b.
+  void addReversed(Candidates &C, const Operands &Args, size_t Free,
+                   size_t FreeTemplates);
   /// F, which takes nothing but the object: a conversion operator, "->".
   hir::Call *callOn(const FunctionDecl *F, hir::Expr *Object, Expr *E);
   void addMembers(Candidates &C, const RecordDecl *R, llvm::StringRef Name);

@@ -1126,6 +1126,8 @@ private:
   /// Whether a value of type From converts to To without being asked
   /// (spec §4.2: only lossless widening, plus the pointer conversions).
   bool isImplicitlyConvertible(QualType From, QualType To) const;
+  /// "int32_t**" and "const int32_t**".
+  static bool isSameButForConst(QualType A, QualType B);
   /// How many steps up the classes From derives from it takes to reach
   /// To: 0 for the same class, -1 if To is not a base of From. Both are
   /// class types, const or not.

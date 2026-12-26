@@ -68,4 +68,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- 类对象经过转换函数使用内建运算符（`w + 1`）仍然没有，和一元运算符一起留到审 [over] 时，见 `expr.unary.md`。
+- 类对象经过转换函数使用内建运算符（`w + 1`）没有，审 [over] 时定下来不做（§5.6），见 `over.match.md`。

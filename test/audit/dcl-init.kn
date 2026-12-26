@@ -538,10 +538,9 @@ struct B : public A { };
 struct X { implicit operator B() { return B{}; } };
 int32_t main() {
     X x;
-    const A& q = x; // expect-error: cannot initialize a variable of type 'A' with a value of type 'X'
+    const A& q = x;
     return 0;
 }
-// differs: 5.2
 
 //--- ref5-rvalue-wrong.kn
 struct Banana { int32_t n = 1; };

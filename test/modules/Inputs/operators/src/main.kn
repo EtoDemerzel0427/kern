@@ -8,5 +8,7 @@ int32_t main() {
     core::box<geom::Point> bb{b};
     printf(c"%d %d %d %d\n", (a + b).x, (a - b).x, (3 * a).x, core::sum(a, b).x);
     printf(c"%d %d %d %d\n", int32_t(ba == ba), int32_t(ba != bb), int32_t(core::same(ba, bb)), geom::half(geom::Point{8}));
+    geom::Metres m{5};
+    printf(c"%d %d %d\n", int32_t(5 == m), int32_t(6 < m), int32_t(core::between(4, m, 6)));
     return 0;
 }

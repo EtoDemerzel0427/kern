@@ -304,6 +304,8 @@ struct Binary : Expr {
     return E->K == Kind::Binary || E->K == Kind::Logical;
   }
 };
+/// "a < b", from what "a <=> b" answers. With '<=>' as the operator, what "b
+/// <=> a" answers, turned round.
 struct Order : Expr {
   BinaryOp Op;
   Expr *Answer;
@@ -387,8 +389,9 @@ struct Call : Expr {
   Expr *Object;
   ExprList Args;
   bool Virtual = false;
-  /// "a = b" and "a += b": the arguments before the object.
-  bool ArgsFirst = false;
+  /// "a = b" and "a += b", and "a == b" that calls b.operator==(a): of the
+  /// two operands, the object being the first, the second is evaluated first.
+  bool RightToLeft = false;
   /// Nobody wrote it: a conversion.
   bool Implied = false;
   /// Where the default arguments are used, if not at Loc.

@@ -91,7 +91,7 @@ Kern 的规则（spec §3.2）：
 | /5.1.1 | `T&` 绑定同类型或派生类的对象 | 同 | ref5-lvalue、ref5-lvalue-wrong |
 | /5.1.2 | `T&` 经过转换运算符 | 同 | ref5-lvalue |
 | /5.3 | `T&&`、`const T&` 绑定临时对象、`std::move` 的结果、转换运算符的结果 | 同 | ref5-rvalue |
-| /5.3.2 | 转换运算符给出派生类，绑定到基类的引用 | 无 | ref5-rvalue-to-a-base：报错，先存进变量（§5.2） |
+| /5.3.2 | 转换运算符给出派生类，绑定到基类的引用 | 同 | ref5-rvalue-to-a-base（审 [over.match.ref] 时做的） |
 | /5.4 | 先转换成临时对象再绑定 | 同 | ref5-widened、ref5-list |
 | /5.4.3 | `T&&` 不能绑定 `const` 的临时对象 | 异 | ref5-const-temporary：返回类型 `const T` 里的 `const` 不起作用，返回的临时对象没有别人在用（§5.2） |
 | /5.4.4 | `T&&` 不能绑定还在用的对象 | 同 | ref5-rvalue-wrong |

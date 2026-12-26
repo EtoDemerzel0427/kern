@@ -98,6 +98,14 @@ static bool isQualificationConversion(QualType From, QualType To) {
   }
 }
 
+bool Sema::isSameButForConst(QualType A, QualType B) {
+  while (A->isPointer() && B->isPointer()) {
+    A = A->getPointee();
+    B = B->getPointee();
+  }
+  return A.getType() == B.getType();
+}
+
 bool Sema::isImplicitlyConvertible(QualType From, QualType To) const {
   const Type *F = From.getType();
   const Type *T = To.getType();
@@ -1097,15 +1105,9 @@ bool Sema::usesOperatorFunction(BinaryOp Op, QualType L, QualType R) {
     return true;
   if (!(L && L->isEnum()) && !(R && R->isEnum()))
     return false;
-  // An enum has the comparisons with itself and nothing else. The
-  // relational ones cannot be written as functions ('<=>' generates
-  // them), so those are left to report what is wrong with the operands.
-  if (Op >= BinaryOp::Spaceship && Op <= BinaryOp::GreaterEqual)
-    return false;
-  if ((Op == BinaryOp::Equal || Op == BinaryOp::NotEqual) && L && R &&
-      L.withoutConst() == R.withoutConst())
-    return false;
-  return true;
+  // An enum has the comparisons with itself and nothing else.
+  return Op < BinaryOp::Spaceship || Op > BinaryOp::NotEqual || !L || !R ||
+         L.withoutConst() != R.withoutConst();
 }
 
 /// Says what stands in the way.
