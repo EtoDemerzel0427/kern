@@ -4,8 +4,6 @@
 enum class Color { Red };
 struct S { enum class In { X }; using enum In; };
 // CHECK: :[[@LINE-1]]:33: error: 'using enum' is written inside a function; inside a class it would make the names of the enum members of the class
-S::Out bad();
-// CHECK: :[[@LINE-1]]:4: error: 'S::Out' is not known to be a type here; if 'Out' is a type declared inside what 'S' stands for, write 'typename S::Out'
 typename int32_t worse();
 // CHECK: :[[@LINE-1]]:10: error: 'typename' goes in front of a type declared inside another one, as in 'typename T::Kind'
 using enum Color;

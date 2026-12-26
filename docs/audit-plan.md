@@ -100,3 +100,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [over] 12.3～12.6（函数名当值、重载的运算符、内建运算符、用户定义字面量），第 12 章到此审完 | `docs/audit/over.over.md` | `test/audit/over-over.kn`，C++ 的在 `test/audit/Inputs/over-over.cpp` | 2026-12-25 |
 | [temp] 13.1～13.6（模板参数、实参、约束、什么算同一个） | `docs/audit/temp.param.md` | `test/audit/temp-param.kn`，C++ 的在 `test/audit/Inputs/temp-param.cpp` | 2026-12-26 |
 | [temp] 13.7（模板声明：成员模板、变参、友元、偏特化、重载） | `docs/audit/temp.decls.md` | `test/audit/temp-decls.kn`，C++ 的在 `test/audit/Inputs/temp-decls.cpp` | 2026-12-26 |
+| [temp] 13.8、13.9（模板里的名字、什么时候实例化、全特化） | `docs/audit/temp.res.md` | `test/audit/temp-res.kn`，C++ 的在 `test/audit/Inputs/temp-res.cpp` | 2026-12-26 |

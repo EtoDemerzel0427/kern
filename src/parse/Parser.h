@@ -266,7 +266,7 @@ private:
   TypeRepr *parseFunctionTypeSuffix(TypeRepr *Return, llvm::SMLoc Start);
   /// A type where no name follows it, which can be written as one of a
   /// pointer to a function: "int32_t(*)(int32_t)".
-  TypeRepr *parseTypeId(bool AfterTypename = false);
+  TypeRepr *parseTypeId(bool NeedsTypename = false);
   /// Whether a type is written as a pointer to a function.
   static bool isFunctionPointer(const TypeRepr *T);
   /// Whether the parameter being parsed can be "this S& self", and whether
@@ -290,6 +290,8 @@ private:
   bool consumeTemplateClose(const llvm::Twine &Context);
   /// Parses "template<typename T> ..." with the declaration behind it.
   Decl *parseTemplateDecl();
+  /// "template struct Box<int32_t>;", with or without 'extern'.
+  void rejectExplicitInstantiation(llvm::SMLoc Start);
   /// "<typename T, size_t N>" after 'template<': the parameters, as type
   /// names from where each is written. False after an error.
   /// Which of them can be packs, or go without a default, depends on what
@@ -562,8 +564,10 @@ private:
   VarDecl *parseVarDeclAfterName(llvm::SMLoc Start, bool IsConstexpr,
                                  TypeRepr *Type, Token Name, bool InForInit,
                                  bool IsStatic = false);
-  /// AfterTypename: the 'typename' in front has been consumed already.
-  TypeRepr *parseType(bool AfterTypename = false);
+  /// NeedsTypename: something else than a type could stand here, so in
+  /// "T::Kind", with a T that the parser has not seen the members of, Kind is
+  /// one only after 'typename' ([temp.res.general]/4).
+  TypeRepr *parseType(bool NeedsTypename = false);
   /// Set while reading the class in "using Base::f;": the type ends
   /// before "::f", which is a member that is not a type.
   bool TypeBeforeMember = false;

@@ -1715,6 +1715,16 @@ bool Sema::canLeaveOut(QualType Ty, llvm::ArrayRef<Expr *> Args,
   const RecordDecl *R = Ty->getRecordDecl();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   const FieldDecl *Elements = R->getArrayStorage();
+  // Code that runs asks when it is finished (leftOut). A question whether
+  // this is valid is never finished, and gets the same answer.
+  bool AskDefaults = Unevaluated && R->isInstantiated();
+  if (AskDefaults) {
+    askDefaultMemberInits(R);
+    AskDefaults = R->getCode();
+  }
+  if (const FieldDecl *F = R->getDefaultUnionMember();
+      F && AskDefaults && Args.empty())
+    needDefault(R, const_cast<FieldDecl *>(F), E->getLoc());
   size_t Slots = !Elements             ? Fields.size()
                  : Elements->getType() ? Elements->getType()->getArraySize()
                                        : 0;
@@ -1730,6 +1740,8 @@ bool Sema::canLeaveOut(QualType Ty, llvm::ArrayRef<Expr *> Args,
     if (R->isUnion() &&
         (!Args.empty() || I != 0 || R->getDefaultUnionMember()))
       break;
+    if (F->getDefaultInit() && AskDefaults)
+      needDefault(R, const_cast<FieldDecl *>(F), E->getLoc());
     if (F->getDefaultInit() || !F->getType())
       continue;
     const FieldDecl *Unbound =

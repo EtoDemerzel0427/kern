@@ -11,7 +11,7 @@ template <typename T, typename U = nope<T>> struct d {};
 // CHECK-DAG: :[[@LINE-1]]:36: error: unknown type name 'nope'
 template <typename T, typename U = T, typename V = U> struct e {};
 template <typename T> struct needs_class { T* p; };
-template <typename T, typename U = needs_class<T&>> struct f {};
+template <typename T, typename U = needs_class<T&>> struct f { U u; };
 // CHECK-DAG: :[[@LINE-2]]:44: error: there are no pointers to references: 'int32_t&' is not an object that has an address of its own
 // CHECK-DAG: :[[@LINE-2]]:36: note: in the instantiation of 'needs_class<int32_t&>' requested here
 template <typename T, int8_t N = 300> struct g {};
@@ -23,7 +23,7 @@ int32_t main() {
     e<int32_t, int32_t, int32_t, int32_t> y;
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'e' takes at most 3 template arguments, but 4 were given
     f<int32_t> z;
-    f<int32_t, int32_t> fine;
+    f<int32_t, int32_t> fine{1};
     g<int32_t> w;
     return 0;
 }

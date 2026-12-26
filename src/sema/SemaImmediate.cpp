@@ -527,6 +527,31 @@ void Sema::useMemberDefaults(const RecordDecl *R, llvm::SMLoc Loc, bool Fresh,
     // A union holds one member: the one with a default value.
     if (R->isUnion() && M != R->getDefaultUnionMember())
       continue;
+    if (R->isInstantiated())
+      needDefault(R, const_cast<FieldDecl *>(M), Loc);
     useDefault(M, Ctor, Loc, Fresh, Implicit);
   }
+}
+
+void Sema::needDefault(const RecordDecl *R, FieldDecl *F, llvm::SMLoc Loc) {
+  if (F->isKnown(Property::Value) || F->isAsked(Property::Value))
+    return;
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  whereWritten(R, [&] {
+    ask(F, Property::Value, [&] {
+      PieceSwitch Own(*this);
+      CurRecord = R;
+      DefaultInitClass = R;
+      CodeRecord Record(Ctx.getDefaultCode(R));
+      Body = &Record;
+      AroundPiece = CurScope;
+      ImmediateScope Immediates(*this);
+      checkDefaultMemberInit(const_cast<RecordDecl *>(R), F);
+      finishImmediates(nullptr);
+    });
+  });
+  if (Diags.getNumErrors() != ErrorsBefore)
+    Diags.noteStep(Loc, "the default value of member '" + F->getName() +
+                            "' of '" + toString(R->getType()) +
+                            "' is used here");
 }

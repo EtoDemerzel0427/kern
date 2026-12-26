@@ -1,6 +1,6 @@
 // What std::unordered_map asks of its key and value types.
 // RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
-// CHECK-DAG: unordered_map.kn:{{[0-9]+}}:{{[0-9]+}}: error: 'hash<NoHash>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
+// CHECK-DAG: unordered_map.kn:{{[0-9]+}}:{{[0-9]+}}: error: 'std::hash<NoHash>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
 import std;
 struct NoHash { int32_t x; bool operator==(const NoHash& o) const { return x == o.x; } };
 struct NoEq { int32_t x; };

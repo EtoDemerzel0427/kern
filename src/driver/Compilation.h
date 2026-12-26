@@ -5,12 +5,13 @@
 #include "ast/Dependencies.h"
 #include "kir/Interp.h"
 #include "kir/KIR.h"
-#include "sema/Sema.h"
-#include "lower/Lower.h"
-#include "llvm/ADT/DenseMap.h"
 #include "lex/Token.h"
+#include "lower/Lower.h"
+#include "sema/Sema.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/ErrorOr.h"
 #include <chrono>
 #include <memory>
 #include <string>
@@ -197,7 +198,8 @@ private:
   std::string cachePath(llvm::StringRef Namespace,
                         llvm::StringRef Extension) const;
   /// The .kn files directly in Dir, sorted by name.
-  static std::vector<std::string> listSources(llvm::StringRef Dir);
+  static llvm::ErrorOr<std::vector<std::string>>
+  listSources(llvm::StringRef Dir);
 
   llvm::SourceMgr &SM;
   DiagnosticEngine &Diags;
@@ -207,9 +209,9 @@ private:
   /// What destroys each constinit variable that needs it at exit
   /// (Lowerer::lowerGlobalExit), made once its module has been checked.
   llvm::DenseMap<const VarDecl *, std::unique_ptr<kir::Function>> GlobalExits;
-  /// How many of ASTContext::getAllInstantiations have had the exit
+  /// How many of ASTContext::getMadeClasses have had the exit
   /// functions of their static members made.
-  size_t InstantiationsWithExits = 0;
+  size_t ClassesWithExits = 0;
   kir::InterpLimits Limits;
   /// Runs a constant expression for semantic analysis (Sema::RunConstant).
   Sema::ConstantRun runConstant(Sema &S, const hir::Expr *E, QualType T,

@@ -20,7 +20,7 @@ concept Either = Small<T> || requires(T v) { v.step(); };
 template <typename T, typename U>
 concept SameSize = sizeof(T) == sizeof(U);
 template <typename T>
-concept Hashed = requires { typename hash<T>; };
+concept Hashed = requires { hash<T>{}; };
 template <typename T>
 concept Field = requires(T v) { { v.x } -> std::same_as<int64_t&>; };
 template <typename T>
@@ -52,7 +52,7 @@ void calls() {
     sized(p, w);
     // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'sized' is not satisfied: 'SameSize<Point, Wide>' does not hold, because 'sizeof(T) == sizeof(U)' is false
     hashed(p);
-    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'hashed' is not satisfied: 'Point' does not satisfy 'Hashed', because 'hash<T>' is not valid: 'hash<Point>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'hashed' is not satisfied: 'Point' does not satisfy 'Hashed', because 'hash<T>{}' is not valid: 'hash<Point>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
     field(p);
     // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'field' is not satisfied: 'Point' does not satisfy 'Field', because 'v.x' has type 'int32_t&', which is not 'int64_t&'
     small_field(w);

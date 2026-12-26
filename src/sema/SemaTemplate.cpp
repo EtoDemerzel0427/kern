@@ -497,13 +497,17 @@ private:
   CodeRecord Own;
 };
 
+void Sema::reportInstantiationDepth(const TemplateDecl *T, llvm::SMLoc Loc) {
+  error(Loc, "instantiating '" + T->getName() + "' here is more than " +
+                 llvm::Twine(MaxInstantiationDepth) +
+                 " instantiations deep; a template probably leads to "
+                 "itself with new arguments each time");
+}
+
 bool Sema::enterInstantiation(const TemplateDecl *T, const Decl *D,
                               llvm::SMLoc Loc) {
   if (InstantiationDepth >= MaxInstantiationDepth) {
-    error(Loc, "instantiating '" + T->getName() + "' here is more than " +
-                   llvm::Twine(MaxInstantiationDepth) +
-                   " instantiations deep; a template probably leads to "
-                   "itself with new arguments each time");
+    reportInstantiationDepth(T, Loc);
     return false;
   }
   InstantiationDepths[D] = InstantiationDepth + 1;
@@ -918,9 +922,6 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     onNewStack([&] { Result = instantiateClass(T, Args, Loc); });
     return Result;
   }
-  // Only for this class: what its members name is used by them.
-  bool OnlyNamed = NamedByMemberAlias;
-  llvm::SaveAndRestore<bool> Members(NamedByMemberAlias, false);
   RecordDecl *R = nullptr;
   auto Find = [&] {
     for (const ASTContext::Instantiation &I : Ctx.getInstantiations(T))
@@ -935,17 +936,8 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     askSpecializations(T->getName());
     Find();
   }
-  // Not written out for these arguments: it is made from the partial
-  // specialization that fits them best, if any does, or from the template.
-  const TemplateDecl *Partial = nullptr;
-  llvm::SmallVector<TemplateArg, 4> PartialArgs;
-  if (!R && !Ctx.getPartialSpecializations(T).empty() &&
-      !choosePartialSpecialization(T, Args, Loc, Partial, PartialArgs))
-    return {};
-  const TemplateDecl *From = Partial ? Partial : T;
-
   // What the check of the constraint looks up belongs to the class that
-  // is made: it is checked once, and every module that uses the class
+  // is named: it is checked once, and every module that names the class
   // depends on how the check came out.
   // One that is named in the middle of a declaration may be about the class
   // being declared, "set<Node>* children;": it is checked later, unless
@@ -959,75 +951,134 @@ QualType Sema::instantiateClass(const TemplateDecl *T,
     if (!checkClassConstraint(T, Args, Loc, /*IsSpecialization=*/false))
       return {};
   }
-  if (!R && !cast<RecordDecl>(From->getPattern())->isDefined()) {
-    std::string Name = T->getName().str() + "<";
-    for (size_t I = 0; I != Args.size(); ++I)
-      Name += (I ? ", " : "") + toString(Args[I]);
-    error(Loc, "'" + Name + ">' cannot be used: '" + T->getName() +
-                   "' is declared without a definition, and there is no "
-                   "specialization for these arguments");
-    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
-    return {};
-  }
   // Whoever uses a specialization depends on the module it is written in.
   if (R && R->isSpecialization())
     noteName(R->getModule(), R->getSpecOwner());
-  if (Partial)
-    noteName(Partial->getModule(),
-             cast<RecordDecl>(Partial->getPattern())->getSpecOwner());
   if (!R) {
-    llvm::ArrayRef<TemplateArg> FromArgs = Partial ? PartialArgs : Args;
-    R = cast<RecordDecl>(
-        cloneSignature(From->getPattern(), Ctx, packSizes(From, FromArgs)));
+    const auto *Pattern = cast<RecordDecl>(T->getPattern());
+    R = Ctx.create<RecordDecl>(
+        T->getName(), Pattern->getNameLoc(), Pattern->getTagKind(),
+        llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
+        llvm::ArrayRef<FunctionDecl *>(), nullptr, Pattern->getRange());
+    R->setAttributes(Pattern->getAttributes());
+    if (Pattern->isVariableTemplate())
+      R->setVariableTemplate();
     R->setTemplate(T, Ctx.copyArray<TemplateArg>(Args));
-    if (Partial)
-      R->setPartialSpecialization(Partial,
-                                  Ctx.copyArray<TemplateArg>(PartialArgs));
     // One declared inside a class is a member of it.
-    R->setParentClass(From->getOuterClass());
+    R->setParentClass(T->getOuterClass());
     R->setAccess(T->getAccess());
-    // The code of the class means what it means where it is written.
-    R->setModule(From->getModule());
+    R->setModule(T->getModule());
     R->setExported(T->isExported());
     R->setType(Ctx.createRecordType(R));
-    declareMemberEnums(R, From->getFile());
-    if (!enterInstantiation(T, R, Loc))
-      return {};
-    // Entered before its members are looked at: they may name the class
-    // itself, as in "vector<T>* next".
+    R->setPending(&Ctx.Pending);
+    InstantiationDepths[R] = InstantiationDepth + 1;
     Ctx.addInstantiation(T, Args, R, Loc);
-    if (Deps) {
-      UseSet &Own = Deps->of(R);
-      for (const UseSet::Name &N : ConstraintUses.Names)
-        Own.addName(N.first, N.second);
-      for (const Decl *D : ConstraintUses.Instances)
-        Own.addInstance(D);
-    }
-    unsigned ErrorsBefore = Diags.getNumErrors();
-    // The classes declared inside it first: a member of the class can
-    // be an object of one, as in C++, where they are complete by then.
-    forEachClassInside(R, [&](RecordDecl *C) {
-      if (C->isSpecialization())
-        askSpecialization(C);
-      InstantiationScope Scope(*this, C);
-      ask(C, Property::FriendClasses, [&] { resolveFriendClasses(C); });
-      for (EnumDecl *E : C->getEnums())
-        ask(E, Property::Type, [&] { resolveUnderlyingType(E); });
-      checkRecordFields(C);
-      ask(C, Property::Usings, [&] { resolveUsings(C); });
-      declareMemberTemplates(C, From->getFile());
-    });
-    noteInstantiation(R, ErrorsBefore);
-    EarlyClass Rest{R, Loc, OnlyNamed, CheckLater};
-    if (Declared) {
-      forEachClassInside(R, [&](RecordDecl *C) { completeClass(C); });
-      finishClass(Rest);
-    } else {
-      EarlyClasses.push_back(Rest);
-    }
+    if (Deps)
+      Deps->ofNaming(R).addAll(ConstraintUses);
+    if (CheckLater)
+      EarlyConstraints.push_back({R, Loc});
+  } else if (!R->isMade() && !Trap) {
+    // The one that leads to making it is the last before that.
+    Ctx.setInstantiationLoc(R, Loc);
   }
-  noteInstance(R);
+  if (CurUses)
+    CurUses->addNamed(R);
   return R->getType();
+}
+
+bool Sema::fillClass(RecordDecl *R) {
+  if (const RecordDecl *Written = R->getWrittenAs()) {
+    R->setPending(nullptr);
+    cloneMembers(R, Written, Ctx, packSizesOf(R), &Ctx.Pending);
+    return true;
+  }
+  const TemplateDecl *T = R->getTemplate();
+  llvm::ArrayRef<TemplateArg> Args = R->getTemplateArgs();
+  llvm::SMLoc Loc = Ctx.getInstantiationLoc(R);
+  if (InstantiationDepths.lookup(R) > MaxInstantiationDepth) {
+    reportInstantiationDepth(T, Loc);
+    return false;
+  }
+  // It is made from the partial specialization that fits the arguments
+  // best, if any does, or from the template. Which one belongs to the
+  // class: every module that uses it depends on that.
+  llvm::SaveAndRestore<UseSet *> Uses(CurUses, Deps ? &Deps->of(R) : nullptr);
+  const TemplateDecl *Partial = nullptr;
+  llvm::SmallVector<TemplateArg, 4> PartialArgs;
+  if (!Ctx.getPartialSpecializations(T).empty() &&
+      !choosePartialSpecialization(T, Args, Loc, Partial, PartialArgs))
+    return false;
+  const TemplateDecl *From = Partial ? Partial : T;
+  const auto *Pattern = cast<RecordDecl>(From->getPattern());
+  if (!Pattern->isDefined()) {
+    error(Loc, "'" + toString(R->getType()) + "' cannot be used: '" +
+                   T->getName() +
+                   "' is declared without a definition, and there is no "
+                   "specialization for these arguments");
+    note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+    return false;
+  }
+  if (Partial)
+    noteName(Partial->getModule(), Pattern->getSpecOwner());
+  R->setPending(nullptr);
+  if (Partial)
+    R->setPartialSpecialization(Partial,
+                                Ctx.copyArray<TemplateArg>(PartialArgs));
+  // The code of the class means what it means where it is written.
+  R->setModule(From->getModule());
+  R->setPlace(Pattern->getNameLoc(), Pattern->getRange());
+  cloneMembers(R, Pattern, Ctx,
+               packSizes(From, Partial ? llvm::ArrayRef(PartialArgs) : Args),
+               &Ctx.Pending);
+  return true;
+}
+
+void Sema::makeClass(RecordDecl *R) {
+  // Choosing what it is made from may ask about the class itself.
+  if (!BeingMade.insert(R).second)
+    return;
+  if (needsNewStack()) {
+    BeingMade.erase(R);
+    onNewStack([&] { makeClass(R); });
+    return;
+  }
+  bool Filled = fillClass(R);
+  BeingMade.erase(R);
+  if (!Filled) {
+    // Where the question is only whether something is valid, whoever asks
+    // for the class next asks again.
+    if (Trap)
+      return;
+    R->setPending(nullptr);
+    R->setDeclarationOnly();
+    R->setInvalid();
+    return;
+  }
+  Ctx.addMadeClass(R);
+  TranslationUnit *File =
+      R->getInstantiation()->getPatternTemplate()->getFile();
+  declareMemberEnums(R, File);
+  unsigned ErrorsBefore = Diags.getNumErrors();
+  // An anonymous union inside it first: a member of the class is an object
+  // of it.
+  forEachClassInside(R, [&](RecordDecl *C) {
+    if (C->isSpecialization())
+      askSpecialization(C);
+    InstantiationScope Scope(*this, C);
+    ask(C, Property::FriendClasses, [&] { resolveFriendClasses(C); });
+    for (EnumDecl *E : C->getEnums())
+      ask(E, Property::Type, [&] { resolveUnderlyingType(E); });
+    checkRecordFields(C);
+    ask(C, Property::Usings, [&] { resolveUsings(C); });
+    declareMemberTemplates(C, File);
+  });
+  noteInstantiation(R->getInstantiation(), ErrorsBefore);
+  if (!Declared) {
+    EarlyClasses.push_back(R);
+    return;
+  }
+  forEachClassInside(R, [&](RecordDecl *C) { completeClass(C); });
+  finishClass(R);
 }
 
 bool Sema::matchPartialSpecialization(const TemplateDecl *PS,
@@ -1271,6 +1322,7 @@ void Sema::declarePartialSpecialization(TemplateDecl *PS) {
       findSpecialized(PS, Pattern->getSpecQualifier(), Class);
   if (!T)
     return;
+  checkSameTag(Pattern, T);
   std::string Written;
   {
     llvm::raw_string_ostream OS(Written);
@@ -1455,6 +1507,16 @@ static llvm::StringRef findUserTypeOf(QualType T, const ModuleDecl *M) {
   return Found;
 }
 
+void Sema::checkSameTag(const RecordDecl *R, const TemplateDecl *T) {
+  if (R->isUnion() == cast<RecordDecl>(T->getPattern())->isUnion())
+    return;
+  error(R->getNameLoc(), "'" + T->getName() + "' is a " +
+                             (R->isUnion() ? "class" : "union") +
+                             ", and a specialization of it is one too, not a " +
+                             (R->isUnion() ? "union" : "class"));
+  note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+}
+
 void Sema::declareSpecialization(RecordDecl *R) {
   llvm::SMRange NameRange(R->getNameLoc(), R->getNameLoc());
   const RecordDecl *Class = R->getParentClass();
@@ -1474,6 +1536,7 @@ void Sema::declareSpecialization(RecordDecl *R) {
     note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
     return;
   }
+  checkSameTag(R, T);
   llvm::SmallVector<TemplateArg, 2> Args;
   {
     llvm::SaveAndRestore<bool> Unchecked(AnyAccess, true);
@@ -1536,8 +1599,7 @@ void Sema::declareSpecialization(RecordDecl *R) {
     checkClassConstraint(T, R->getTemplateArgs(), R->getNameLoc(),
                          /*IsSpecialization=*/true);
   else if (T->getRequiresClause())
-    EarlyClasses.push_back({R, R->getNameLoc(), /*OnlyNamed=*/false,
-                            /*CheckConstraint=*/true});
+    EarlyConstraints.push_back({R, R->getNameLoc()});
   if (!Class)
     CurModule->Specializations.push_back(R);
 }
@@ -1564,7 +1626,8 @@ void Sema::inClassOf(const RecordDecl *R, llvm::function_ref<void()> Fn) {
 void Sema::forEachClassInside(RecordDecl *R,
                               llvm::function_ref<void(RecordDecl *)> Fn) {
   for (RecordDecl *N : R->getNested())
-    forEachClassInside(N, Fn);
+    if (N->isMade())
+      forEachClassInside(N, Fn);
   Fn(R);
 }
 
@@ -1622,16 +1685,9 @@ void Sema::checkInstantiatedMemberInits() {
   // been created by a module that was only read for its declarations.
   // Checking an initializer can instantiate more classes, so the list is
   // walked by index.
-  for (size_t I = 0; I != Ctx.getAllInstantiations().size(); ++I) {
-    if (auto *R = dyn_cast<RecordDecl>(Ctx.getAllInstantiations()[I]))
-      checkInstantiatedMemberInits(R);
-  }
-}
-
-void Sema::checkInstantiatedMemberInits(RecordDecl *R) {
-  askDefaultMemberInits(R);
-  for (RecordDecl *N : R->getNested())
-    askDefaultMemberInits(N);
+  for (size_t I = 0; I != Ctx.getMadeClasses().size(); ++I)
+    forEachClassInside(Ctx.getMadeClasses()[I],
+                       [&](RecordDecl *C) { askDefaultMemberInits(C); });
 }
 
 void Sema::checkInstantiatedBody(FunctionDecl *F) {
@@ -1661,8 +1717,6 @@ void Sema::workOutInstantiatedBody(FunctionDecl *F) {
     if (F->getBody() && F->getReturnType())
       checkFunctionBody(F);
   }
-  // The initializers of classes that the body was the first to name.
-  checkInstantiatedMemberInits();
 }
 
 void Sema::checkUsedInstantiations() {
@@ -4551,7 +4605,6 @@ void Sema::workOutAlias(AliasDecl *A) {
       InstantiationScope Scope(*this, Parent);
       CurRecord = Parent;
       Resolving = A;
-      NamedByMemberAlias = true;
       Ty = resolveType(A->getTarget(), /*AllowAuto=*/false,
                        /*AllowFunction=*/true);
     }
@@ -4585,10 +4638,7 @@ void Sema::workOutAlias(AliasDecl *A) {
   if (Deps) {
     const UseSet &Own = Deps->of(A);
     UseSet &Module = Deps->of(A->getModule());
-    for (const UseSet::Name &N : Own.Names)
-      Module.addName(N.first, N.second);
-    for (const Decl *D : Own.Instances)
-      Module.addInstance(D);
+    Module.addAll(Own);
   }
   A->setType(Ty);
 }
@@ -4980,10 +5030,7 @@ void Sema::workOutEnumValues(EnumDecl *E) {
   if (Deps) {
     const UseSet &Own = Deps->of(Owner);
     UseSet &Module = Deps->of(E->getModule());
-    for (const UseSet::Name &N : Own.Names)
-      Module.addName(N.first, N.second);
-    for (const Decl *D : Own.Instances)
-      Module.addInstance(D);
+    Module.addAll(Own);
   }
 }
 
@@ -5097,6 +5144,11 @@ void Sema::computeEnumValues(EnumDecl *E) {
 
 bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
                                Named &N) {
+  noteContents(R);
+  if (R->isMissing()) {
+    markBroken();
+    return false;
+  }
   std::string Name = R->getQualifiedName() + "::" + E->getName().str();
   // "Circle::origin" may be a member of Shape.
   if (!checkUnambiguousMember(R, E->getName(), E->getNameLoc()))

@@ -77,6 +77,8 @@ void Sema::reportCycle(const Decl *D, Property P, llvm::SMLoc Loc,
 
 void Sema::whereWritten(const Decl *D, llvm::function_ref<void()> WorkOut) {
   const auto *R = dyn_cast<RecordDecl>(D);
+  if (R && R->isMissing() && R->getTemplate())
+    return;
   if (R && R->getLocal()) {
     // Part of the code of the function, whose record of what was looked up
     // it shares.
@@ -264,7 +266,10 @@ void Sema::askDefaultMemberInits(const RecordDecl *CR) {
 
 void Sema::completeClass(const RecordDecl *CR) {
   auto *R = const_cast<RecordDecl *>(CR);
+  noteContents(R);
   if (R->isKnown(Property::Members) && R->isKnown(Property::SpecialMembers))
+    return;
+  if (R->isMissing())
     return;
   askMembers(R);
   declareSpecialMembers(R);
@@ -300,9 +305,21 @@ bool Sema::requireComplete(QualType Ty, const Expr *E, llvm::StringRef Asks) {
   if (!T || !T->isRecord())
     return true;
   const RecordDecl *R = T->getRecordDecl();
+  // A pointer or a reference to a class says nothing about what is in it.
+  if (!R->isMade() && (Pointer || (!E && Ty->isReference())))
+    return true;
+  if (!Pointer || E)
+    noteContents(R);
   if (R->isKnown(Property::SpecialMembers) && R->isKnown(Property::Members))
     return true;
+  // Errors inside it lead here, not to where it was only named.
+  if (E && !Trap && !R->isMade())
+    Ctx.setInstantiationLoc(R, E->getLoc());
   completeClass(R);
+  if (R->isMissing()) {
+    markBroken();
+    return false;
+  }
   // The class whose members are being worked out, or one that holds it: an
   // object of it needs them all, as in C++, where it is not complete yet. A
   // pointer does not, nor does a call that decltype asks about.
@@ -342,33 +359,29 @@ bool Sema::settleSpecialMembers(const RecordDecl *R, const Expr *E) {
 void Sema::finishEarlyClasses() {
   // The list grows while it is walked.
   for (size_t I = 0; I != EarlyClasses.size(); ++I) {
-    RecordDecl *R = EarlyClasses[I].R;
-    if (!R->isSpecialization())
-      forEachClassInside(R, [&](RecordDecl *C) { completeClass(C); });
+    RecordDecl *R = EarlyClasses[I];
+    forEachClassInside(R, [&](RecordDecl *C) { completeClass(C); });
   }
 }
 
-void Sema::finishClass(const EarlyClass &E) {
+void Sema::finishClass(RecordDecl *R) {
   // Its aliases, as C++ makes them with the class: a mistake in one is
-  // reported for these arguments. A class only named by a member alias is
-  // not made in C++: its aliases are resolved when they are used.
-  if (!E.R->isSpecialization()) {
-    forEachClassInside(E.R, [&](RecordDecl *C) {
-      askFriendFunctions(C);
-      askMemberSpecializations(C);
-      if (!E.OnlyNamed)
-        for (AliasDecl *A : C->getAliases())
-          resolveAlias(A, E.Loc);
-    });
-  }
-  if (!E.CheckConstraint)
-    return;
+  // reported for these arguments.
+  forEachClassInside(R, [&](RecordDecl *C) {
+    askFriendFunctions(C);
+    askMemberSpecializations(C);
+    for (AliasDecl *A : C->getAliases())
+      resolveAlias(A, A->getNameLoc());
+  });
+}
+
+void Sema::checkEarlyConstraint(RecordDecl *R, llvm::SMLoc Loc) {
   // What the check looks up belongs to the class, as it does when the class
   // is made later on (instantiateClass).
   llvm::SaveAndRestore<UseSet *> Uses(
-      CurUses, Deps && !E.R->isSpecialization() ? &Deps->of(E.R) : CurUses);
-  checkClassConstraint(E.R->getTemplate(), E.R->getTemplateArgs(), E.Loc,
-                       E.R->isSpecialization());
+      CurUses, Deps && !R->isSpecialization() ? &Deps->ofNaming(R) : CurUses);
+  checkClassConstraint(R->getTemplate(), R->getTemplateArgs(), Loc,
+                       R->isSpecialization());
 }
 
 //===----------------------------------------------------------------------===//

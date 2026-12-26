@@ -465,8 +465,9 @@ Sema::answerTrait(TypeTraitExpr *E) {
   QualType T = Types[0];
   const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
   bool IsObject = !T->isVoid() && !T->isReference();
-  // The answer depends on the members.
-  if (!requireComplete(T, E, getSpelling(E->getTrait())))
+  // The answer depends on the members, except whether two types are one.
+  if (E->getTrait() != TypeTrait::IsSame &&
+      !requireComplete(T, E, getSpelling(E->getTrait())))
     return std::nullopt;
 
   uint64_t Value = 0;

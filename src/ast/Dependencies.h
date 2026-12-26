@@ -28,7 +28,10 @@ class ModuleDecl;
 /// belong to the module that happens to check it first: every module that
 /// uses "vector<int32_t>::push" depends on what the body of push looked
 /// up. So a set also lists the instantiations its code uses, and what a
-/// module depends on in total is found by following those.
+/// module depends on in total is found by following those. A class that is
+/// only named, as in "vector<int32_t>* p;", is kept apart from one whose
+/// members the code uses: what is in it does not matter there, and it may
+/// not even have been made.
 struct UseSet {
   using Name = std::pair<const ModuleDecl *, llvm::StringRef>;
 
@@ -44,11 +47,28 @@ struct UseSet {
     if (SeenInstances.insert(D).second)
       Instances.push_back(D);
   }
+  void addNamed(const Decl *D) {
+    if (Also)
+      Also->addNamed(D);
+    if (SeenNamed.insert(D).second)
+      Named.push_back(D);
+  }
+  /// Everything that is in Other.
+  void addAll(const UseSet &Other) {
+    for (const Name &N : Other.Names)
+      addName(N.first, N.second);
+    for (const Decl *D : Other.Instances)
+      addInstance(D);
+    for (const Decl *D : Other.Named)
+      addNamed(D);
+  }
 
   /// In the order they were first looked up.
   llvm::SmallVector<Name, 4> Names;
   /// Classes and functions made from templates.
   llvm::SmallVector<const Decl *, 2> Instances;
+  /// Classes made from templates that are only named.
+  llvm::SmallVector<const Decl *, 2> Named;
   /// For the code a module wrote itself: that module. Its own names are
   /// not dependencies, a change to them changes its source.
   const ModuleDecl *Self = nullptr;
@@ -59,6 +79,7 @@ struct UseSet {
 private:
   llvm::DenseSet<Name> Seen;
   llvm::DenseSet<const Decl *> SeenInstances;
+  llvm::DenseSet<const Decl *> SeenNamed;
 };
 
 /// The use sets of a program: one for each module, and one for each
@@ -81,6 +102,18 @@ public:
     if (!Set)
       Set = std::make_unique<UseSet>();
     return *Set;
+  }
+  /// What naming a class made from a template looked up: whether its
+  /// arguments satisfy the constraint of the template.
+  UseSet &ofNaming(const Decl *D) {
+    std::unique_ptr<UseSet> &Set = Naming[D];
+    if (!Set)
+      Set = std::make_unique<UseSet>();
+    return *Set;
+  }
+  const UseSet *findNaming(const Decl *D) const {
+    auto It = Naming.find(D);
+    return It == Naming.end() ? nullptr : It->second.get();
   }
   /// Keeps a name that is not part of the source text, such as
   /// "operator+" put together for "a + b".
@@ -117,16 +150,26 @@ public:
       return Out;
     llvm::DenseSet<UseSet::Name> SeenNames;
     llvm::DenseSet<const Decl *> SeenInstances;
+    llvm::DenseSet<const Decl *> SeenNamed;
     llvm::SmallVector<const UseSet *, 16> Work = {It->second.get()};
     while (!Work.empty()) {
       const UseSet *Set = Work.pop_back_val();
       for (const UseSet::Name &N : Set->Names)
         if (N.first != M && SeenNames.insert(N).second)
           Out.push_back(N);
-      for (const Decl *D : Set->Instances)
+      auto Name = [&](const Decl *D) {
+        if (SeenNamed.insert(D).second)
+          if (const UseSet *Inner = findNaming(D))
+            Work.push_back(Inner);
+      };
+      for (const Decl *D : Set->Named)
+        Name(D);
+      for (const Decl *D : Set->Instances) {
+        Name(D);
         if (SeenInstances.insert(D).second)
           if (const UseSet *Inner = find(D))
             Work.push_back(Inner);
+      }
     }
     return Out;
   }
@@ -135,6 +178,7 @@ private:
   llvm::DenseMap<const ModuleDecl *, std::unique_ptr<UseSet>> Modules;
   llvm::DenseMap<const Decl *, std::unique_ptr<UseSet>> Decls;
   llvm::DenseMap<const Decl *, std::unique_ptr<UseSet>> Bodies;
+  llvm::DenseMap<const Decl *, std::unique_ptr<UseSet>> Naming;
   llvm::BumpPtrAllocator Alloc;
   llvm::UniqueStringSaver Saver{Alloc};
 };

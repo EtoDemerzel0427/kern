@@ -39,6 +39,8 @@ struct A {
 template <typename T> struct W {
   struct I { typename T::missing m; };
   // CHECK-DAG: :[[@LINE-1]]:14: error: 'int32_t' is not a class, so it has no member 'missing'
+  // Made because an object of it is.
+  I i;
 };
 void Shape::Nope::f() {}
 // CHECK-DAG: :[[@LINE-1]]:6: error: 'Shape::Nope' is not a class

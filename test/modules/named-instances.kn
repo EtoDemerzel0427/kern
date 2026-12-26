@@ -1,0 +1,27 @@
+// A module that only names a class made from a template of another module
+// ("Cell<char>*") does not make it, and does not depend on what would be in it
+// (spec §2.4, §8.6).
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/named-instances/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ALL
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// ALL-DAG:    compiling shapes
+// ALL-DAG:    compiling names
+// ALL-DAG:    compiling (root)
+// FIRST:      4 8
+
+// The class of a member of Cell. The template reads the same; the root, which
+// has objects, is compiled again.
+// RUN: cp %S/Inputs/named-instances/edits/inner.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=INNER
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// INNER-DAG:  compiling shapes
+// INNER-DAG:  up to date names
+// INNER-DAG:  compiling (root)
+// SECOND:     8 24
+
+// The template itself: its name stands for something else now, for both.
+// RUN: cp %S/Inputs/named-instances/edits/template.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ALL
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// THIRD:      7 8

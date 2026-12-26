@@ -70,12 +70,6 @@ struct QuestionContext {
   /// Checking the body of a function of another module only for its
   /// return type: its code is that module's, not made here.
   bool OnlyForReturnType = false;
-  /// While a member alias of a class made from a template is resolved:
-  /// a class it names is only named, as in C++, where that does not
-  /// instantiate it, so its own aliases are not resolved with it. Else
-  /// "using doubled = seq<Is..., (N + Is)...>;" inside seq would make
-  /// seq of twice the length, then of four times, and so on.
-  bool NamedByMemberAlias = false;
   /// How many instantiations led to the code being checked, each asked
   /// for by the one before (Sema::InstantiationDepths).
   unsigned InstantiationDepth = 0;

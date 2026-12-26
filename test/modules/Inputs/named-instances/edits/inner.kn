@@ -1,0 +1,7 @@
+struct Inner { int64_t pad = 0; int32_t a = 5; };
+
+export template<typename T> struct Cell {
+  Inner in;
+  T v;
+  int32_t sum() const { return in.a + int32_t(v); }
+};

@@ -593,7 +593,12 @@ void Lowerer::Impl::emitDefaultMemberInit(const RecordDecl *R,
   llvm::SaveAndRestore<Value> KeepThis(ThisValue, Object);
   llvm::SaveAndRestore<const RecordDecl *> KeepClass(DefaultInitClass, R);
   llvm::SaveAndRestore<const hir::Body *> In(Code, defaultCode(F));
-  init(Code->defaultOf(F), Addr, F->getType());
+  const hir::Expr *Value = Code ? Code->defaultOf(F) : nullptr;
+  if (!Value)
+    llvm::report_fatal_error("internal compiler error: the default value of '" +
+                             R->getQualifiedName() + "::" + F->getName() +
+                             "' is used but was never checked");
+  init(Value, Addr, F->getType());
 }
 
 Value Lowerer::Impl::emitTry(Value Object, const TryInfo &T) {

@@ -1042,7 +1042,7 @@ TypeRepr *Parser::parseTemplateArg() {
       cur().is(tok::kw_const)) {
     // "std::function<int32_t(int32_t)>"
     llvm::SMLoc Start = cur().getLocation();
-    TypeRepr *Type = parseType();
+    TypeRepr *Type = parseType(/*NeedsTypename=*/true);
     if (Type && cur().is(tok::l_paren) && functionTypeFollows(0))
       Type = parseFunctionTypeSuffix(Type, Start);
     if (Type && cur().is(tok::l_square)) {
@@ -1655,6 +1655,10 @@ bool Parser::dropElaborated() {
       peek(Words).isNot(tok::identifier) || !isTypeName(peek(Words)))
     return false;
   unsigned Length = typeNameLength(Words);
+  // "struct T::type x;": whatever T is, nothing of that name is defined here.
+  while (Length != 0 && peek(Words + Length).is(tok::coloncolon) &&
+         peek(Words + Length + 1).is(tok::identifier))
+    Length += 2;
   const Token &After = peek(Words + Length);
   // "struct R final {", "class Box<T> {", "enum E : int32_t" are something
   // else.
@@ -1716,7 +1720,7 @@ bool Parser::isStartOfDeclaration() const {
 
 // type:
 //   'const'? (builtin-type | class-name) 'const'? ('*' 'const'?)* '&'?
-TypeRepr *Parser::parseType(bool AfterTypename) {
+TypeRepr *Parser::parseType(bool NeedsTypename) {
   llvm::SMLoc Start = cur().getLocation();
 
   bool IsConst = tryConsume(tok::kw_const);
@@ -1726,11 +1730,12 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   // "requires { typename T::Kind; }" and "requires { typename vector<T>; }"
   // both start with the word; only the first has a member behind it.
   bool MemberNeeded = Typename;
-  Typename |= AfterTypename;
+  // So is what follows it where only a type can stand.
+  Typename |= !NeedsTypename && !TypeBeforeMember;
 
   // "C auto", "C<A> decltype(auto)": the type worked out has to satisfy C.
   Expr *Constraint = nullptr;
-  if (!Typename && constrainedAutoLength(0) != 0) {
+  if (!MemberNeeded && constrainedAutoLength(0) != 0) {
     ConceptName C;
     if (!parseConceptName(C))
       return nullptr;
@@ -2531,7 +2536,7 @@ bool Parser::parseTemplateParams(
         return false;
       }
       size_t Mark = PackUses.size();
-      P.ValueType = parseTypeId();
+      P.ValueType = parseTypeId(/*NeedsTypename=*/true);
       if (!P.ValueType)
         return false;
       // "template<Ts... Vs>" in a class with a pack Ts.
@@ -2717,6 +2722,14 @@ bool Parser::checkTemplateHead(llvm::SMLoc Start,
   return true;
 }
 
+void Parser::rejectExplicitInstantiation(llvm::SMLoc Start) {
+  error(Start, "Kern has no explicit instantiation: what a program uses of a "
+               "template is made where it is used, and only once; leave this "
+               "out");
+  skipToStmtEnd();
+  RejectedWhole = true;
+}
+
 // template-decl:
 //   'template' '<' template-param (',' template-param)* '>' decl
 // template-param:
@@ -2727,6 +2740,11 @@ Decl *Parser::parseTemplateDecl() {
   llvm::scope_exit Travels(
       [this, Begin = Index] { noteTravellingNames(Begin); });
   llvm::SMLoc Start = consume().getLocation(); // 'template'
+  // "template struct Box<int32_t>;"
+  if (cur().isNot(tok::less) && cur().isNot(tok::eof)) {
+    rejectExplicitInstantiation(Start);
+    return nullptr;
+  }
   if (!expect(tok::less, "after 'template'"))
     return nullptr;
   if (InTemplate) {
@@ -3438,7 +3456,7 @@ Decl *Parser::parseAlias(bool Local) {
     consume();
   }
   size_t First = Index;
-  TypeRepr *Target = parseType(/*AfterTypename=*/true);
+  TypeRepr *Target = parseType();
   if (!Target)
     return nullptr;
   // "using Callback = void(*)(int32_t);"
@@ -3497,8 +3515,8 @@ bool Parser::functionTypeFollows(unsigned Offset) const {
            peek(Offset + 2 + Length).is(tok::identifier));
 }
 
-TypeRepr *Parser::parseTypeId(bool AfterTypename) {
-  TypeRepr *Type = parseType(AfterTypename);
+TypeRepr *Parser::parseTypeId(bool NeedsTypename) {
+  TypeRepr *Type = parseType(NeedsTypename);
   // "int32_t(*)(int32_t)", without a name.
   unsigned I = 2;
   if (!Type || cur().isNot(tok::l_paren) || peek().isNot(tok::star))
@@ -3853,6 +3871,11 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
 
   bool IsExternC = false;
   if (tryConsume(tok::kw_extern)) {
+    // "extern template struct Box<int32_t>;"
+    if (cur().is(tok::kw_template)) {
+      rejectExplicitInstantiation(Start);
+      return nullptr;
+    }
     if (cur().isNot(tok::string_literal) || cur().getText() != "\"C\"") {
       errorAtCur("expected \"C\" after 'extern'; only extern \"C\" is supported");
       return nullptr;
@@ -3908,9 +3931,16 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
     CtorPath += "::" + peek(CtorLength + 1).getText().str();
     CtorLength += 2;
   }
+  // "T::type f()", "T::type* f()": a return type, also when the parser has not
+  // seen what T is.
+  bool IsReturnType =
+      peek(CtorLength + 1).is(tok::identifier) &&
+      (isMemberTypeName("", CtorPath, peek(CtorLength + 1).getText()) ||
+       peek(CtorLength + 2)
+           .isOneOf(tok::identifier, tok::coloncolon, tok::star, tok::amp,
+                    tok::ampamp, tok::less, tok::kw_const, tok::kw_operator));
   if (isTypeName(cur()) && peek(CtorLength).is(tok::coloncolon) &&
-      !(peek(CtorLength + 1).is(tok::identifier) &&
-        isMemberTypeName("", CtorPath, peek(CtorLength + 1).getText()))) {
+      !IsReturnType) {
     llvm::SMLoc QualifierLoc = cur().getLocation();
     for (unsigned I = 1; I != CtorLength; ++I)
       consume();
@@ -3989,9 +4019,18 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
   // "template<> constexpr bool Box<int32_t> = true;"
   if (InVariableSpecialization && cur().is(tok::less) &&
       isTemplateName("", Name.getText()) && isTypeName(Name)) {
-    error(Name.getLocation(),
-          "'" + Name.getText() + "' is a class template; it is specialized "
-          "with a class, not a variable");
+    // "template<> int32_t Box<int32_t>::get() { }"
+    if (peek(templateArgsLength(0)).is(tok::coloncolon))
+      error(Name.getLocation(),
+            "a member of a class template is not specialized on its own; "
+            "specialize '" +
+                Name.getText() +
+                "' as a whole, or put what "
+                "differs into a class template of its own");
+    else
+      error(Name.getLocation(), "'" + Name.getText() +
+                                    "' is a class template; it is specialized "
+                                    "with a class, not a variable");
     return nullptr;
   }
   // "template<typename T> T Box<T>::get() { }"
@@ -6137,7 +6176,7 @@ VarDecl *Parser::parseVarDecl(bool InForInit) {
   bool IsConstexpr = tryConsume(tok::kw_constexpr) || tryConsumeConsteval();
   rejectConstevalVariable();
 
-  TypeRepr *Type = parseType();
+  TypeRepr *Type = parseType(/*NeedsTypename=*/true);
   if (!Type)
     return nullptr;
 

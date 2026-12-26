@@ -245,7 +245,8 @@ private:
       if (F->isConstexpr() && (F->getBody() || F->getDefinition()))
         addCode(F, Text, Edges);
     for (const RecordDecl *Nested : R->getNested())
-      addConstexprCode(Nested, Text, Edges);
+      if (Nested->isMade())
+        addConstexprCode(Nested, Text, Edges);
   }
 
   /// The code of function F, which has a body here or in a definition
@@ -270,12 +271,7 @@ private:
     for (const FunctionDecl *Callee : Callees)
       if (Callee->isInLocalType())
         Edges.push_back(localNode(outermost(Callee->getParent())));
-    if (const UseSet *Uses = Deps.findBody(Def)) {
-      for (const UseSet::Name &Name : Uses->Names)
-        Edges.push_back(nameNode(Name.first, Name.second));
-      for (const Decl *Instance : Uses->Instances)
-        Edges.push_back(instanceNode(Instance));
-    }
+    addUses(Deps.findBody(Def), Edges);
   }
 
   /// The class R is declared inside, if any, at namespace scope or in a
@@ -306,7 +302,8 @@ private:
         for (const FunctionDecl *F : C->getMemberFunctions())
           addCode(F, Text, Edges);
         for (const RecordDecl *N : C->getNested())
-          Self(Self, N);
+          if (N->isMade())
+            Self(Self, N);
       };
       AddCode(AddCode, R);
     } else {
@@ -323,8 +320,43 @@ private:
     return !Arg.IsValue || Arg.Ty->isEnum() || Arg.Other;
   }
 
+  /// What stands for D, made from a template: the template and the
+  /// arguments.
+  void addNaming(const Decl *D, std::vector<unsigned> &Edges) {
+    const TemplateDecl *T = D->getTemplate();
+    if (!T)
+      return;
+    // One declared in a class is part of that.
+    if (const RecordDecl *Outer = T->getOuterClass())
+      addType(Outer->getType(), Edges);
+    else
+      Edges.push_back(nameNode(T->getModule(), T->getName()));
+    for (const TemplateArg &Arg : D->getTemplateArgs())
+      if (dependsOnType(Arg))
+        addType(Arg.Ty, Edges);
+  }
+
+  /// A class made from a template, for code that only names it: what is in it
+  /// does not matter. Code that uses that says so itself (UseSet::Instances),
+  /// so a module does not look different to others because something else has
+  /// made the class.
+  unsigned namedNode(const RecordDecl *R) {
+    if (R->isSpecialization())
+      return nameNode(R->getModule(), R->getSpecOwner());
+    std::string Name = R->getQualifiedName();
+    auto [N, New] = getNode("named " + getClassSymbol(R), Name);
+    if (!New)
+      return N;
+    std::vector<unsigned> Edges;
+    addNaming(R, Edges);
+    addUses(Deps.findNaming(R), Edges);
+    Nodes[N].Edges = std::move(Edges);
+    return N;
+  }
+
   /// A class or function made from a template: the template, the
-  /// arguments, and what its code looked up.
+  /// arguments, and what its code looked up. Also a class declared inside
+  /// such a class, which is made apart from it.
   unsigned instanceNode(const Decl *D) {
     const auto *R = dyn_cast<RecordDecl>(D);
     const auto *F = dyn_cast<FunctionDecl>(D);
@@ -345,19 +377,16 @@ private:
     // template also by its own template arguments; the template is part
     // of the class.
     if (F && F->getParent()) {
-      addType(F->getParent()->getType(), Edges);
+      addHeld(F->getParent()->getType(), Edges);
       for (const TemplateArg &Arg : F->getTemplateArgs())
         if (dependsOnType(Arg))
           addType(Arg.Ty, Edges);
-    } else if (const TemplateDecl *T = D->getTemplate()) {
-      // One declared in a class is part of that.
-      if (const RecordDecl *Outer = T->getOuterClass())
-        addType(Outer->getType(), Edges);
-      else
-        Edges.push_back(nameNode(T->getModule(), T->getName()));
-      for (const TemplateArg &Arg : D->getTemplateArgs())
-        if (dependsOnType(Arg))
-          addType(Arg.Ty, Edges);
+    } else if (R && !R->getTemplate()) {
+      Edges.push_back(instanceNode(R->getParentClass()));
+    } else if (R) {
+      Edges.push_back(namedNode(R));
+    } else {
+      addNaming(D, Edges);
     }
     // Made from a partial specialization: that is its code.
     if (const TemplateDecl *P = R ? R->getPatternTemplate() : nullptr;
@@ -388,28 +417,40 @@ private:
       if (R->isClosure() || R->getLocal())
         Edges.push_back(localNode(outermost(R)));
       else if (R->getTemplate() || R->isSpecialization())
-        Edges.push_back(instanceNode(R));
+        Edges.push_back(namedNode(R));
       else if (R->getModule())
         Edges.push_back(nameNode(R->getModule(), R->getName()));
       return false;
     });
   }
 
-  void addUses(const Decl *D, std::vector<unsigned> &Edges) {
-    const UseSet *Uses = Deps.find(D);
+  /// The same for the type of a member or a base: an object of the class has
+  /// it inside, so what is in it matters too.
+  void addHeld(QualType T, std::vector<unsigned> &Edges) {
+    addType(T, Edges);
+    T = getBaseElementType(T);
+    if (T && T->isRecord())
+      if (const RecordDecl *R = T->getRecordDecl();
+          R->isInstantiated() && R->isMade())
+        Edges.push_back(instanceNode(R));
+  }
+
+  void addUses(const UseSet *Uses, std::vector<unsigned> &Edges) {
     if (!Uses)
       return;
     for (const UseSet::Name &Name : Uses->Names)
       Edges.push_back(nameNode(Name.first, Name.second));
     for (const Decl *Instance : Uses->Instances)
       Edges.push_back(instanceNode(Instance));
+    for (const Decl *Named : Uses->Named)
+      Edges.push_back(namedNode(llvm::cast<RecordDecl>(Named)));
   }
 
   void addSignatureEdges(const FunctionDecl *F, std::vector<unsigned> &Edges) {
     addType(F->getReturnType(), Edges);
     for (const ParamDecl *P : F->getParams())
       addType(P->getType(), Edges);
-    addUses(F, Edges);
+    addUses(Deps.find(F), Edges);
   }
 
   static void members(const RecordDecl *R,
@@ -424,7 +465,7 @@ private:
   /// for the classes declared inside it.
   void addRecordEdges(const RecordDecl *R, std::vector<unsigned> &Edges) {
     for (const FieldDecl *Field : R->getFields())
-      addType(Field->getType(), Edges);
+      addHeld(Field->getType(), Edges);
     llvm::SmallVector<const FunctionDecl *, 16> Members;
     members(R, Members);
     for (const FunctionDecl *F : Members) {
@@ -436,9 +477,10 @@ private:
       addType(V->getType(), Edges);
     for (const AliasDecl *A : R->getAliases())
       addType(A->getType(), Edges);
-    addUses(R, Edges);
+    addUses(Deps.find(R), Edges);
     for (const RecordDecl *Nested : R->getNested())
-      addRecordEdges(Nested, Edges);
+      if (!Nested->isInstantiated())
+        addRecordEdges(Nested, Edges);
   }
 
   // The descriptions. Each writes one line per part at the given indent,
@@ -657,7 +699,7 @@ private:
     Text += '\n';
     // What working the value out looked up: a lambda in it calls what its
     // body names.
-    addUses(V, Edges);
+    addUses(Deps.find(V), Edges);
   }
 
   /// A function's declaration as a caller sees it: no parameter names,
@@ -841,7 +883,8 @@ private:
     for (const AliasDecl *A : R->getAliases())
       describeAlias(A, Text, Edges, Indent + 2);
     for (const RecordDecl *Nested : R->getNested())
-      describeRecord(Nested, Text, Edges, Indent + 2);
+      if (Nested->isMade())
+        describeRecord(Nested, Text, Edges, Indent + 2);
   }
 
   const ModuleDecl &M;

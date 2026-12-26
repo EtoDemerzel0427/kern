@@ -687,6 +687,7 @@ const FunctionDecl *TypedChecker::findFunction(const Operand &From, QualType To,
   };
   if (To->isRecord()) {
     const RecordDecl *R = To->getRecordDecl();
+    S.completeClass(R);
     // One conversion through a function at a time (spec §5.2).
     auto Constructor = [&](const FunctionDecl *F) {
       Consider(F, convert(From, F->getParams()[0]->getType(), NoFunctions), 0);
@@ -2592,6 +2593,10 @@ hir::Expr *TypedChecker::objectOf(MemberExpr *E) {
                            Quoted(X->Ty) + "; use '.'");
   if (!X->Ty->getPointee()->isRecord())
     return NoMembers(X->Ty->getPointee());
+  // Not before now: a pointer to it does not need what is in the class.
+  if (!X->Ty->getPointee()->getRecordDecl()->isMade() &&
+      !S.requireComplete(X->Ty->getPointee(), E))
+    return nullptr;
   return make<hir::Deref>(value(X), E->getLoc());
 }
 

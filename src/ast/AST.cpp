@@ -327,11 +327,11 @@ bool kern::RecordDecl::needsDestruction() const {
   // "~T() = default;" does what no destructor at all does. An object
   // with virtual functions may be of a derived class whose destructor
   // does more, which only a call through the table finds out.
-  if ((Destructor && !Destructor->isDefaulted()) || isPolymorphic())
+  if ((in().Destructor && !in().Destructor->isDefaulted()) || isPolymorphic())
     return true;
   if (isUnion())
     return false;
-  for (const FieldDecl *F : Fields)
+  for (const FieldDecl *F : in().Fields)
     if (const RecordDecl *M = classOf(F); M && M->needsDestruction())
       return true;
   return false;
@@ -388,18 +388,18 @@ void kern::RecordDecl::dropSpecialMember(FunctionDecl *F) {
     auto *End = std::remove(Begin, Begin + List.size(), F);
     List = llvm::ArrayRef<FunctionDecl *>(Begin, End);
   };
-  Remove(Methods);
-  Remove(Constructors);
-  if (Destructor == F)
-    Destructor = nullptr;
-  if (CopyCtor == F)
-    CopyCtor = nullptr;
-  if (MoveCtor == F)
-    MoveCtor = nullptr;
-  if (CopyAssign == F)
-    CopyAssign = nullptr;
-  if (MoveAssign == F)
-    MoveAssign = nullptr;
+  Remove(in().Methods);
+  Remove(in().Constructors);
+  if (in().Destructor == F)
+    in().Destructor = nullptr;
+  if (in().CopyCtor == F)
+    in().CopyCtor = nullptr;
+  if (in().MoveCtor == F)
+    in().MoveCtor = nullptr;
+  if (in().CopyAssign == F)
+    in().CopyAssign = nullptr;
+  if (in().MoveAssign == F)
+    in().MoveAssign = nullptr;
 }
 
 const kern::RecordDecl *kern::RecordDecl::classOf(const FieldDecl *F) {
@@ -511,8 +511,9 @@ void kern::RecordDecl::getVBaseTableOrder(
 
 bool kern::RecordDecl::hasUserSpecialMember() const {
   auto IsUser = [](const FunctionDecl *F) { return F && !F->isImplicit(); };
-  return IsUser(Destructor) || IsUser(CopyCtor) || IsUser(MoveCtor) ||
-         IsUser(CopyAssign) || IsUser(MoveAssign) || DeletedSpecial;
+  return IsUser(in().Destructor) || IsUser(in().CopyCtor) ||
+         IsUser(in().MoveCtor) || IsUser(in().CopyAssign) ||
+         IsUser(in().MoveAssign) || in().DeletedSpecial;
 }
 
 bool kern::RecordDecl::isTriviallyCopyable() const {
@@ -522,14 +523,15 @@ bool kern::RecordDecl::isTriviallyCopyable() const {
   // not stand in the way, as long as the class can be copied or moved
   // at all.
   bool Any = false;
-  for (const FunctionDecl *F : {CopyCtor, MoveCtor, CopyAssign, MoveAssign}) {
+  for (const FunctionDecl *F :
+       {in().CopyCtor, in().MoveCtor, in().CopyAssign, in().MoveAssign}) {
     if (F && !F->isDefaulted())
       return false;
     Any |= F != nullptr;
   }
   if (!Any)
     return false;
-  for (const FieldDecl *F : Fields)
+  for (const FieldDecl *F : in().Fields)
     if (const RecordDecl *M = classOf(F); M && !M->isTriviallyCopyable())
       return false;
   return true;
@@ -541,7 +543,7 @@ bool kern::RecordDecl::hasTrivialCopy() const {
   // would stop being a Circle.
   if (hasUserSpecialMember() || isDynamic())
     return false;
-  for (const FieldDecl *F : Fields)
+  for (const FieldDecl *F : in().Fields)
     if (const RecordDecl *M = classOf(F); M && !M->hasTrivialCopy())
       return false;
   return true;
@@ -658,12 +660,12 @@ bool kern::forEachUserTypeIn(
 
 llvm::SmallVector<kern::FunctionDecl *, 16>
 kern::RecordDecl::getMemberFunctions(bool WithCompilerCopies) const {
-  llvm::SmallVector<FunctionDecl *, 16> Out(Constructors.begin(),
-                                            Constructors.end());
-  if (Destructor)
-    Out.push_back(Destructor);
-  Out.append(Methods.begin(), Methods.end());
-  Out.append(Friends.begin(), Friends.end());
+  llvm::SmallVector<FunctionDecl *, 16> Out(in().Constructors.begin(),
+                                            in().Constructors.end());
+  if (in().Destructor)
+    Out.push_back(in().Destructor);
+  Out.append(in().Methods.begin(), in().Methods.end());
+  Out.append(in().Friends.begin(), in().Friends.end());
   // A member of one class is written in one file, so the places compare.
   auto Written = [](const FunctionDecl *F) {
     return !F->isImplicit() && F->getNameLoc().isValid();
@@ -675,7 +677,7 @@ kern::RecordDecl::getMemberFunctions(bool WithCompilerCopies) const {
                             B->getNameLoc().getPointer();
                    });
   if (WithCompilerCopies)
-    for (FunctionDecl *C : {CopyCtor, MoveCtor})
+    for (FunctionDecl *C : {in().CopyCtor, in().MoveCtor})
       if (C && C->isImplicit() && !llvm::is_contained(Out, C))
         Out.push_back(C);
   return Out;
@@ -740,7 +742,7 @@ const kern::FieldDecl *kern::FieldDecl::getOutermost() const {
 
 const kern::PackDecl *
 kern::RecordDecl::findFieldPack(llvm::StringRef Name) const {
-  for (const PackDecl *P : FieldPacks)
+  for (const PackDecl *P : in().FieldPacks)
     if (P->getName() == Name)
       return P;
   return nullptr;
@@ -748,14 +750,14 @@ kern::RecordDecl::findFieldPack(llvm::StringRef Name) const {
 
 kern::TemplateDecl *
 kern::RecordDecl::findMemberTemplate(llvm::StringRef Name) const {
-  for (TemplateDecl *T : MemberTemplates)
+  for (TemplateDecl *T : in().MemberTemplates)
     if (T->getName() == Name)
       return T;
   return nullptr;
 }
 
 kern::VarDecl *kern::RecordDecl::findStaticVar(llvm::StringRef Name) const {
-  for (VarDecl *V : StaticVars)
+  for (VarDecl *V : in().StaticVars)
     if (V->getName() == Name)
       return V;
   return nullptr;
@@ -763,7 +765,7 @@ kern::VarDecl *kern::RecordDecl::findStaticVar(llvm::StringRef Name) const {
 
 kern::RecordDecl *kern::RecordDecl::findNested(llvm::StringRef Name) const {
   // A specialization is found through its template.
-  for (RecordDecl *R : Nested)
+  for (RecordDecl *R : in().Nested)
     if (R->getName() == Name && !R->isSpecialization())
       return R;
   return nullptr;
@@ -771,7 +773,7 @@ kern::RecordDecl *kern::RecordDecl::findNested(llvm::StringRef Name) const {
 
 kern::TemplateDecl *
 kern::RecordDecl::findNestedTemplate(llvm::StringRef Name) const {
-  for (TemplateDecl *T : NestedTemplates)
+  for (TemplateDecl *T : in().NestedTemplates)
     if (T->getName() == Name && !T->isPartialSpecialization())
       return T;
   return nullptr;
@@ -800,14 +802,14 @@ const kern::RecordDecl *kern::RecordDecl::getInstantiation() const {
 }
 
 kern::AliasDecl *kern::RecordDecl::findAlias(llvm::StringRef Name) const {
-  for (AliasDecl *A : Aliases)
+  for (AliasDecl *A : in().Aliases)
     if (A->getName() == Name)
       return A;
   return nullptr;
 }
 
 kern::EnumDecl *kern::RecordDecl::findEnum(llvm::StringRef Name) const {
-  for (EnumDecl *E : Enums)
+  for (EnumDecl *E : in().Enums)
     if (E->getName() == Name)
       return E;
   return nullptr;
@@ -969,6 +971,16 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     return cloneFunction(F, nullptr, Ctx, Sizes);
 
   const auto *R = llvm::cast<RecordDecl>(Pattern);
+  auto *New = Ctx.create<RecordDecl>(
+      R->getName(), R->getNameLoc(), R->getTagKind(),
+      llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
+      llvm::ArrayRef<FunctionDecl *>(), nullptr, R->getRange());
+  cloneMembers(New, R, Ctx, Sizes, /*Pending=*/nullptr);
+  return New;
+}
+
+void kern::cloneMembers(RecordDecl *New, const RecordDecl *R, ASTContext &Ctx,
+                        const PackSizes &Sizes, const PendingClasses *Pending) {
   llvm::SmallVector<FieldDecl *, 8> Fields;
   llvm::SmallVector<PackDecl *, 1> FieldPacks;
   for (const FieldDecl *F : R->getFields()) {
@@ -999,21 +1011,18 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
           F->getName(), F->getNameLoc(), Ctx.copyArray<Decl *>(Elements)));
     }
   }
-  // The member functions are created with a null class and given the new
-  // one below, because the class is made from the lists of its members.
   llvm::SmallVector<FunctionDecl *, 8> Methods, Constructors;
   for (const FunctionDecl *M : R->getMethods())
-    Methods.push_back(cloneFunction(M, nullptr, Ctx, Sizes));
+    Methods.push_back(cloneFunction(M, New, Ctx, Sizes));
   for (const FunctionDecl *C : R->getConstructors())
-    Constructors.push_back(cloneFunction(C, nullptr, Ctx, Sizes));
+    Constructors.push_back(cloneFunction(C, New, Ctx, Sizes));
   FunctionDecl *Destructor =
-      R->getDestructor() ? cloneFunction(R->getDestructor(), nullptr, Ctx, 0)
+      R->getDestructor() ? cloneFunction(R->getDestructor(), New, Ctx, 0)
                          : nullptr;
-  auto *New = Ctx.create<RecordDecl>(
-      R->getName(), R->getNameLoc(), R->getTagKind(),
-      Ctx.copyArray<FieldDecl *>(Fields),
-      Ctx.copyArray<FunctionDecl *>(Methods),
-      Ctx.copyArray<FunctionDecl *>(Constructors), Destructor, R->getRange());
+  New->setTagKind(R->getTagKind());
+  New->setMembers(Ctx.copyArray<FieldDecl *>(Fields),
+                  Ctx.copyArray<FunctionDecl *>(Methods),
+                  Ctx.copyArray<FunctionDecl *>(Constructors), Destructor);
   copyParsedParts(New, R);
   New->setAttributes(R->getAttributes());
   if (R->isFinal())
@@ -1043,7 +1052,20 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   // And classes of its own: list<int32_t>::node holds an int32_t.
   llvm::SmallVector<RecordDecl *, 2> Nested;
   for (const RecordDecl *N : R->getNested()) {
-    auto *Copy = llvm::cast<RecordDecl>(cloneSignature(N, Ctx, Sizes));
+    // An anonymous union is part of the class ([temp.inst]/3).
+    bool Later = Pending && !N->getUnionMember();
+    auto *Copy = Ctx.create<RecordDecl>(
+        N->getName(), N->getNameLoc(), N->getTagKind(),
+        llvm::ArrayRef<FieldDecl *>(), llvm::ArrayRef<FunctionDecl *>(),
+        llvm::ArrayRef<FunctionDecl *>(), nullptr, N->getRange());
+    if (Later) {
+      Copy->setAttributes(N->getAttributes());
+      Copy->setWrittenAs(N);
+      if (N->isVariableTemplate())
+        Copy->setVariableTemplate();
+    } else {
+      cloneMembers(Copy, N, Ctx, Sizes, Pending);
+    }
     Copy->setAccess(N->getAccess());
     Copy->setParentClass(New);
     // "template<> struct Box<char> { ... };" in a class template.
@@ -1059,6 +1081,8 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
         if (F->getNameLoc() == Of->getNameLoc() && F->getName().empty() &&
             !F->isBase())
           Copy->setUnionMember(F);
+    if (Later)
+      Copy->setPending(Pending);
   }
   New->setNested(Ctx.copyArray<RecordDecl *>(Nested));
   // "using Ts::operator()...;" becomes one for each element of the pack.
@@ -1133,13 +1157,15 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
   }
   New->setFriendMembers(Ctx.copyArray<RecordDecl::FriendMember>(FriendMembers));
   New->setConstructorTemplates(CopyTemplates(R->getConstructorTemplates()));
-  for (FunctionDecl *M : Methods)
-    M->setParent(New);
-  for (FunctionDecl *C : Constructors)
-    C->setParent(New);
-  if (Destructor)
-    Destructor->setParent(New);
-  return New;
+}
+
+void kern::RecordDecl::makeNow() const {
+  if (!Pending->Maker)
+    llvm::report_fatal_error("internal compiler error: something asks what is "
+                             "inside '" +
+                             getName() +
+                             "', which semantic analysis never did");
+  Pending->Maker->makeClass(const_cast<RecordDecl *>(this));
 }
 
 bool kern::hasMutableMember(QualType T) {

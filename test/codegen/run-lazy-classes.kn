@@ -1,0 +1,73 @@
+// A class made from a template is made when something asks what is in it, not
+// when it is named ([temp.inst]/2, spec §8.6), and a default value of a
+// member is checked when it is used ([temp.inst]/3).
+// RUN: %kernc -O0 %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t && %t | FileCheck %s --match-full-lines
+
+import std;
+
+// Never made: that would be an error.
+template<typename T> struct Never {
+  static_assert(sizeof(T) > 100);
+  T v;
+};
+using Alias = Never<int32_t>;
+template<typename T> struct Tag { int32_t n = 3; };
+struct Holds {
+  Never<char>* p = nullptr;
+  int32_t f(const Never<char>& r) { return 1; }
+};
+int32_t pointer(Never<int32_t>* p) { return p == nullptr ? 1 : 2; }
+int32_t reference(const Never<int32_t>& r) { return 5; }
+
+// Declared and never defined: good for a name.
+template<typename T> struct Opaque;
+template<typename T> struct Handle { Opaque<T>* p = nullptr; };
+
+// Each names a bigger one.
+template<typename T> struct Grow {
+  int32_t k = 2;
+  Grow<T*>* deeper() { return nullptr; }
+};
+
+// Its default value does not fit every T.
+struct Point {
+  int32_t x;
+  Point(int32_t x) : x{x} {}
+};
+template<typename T> struct Box {
+  T v = T{};
+  int32_t k = int32_t(sizeof(T));
+  Box() {}
+  Box(int32_t x) : v{x} {}
+};
+template<typename T> struct Plain { T v = T{}; int32_t k = v + 1; };
+
+// Named first, made later, in another function.
+template<typename T> struct Late {
+  T v = T{2};
+  std::string s = "late";
+  int32_t f() const { return int32_t(v) + 1; }
+};
+int32_t late(const Late<int32_t>* p) { return p == nullptr ? 0 : p->f(); }
+
+int32_t main() {
+  std::println("{} {}", pointer(nullptr), Holds{}.p == nullptr);
+  std::println("{} {}", Tag<Alias>{}.n,
+               std::is_same_v<Never<char>, Never<int32_t>>);
+  std::println("{} {}", Handle<char>{}.p == nullptr, Grow<char>{}.k);
+  Box<Point> b{7};
+  std::println("{} {}", b.v.x, b.k);
+  Plain<int32_t> p{};
+  Plain<int32_t> q{5};
+  Plain<int32_t> r{.k = 9};
+  std::println("{} {} {} {}", p.k, q.k, r.v, r.k);
+  Late<int32_t> l{};
+  std::println("{} {} {}", late(&l), late(nullptr), l.s);
+}
+// CHECK: 1 true
+// CHECK-NEXT: 3 false
+// CHECK-NEXT: true 2
+// CHECK-NEXT: 7 4
+// CHECK-NEXT: 1 6 0 9
+// CHECK-NEXT: 3 0 late

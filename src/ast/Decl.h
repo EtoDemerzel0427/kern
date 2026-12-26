@@ -1,6 +1,7 @@
 #ifndef KERN_AST_DECL_H
 #define KERN_AST_DECL_H
 
+#include "ast/ASTContext.h"
 #include "ast/Type.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -8,8 +9,8 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
-#include <optional>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -113,6 +114,12 @@ public:
   /// Empty for an unnamed parameter.
   llvm::StringRef getName() const { return Name; }
   llvm::SMLoc getNameLoc() const { return NameLoc; }
+  /// Where it is written, if that is known only after it is made: a class
+  /// can turn out to be made from a partial specialization.
+  void setPlace(llvm::SMLoc Name, llvm::SMRange Whole) {
+    NameLoc = Name;
+    Range = Whole;
+  }
 
   /// For a declaration at namespace scope: whether it was written with
   /// 'export' and can be named from other modules (spec §2.2).
@@ -1160,41 +1167,76 @@ public:
              llvm::ArrayRef<FunctionDecl *> Methods,
              llvm::ArrayRef<FunctionDecl *> Constructors,
              FunctionDecl *Destructor, llvm::SMRange Range)
-      : Decl(K_Record, Name, NameLoc, Range), Fields(Fields), Methods(Methods),
-        Constructors(Constructors), Destructor(Destructor), Tag(Tag) {
+      : Decl(K_Record, Name, NameLoc, Range) {
+    Inside.Tag = Tag;
+    setMembers(Fields, Methods, Constructors, Destructor);
+  }
+  void setMembers(llvm::ArrayRef<FieldDecl *> Fields,
+                  llvm::ArrayRef<FunctionDecl *> Methods,
+                  llvm::ArrayRef<FunctionDecl *> Constructors,
+                  FunctionDecl *Destructor) {
+    Inside.Fields = Fields;
+    Inside.Methods = Methods;
+    Inside.Constructors = Constructors;
+    Inside.Destructor = Destructor;
     for (FieldDecl *F : Fields)
       F->setParent(this);
   }
 
-  TagKind getTagKind() const { return Tag; }
-  bool isUnion() const { return Tag == TagKind::Union; }
+  /// A class made from a template, or declared inside one, is made in two
+  /// steps, as in C++ ([temp.inst]/2). Naming it, "box<T>* next;", only
+  /// makes the type. What is inside it is worked out the first time anything
+  /// here asks about it, by whoever is in charge then (ClassMaker).
+  bool isMade() const { return !Pending; }
+  void setPending(const PendingClasses *P) { Pending = P; }
+  /// Until the class is made: what it is written as, for a class declared
+  /// inside one made from a template.
+  const RecordDecl *getWrittenAs() const { return WrittenAs; }
+  void setWrittenAs(const RecordDecl *R) { WrittenAs = R; }
+  /// Whether it turned out that there is nothing to make the class from,
+  /// which has been reported: "hash<T>" of a template without a definition.
+  bool isMissing() const {
+    make();
+    return !isMade() || !IsDefined;
+  }
+  /// Makes the class if it is not made yet.
+  void make() const {
+    if (Pending)
+      makeNow();
+  }
+
+  TagKind getTagKind() const { return in().Tag; }
+  void setTagKind(TagKind T) { in().Tag = T; }
+  bool isUnion() const { return in().Tag == TagKind::Union; }
   /// "struct", "class" or "union".
   const char *getTagName() const {
-    return Tag == TagKind::Union ? "union"
-                                 : Tag == TagKind::Class ? "class" : "struct";
+    return in().Tag == TagKind::Union   ? "union"
+           : in().Tag == TagKind::Class ? "class"
+                                        : "struct";
   }
   /// For a union: the member an object holds when it is created without
   /// saying which, the one that has a default value. Null if there is
   /// none.
   const FieldDecl *getDefaultUnionMember() const {
-    for (const FieldDecl *F : Fields)
+    for (const FieldDecl *F : in().Fields)
       if (F->getDefaultInit())
         return F;
     return nullptr;
   }
-  llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
+  llvm::ArrayRef<FieldDecl *> getFields() const { return in().Fields; }
   /// "struct Circle : Shape": the member that holds the Shape, or null.
   /// With several bases, the first.
   const FieldDecl *getBaseField() const {
-    return !Fields.empty() && Fields[0]->isBase() ? Fields[0] : nullptr;
+    return !in().Fields.empty() && in().Fields[0]->isBase() ? in().Fields[0]
+                                                            : nullptr;
   }
   /// The members that hold the bases, in the order they are written:
   /// they are the first members.
   llvm::ArrayRef<FieldDecl *> getBaseFields() const {
     size_t N = 0;
-    while (N != Fields.size() && Fields[N]->isBase())
+    while (N != in().Fields.size() && in().Fields[N]->isBase())
       ++N;
-    return Fields.take_front(N);
+    return in().Fields.take_front(N);
   }
   /// The primary base (RecordLayout): the first base that is not virtual
   /// and has a pointer to a table, or else a virtual base that has
@@ -1221,7 +1263,8 @@ public:
   /// "T elems_[N]" when it is the class's only member (std::array, spec
   /// §4.5): the class's values are then its elements. Null otherwise.
   const FieldDecl *getArrayStorage() const {
-    return Fields.size() == 1 && Fields[0]->isArray() ? Fields[0] : nullptr;
+    return in().Fields.size() == 1 && in().Fields[0]->isArray() ? in().Fields[0]
+                                                                : nullptr;
   }
   /// The class of the objects member F is made of: the class a base
   /// holds, the class of a member, or that of the elements of an array
@@ -1244,7 +1287,7 @@ public:
   /// A member that is not a pack. One of an anonymous union in the class
   /// is found as well (FieldDecl::getOwner).
   const FieldDecl *findField(llvm::StringRef Name) const {
-    for (const FieldDecl *F : Fields) {
+    for (const FieldDecl *F : in().Fields) {
       if (const RecordDecl *Union = F->getAnonymousUnion()) {
         if (const FieldDecl *Inner = Union->findField(Name))
           return Inner;
@@ -1262,16 +1305,16 @@ public:
     F->setAnonymousUnion(this);
   }
   /// Whether this is a union without a name.
-  bool isAnonymous() const { return isUnion() && getName().empty(); }
+  bool isAnonymous() const { return getName().empty() && isUnion(); }
   /// The member packs of a class made from a template: for "Ts... elems;"
   /// the pack 'elems', whose elements are the FieldDecls it became.
-  llvm::ArrayRef<PackDecl *> getFieldPacks() const { return FieldPacks; }
-  void setFieldPacks(llvm::ArrayRef<PackDecl *> P) { FieldPacks = P; }
+  llvm::ArrayRef<PackDecl *> getFieldPacks() const { return in().FieldPacks; }
+  void setFieldPacks(llvm::ArrayRef<PackDecl *> P) { in().FieldPacks = P; }
   const PackDecl *findFieldPack(llvm::StringRef Name) const;
   /// The member functions declared inside the class, in order.
-  llvm::ArrayRef<FunctionDecl *> getMethods() const { return Methods; }
+  llvm::ArrayRef<FunctionDecl *> getMethods() const { return in().Methods; }
   FunctionDecl *findMethod(llvm::StringRef Name) const {
-    for (FunctionDecl *M : Methods)
+    for (FunctionDecl *M : in().Methods)
       if (M->getName() == Name)
         return M;
     return nullptr;
@@ -1281,64 +1324,68 @@ public:
   /// class made from a class template has its own, which know the class
   /// (TemplateDecl::getOuterClass); their patterns are shared.
   llvm::ArrayRef<TemplateDecl *> getMemberTemplates() const {
-    return MemberTemplates;
+    return in().MemberTemplates;
   }
   void setMemberTemplates(llvm::ArrayRef<TemplateDecl *> T) {
-    MemberTemplates = T;
+    in().MemberTemplates = T;
   }
   /// The first member template of that name, or null.
   TemplateDecl *findMemberTemplate(llvm::StringRef Name) const;
 
   /// The constructors declared inside the class, in order, without the
   /// constructor templates.
-  llvm::ArrayRef<FunctionDecl *> getConstructors() const { return Constructors; }
-  void setConstructors(llvm::ArrayRef<FunctionDecl *> C) { Constructors = C; }
+  llvm::ArrayRef<FunctionDecl *> getConstructors() const {
+    return in().Constructors;
+  }
+  void setConstructors(llvm::ArrayRef<FunctionDecl *> C) {
+    in().Constructors = C;
+  }
   /// "template<typename U> implicit optional(U&& v)": the constructor
   /// templates, in order. Kept apart from the member templates, whose
   /// names are looked up as members; like those, each class made from a
   /// class template has its own copies.
   llvm::ArrayRef<TemplateDecl *> getConstructorTemplates() const {
-    return ConstructorTemplates;
+    return in().ConstructorTemplates;
   }
   void setConstructorTemplates(llvm::ArrayRef<TemplateDecl *> T) {
-    ConstructorTemplates = T;
+    in().ConstructorTemplates = T;
   }
   /// Whether the class declares a constructor, or a constructor template.
   /// A class that declares none is an aggregate: it is initialized member
   /// by member (spec §5.5). One that does is only ever created through
   /// them.
   bool hasConstructors() const {
-    return !Constructors.empty() || !ConstructorTemplates.empty() ||
+    return !in().Constructors.empty() || !in().ConstructorTemplates.empty() ||
            inheritsConstructors();
   }
   /// Whether there is a "using B::B;", with which the class is not an
   /// aggregate even if B has no constructors.
   bool inheritsConstructors() const {
     return llvm::any_of(
-        Usings, [](const UsingMember *U) { return U->NamesConstructor; });
+        in().Usings, [](const UsingMember *U) { return U->NamesConstructor; });
   }
   /// The constructors and constructor templates of the bases that "using
   /// B::B;" names, without those a constructor of the class itself hides.
   /// Their class is still the base. Set with the special members.
   llvm::ArrayRef<FunctionDecl *> getInheritedConstructors() const {
-    return InheritedConstructors;
+    return in().InheritedConstructors;
   }
   llvm::ArrayRef<TemplateDecl *> getInheritedConstructorTemplates() const {
-    return InheritedConstructorTemplates;
+    return in().InheritedConstructorTemplates;
   }
   void setInheritedConstructors(llvm::ArrayRef<FunctionDecl *> C,
                                 llvm::ArrayRef<TemplateDecl *> T) {
-    InheritedConstructors = C;
-    InheritedConstructorTemplates = T;
+    in().InheritedConstructors = C;
+    in().InheritedConstructorTemplates = T;
   }
   /// All that can create an object: the class's own, then those.
   auto getUsableConstructors() const {
-    return llvm::concat<FunctionDecl *const>(Constructors,
-                                             InheritedConstructors);
+    return llvm::concat<FunctionDecl *const>(in().Constructors,
+                                             in().InheritedConstructors);
   }
   auto getUsableConstructorTemplates() const {
-    return llvm::concat<TemplateDecl *const>(ConstructorTemplates,
-                                             InheritedConstructorTemplates);
+    return llvm::concat<TemplateDecl *const>(
+        in().ConstructorTemplates, in().InheritedConstructorTemplates);
   }
   /// The constructor that takes no arguments, or null. Without one
   /// declared, what a constructor template makes for no arguments
@@ -1351,7 +1398,7 @@ public:
     // wins over a template, and two functions that take no argument
     // never tie (Sema::winsTie).
     FunctionDecl *Found = nullptr;
-    for (FunctionDecl *C : Constructors)
+    for (FunctionDecl *C : in().Constructors)
       if (C->getMinArgs() == 0) {
         if (Found)
           return nullptr;
@@ -1359,41 +1406,41 @@ public:
       }
     if (Found)
       return Found->isDeleted() ? nullptr : Found;
-    return DefaultFromTemplate;
+    return in().DefaultFromTemplate;
   }
   /// Whether more than one constructor can be called without arguments.
   bool hasAmbiguousDefault() const {
-    return llvm::count_if(Constructors, [](const FunctionDecl *C) {
+    return llvm::count_if(in().Constructors, [](const FunctionDecl *C) {
              return C->getMinArgs() == 0;
            }) > 1;
   }
-  void setDefaultFromTemplate(FunctionDecl *F) { DefaultFromTemplate = F; }
+  void setDefaultFromTemplate(FunctionDecl *F) { in().DefaultFromTemplate = F; }
   /// The destructor the class declares, or null.
-  FunctionDecl *getDestructor() const { return Destructor; }
+  FunctionDecl *getDestructor() const { return in().Destructor; }
   /// The enums declared inside the class, in order.
-  llvm::ArrayRef<EnumDecl *> getEnums() const { return Enums; }
-  void setEnums(llvm::ArrayRef<EnumDecl *> E) { Enums = E; }
+  llvm::ArrayRef<EnumDecl *> getEnums() const { return in().Enums; }
+  void setEnums(llvm::ArrayRef<EnumDecl *> E) { in().Enums = E; }
   EnumDecl *findEnum(llvm::StringRef Name) const;
   /// The type aliases declared inside the class, in order.
-  llvm::ArrayRef<AliasDecl *> getAliases() const { return Aliases; }
-  void setAliases(llvm::ArrayRef<AliasDecl *> A) { Aliases = A; }
+  llvm::ArrayRef<AliasDecl *> getAliases() const { return in().Aliases; }
+  void setAliases(llvm::ArrayRef<AliasDecl *> A) { in().Aliases = A; }
   AliasDecl *findAlias(llvm::StringRef Name) const;
   /// "static constexpr int32_t N = 4;": the constants of the class.
-  llvm::ArrayRef<VarDecl *> getStaticVars() const { return StaticVars; }
-  void setStaticVars(llvm::ArrayRef<VarDecl *> V) { StaticVars = V; }
+  llvm::ArrayRef<VarDecl *> getStaticVars() const { return in().StaticVars; }
+  void setStaticVars(llvm::ArrayRef<VarDecl *> V) { in().StaticVars = V; }
   VarDecl *findStaticVar(llvm::StringRef Name) const;
   /// The static_asserts written in the class. They are checked once the
   /// class is complete, with its default member initializers; for a class
   /// made from a template, for each one (Sema::checkDefaultMemberInits).
   llvm::ArrayRef<StaticAssertStmt *> getStaticAsserts() const {
-    return StaticAsserts;
+    return in().StaticAsserts;
   }
   void setStaticAsserts(llvm::ArrayRef<StaticAssertStmt *> A) {
-    StaticAsserts = A;
+    in().StaticAsserts = A;
   }
   /// The friend functions declared in the class, in order (see
   /// FunctionDecl::isFriend).
-  llvm::ArrayRef<FunctionDecl *> getFriends() const { return Friends; }
+  llvm::ArrayRef<FunctionDecl *> getFriends() const { return in().Friends; }
   /// The member functions of the class: its constructors, destructor,
   /// other member functions and the friend functions declared in it, in
   /// the order they are written, then those the compiler declared.
@@ -1401,25 +1448,25 @@ public:
   /// declared, which are kept apart from the others (getCopyConstructor).
   llvm::SmallVector<FunctionDecl *, 16>
   getMemberFunctions(bool WithCompilerCopies = false) const;
-  void setFriends(llvm::ArrayRef<FunctionDecl *> F) { Friends = F; }
+  void setFriends(llvm::ArrayRef<FunctionDecl *> F) { in().Friends = F; }
   /// "template <typename U> friend void f(U);" and "friend void f(auto);".
   /// Defined in the class, each is a template of its own, found only by
   /// the arguments of a call, as a friend function defined in the class
   /// is; only declared, it names a function template at namespace scope.
   llvm::ArrayRef<TemplateDecl *> getFriendFunctionTemplates() const {
-    return FriendFunctionTemplates;
+    return in().FriendFunctionTemplates;
   }
   void setFriendFunctionTemplates(llvm::ArrayRef<TemplateDecl *> T) {
-    FriendFunctionTemplates = T;
+    in().FriendFunctionTemplates = T;
   }
   /// The function templates the declared ones name, at namespace scope or
   /// members of classes, set by semantic analysis: every instance of each
   /// is a friend.
   llvm::ArrayRef<const TemplateDecl *> getGrantedFriendTemplates() const {
-    return GrantedFriendTemplates;
+    return in().GrantedFriendTemplates;
   }
   void setGrantedFriendTemplates(llvm::ArrayRef<const TemplateDecl *> T) {
-    GrantedFriendTemplates = T;
+    in().GrantedFriendTemplates = T;
   }
   /// "friend class X;" and "friend X;": the type as written, and the tag in
   /// front of it if there is one.
@@ -1427,8 +1474,8 @@ public:
     TypeRepr *Type;
     std::optional<TagKind> Tag;
   };
-  llvm::ArrayRef<FriendType> getFriendTypes() const { return FriendTypes; }
-  void setFriendTypes(llvm::ArrayRef<FriendType> T) { FriendTypes = T; }
+  llvm::ArrayRef<FriendType> getFriendTypes() const { return in().FriendTypes; }
+  void setFriendTypes(llvm::ArrayRef<FriendType> T) { in().FriendTypes = T; }
   /// "template<typename U> friend class X;": X as written, perhaps with
   /// its module ("geo::Grid"), and where.
   struct FriendTemplateName {
@@ -1438,10 +1485,10 @@ public:
     const TemplateDecl *Head;
   };
   llvm::ArrayRef<FriendTemplateName> getFriendTemplateNames() const {
-    return FriendTemplateNames;
+    return in().FriendTemplateNames;
   }
   void setFriendTemplateNames(llvm::ArrayRef<FriendTemplateName> N) {
-    FriendTemplateNames = N;
+    in().FriendTemplateNames = N;
   }
   /// "friend R C::f(...);", "friend C::C();", "template <typename U> friend
   /// void C::f(U);": the class as written, and the function or template with
@@ -1451,33 +1498,35 @@ public:
     Decl *Member;
   };
   llvm::ArrayRef<FriendMember> getFriendMembers() const {
-    return FriendMembers;
+    return in().FriendMembers;
   }
-  void setFriendMembers(llvm::ArrayRef<FriendMember> M) { FriendMembers = M; }
+  void setFriendMembers(llvm::ArrayRef<FriendMember> M) {
+    in().FriendMembers = M;
+  }
   /// What the friend declarations name, set by semantic analysis: the
   /// classes, the class templates whose classes are all friends, and the
   /// functions, at namespace scope or members of classes.
   void setFriendClasses(llvm::ArrayRef<const RecordDecl *> R) {
-    FriendClasses = R;
+    in().FriendClasses = R;
   }
   void setFriendClassTemplates(llvm::ArrayRef<const TemplateDecl *> T) {
-    FriendClassTemplates = T;
+    in().FriendClassTemplates = T;
   }
   void setFriendFunctions(llvm::ArrayRef<const FunctionDecl *> F) {
-    FriendFunctions = F;
+    in().FriendFunctions = F;
   }
   llvm::ArrayRef<const RecordDecl *> getFriendClasses() const {
-    return FriendClasses;
+    return in().FriendClasses;
   }
   llvm::ArrayRef<const TemplateDecl *> getFriendClassTemplates() const {
-    return FriendClassTemplates;
+    return in().FriendClassTemplates;
   }
   llvm::ArrayRef<const FunctionDecl *> getFriendFunctions() const {
-    return FriendFunctions;
+    return in().FriendFunctions;
   }
   /// "struct Node { ... };" written inside the class, in order.
-  llvm::ArrayRef<RecordDecl *> getNested() const { return Nested; }
-  void setNested(llvm::ArrayRef<RecordDecl *> N) { Nested = N; }
+  llvm::ArrayRef<RecordDecl *> getNested() const { return in().Nested; }
+  void setNested(llvm::ArrayRef<RecordDecl *> N) { in().Nested = N; }
   /// "template<typename U> using ptr = U*;", "template<typename U> struct
   /// node { ... };", "template<typename U> static constexpr bool fits =
   /// ...;": the templates declared inside the class that are not functions,
@@ -1485,18 +1534,18 @@ public:
   /// templates each class made from a class template has its own. A
   /// specialization for given arguments is one of the nested classes.
   llvm::ArrayRef<TemplateDecl *> getNestedTemplates() const {
-    return NestedTemplates;
+    return in().NestedTemplates;
   }
   void setNestedTemplates(llvm::ArrayRef<TemplateDecl *> T) {
-    NestedTemplates = T;
+    in().NestedTemplates = T;
   }
   /// The one of that name that is no specialization, or null.
   TemplateDecl *findNestedTemplate(llvm::StringRef Name) const;
   /// "using Base::f;" (UsingMember).
-  llvm::ArrayRef<UsingMember *> getUsings() const { return Usings; }
-  void setUsings(llvm::ArrayRef<UsingMember *> U) { Usings = U; }
+  llvm::ArrayRef<UsingMember *> getUsings() const { return in().Usings; }
+  void setUsings(llvm::ArrayRef<UsingMember *> U) { in().Usings = U; }
   bool hasUsing(llvm::StringRef Name) const {
-    for (const UsingMember *U : Usings)
+    for (const UsingMember *U : in().Usings)
       if (U->Name == Name && !U->NamesConstructor)
         return true;
     return false;
@@ -1541,13 +1590,13 @@ public:
   // do that operation. Set by semantic analysis.
 
   /// T(const T&)
-  FunctionDecl *getCopyConstructor() const { return CopyCtor; }
+  FunctionDecl *getCopyConstructor() const { return in().CopyCtor; }
   /// T(T&&)
-  FunctionDecl *getMoveConstructor() const { return MoveCtor; }
+  FunctionDecl *getMoveConstructor() const { return in().MoveCtor; }
   /// operator=(const T&)
-  FunctionDecl *getCopyAssignment() const { return CopyAssign; }
+  FunctionDecl *getCopyAssignment() const { return in().CopyAssign; }
   /// operator=(T&&)
-  FunctionDecl *getMoveAssignment() const { return MoveAssign; }
+  FunctionDecl *getMoveAssignment() const { return in().MoveAssign; }
   /// "T(const T&) = delete;" and the like: the special members the class
   /// declares deleted. They are not in the slots above, which hold what
   /// can be used, but they still count as declared: the class gets no
@@ -1558,20 +1607,20 @@ public:
     SM_CopyAssign = 4,
     SM_MoveAssign = 8,
   };
-  bool isDeleted(SpecialMember M) const { return DeletedSpecial & M; }
-  void setDeleted(SpecialMember M) { DeletedSpecial |= M; }
+  bool isDeleted(SpecialMember M) const { return in().DeletedSpecial & M; }
+  void setDeleted(SpecialMember M) { in().DeletedSpecial |= M; }
   /// Whether an object can be moved: with its move constructor, or by
   /// copying if it has none (unless that one is deleted).
   bool canMove() const {
-    return MoveCtor || (!isDeleted(SM_MoveCtor) && CopyCtor);
+    return in().MoveCtor || (!isDeleted(SM_MoveCtor) && in().CopyCtor);
   }
   bool canMoveAssign() const {
-    return MoveAssign || (!isDeleted(SM_MoveAssign) && CopyAssign);
+    return in().MoveAssign || (!isDeleted(SM_MoveAssign) && in().CopyAssign);
   }
-  void setCopyConstructor(FunctionDecl *F) { CopyCtor = F; }
-  void setMoveConstructor(FunctionDecl *F) { MoveCtor = F; }
-  void setCopyAssignment(FunctionDecl *F) { CopyAssign = F; }
-  void setMoveAssignment(FunctionDecl *F) { MoveAssign = F; }
+  void setCopyConstructor(FunctionDecl *F) { in().CopyCtor = F; }
+  void setMoveConstructor(FunctionDecl *F) { in().MoveCtor = F; }
+  void setCopyAssignment(FunctionDecl *F) { in().CopyAssign = F; }
+  void setMoveAssignment(FunctionDecl *F) { in().MoveAssign = F; }
   /// Whether the class declares any of the five special members itself.
   bool hasUserSpecialMember() const;
   /// Whether copying, moving and assigning an object is the same as
@@ -1624,23 +1673,23 @@ public:
   const ModuleDecl *getNamingModule() const;
   void setSpecOwner(llvm::StringRef Name) { SpecOwner = Name; }
   /// False if a field could not be resolved; such a class is not laid out.
-  bool isValid() const { return Valid; }
+  bool isValid() const { return in().Valid; }
 
   /// Virtual functions (spec §5.7). The table has, for each slot, the
   /// function a call through that slot runs for an object of this class:
   /// the destructor first, then the virtual functions of the bases, each
   /// replaced by the one here that overrides it, then the new ones. Empty
   /// for a class without virtual functions. Set by semantic analysis.
-  llvm::ArrayRef<const FunctionDecl *> getVTable() const { return VTable; }
-  void setVTable(llvm::ArrayRef<const FunctionDecl *> T) { VTable = T; }
-  bool isPolymorphic() const { return !VTable.empty(); }
+  llvm::ArrayRef<const FunctionDecl *> getVTable() const { return in().VTable; }
+  void setVTable(llvm::ArrayRef<const FunctionDecl *> T) { in().VTable = T; }
+  bool isPolymorphic() const { return !in().VTable.empty(); }
   /// For each slot, the function that introduced it: what a call through
   /// the slot expects back.
   llvm::ArrayRef<const FunctionDecl *> getVTableOwners() const {
-    return VTableOwners;
+    return in().VTableOwners;
   }
   void setVTableOwners(llvm::ArrayRef<const FunctionDecl *> T) {
-    VTableOwners = T;
+    in().VTableOwners = T;
   }
   /// When a constructor makes the object one of this class, for calls of
   /// virtual functions: before the member of this index, once every base
@@ -1649,27 +1698,27 @@ public:
   /// A class with a pure virtual function, of its own or of a base, that
   /// nothing overrides: there are no objects of it, only of classes
   /// derived from it. Set by semantic analysis.
-  const FunctionDecl *getPureFunction() const { return PureFunction; }
-  void setPureFunction(const FunctionDecl *F) { PureFunction = F; }
+  const FunctionDecl *getPureFunction() const { return in().PureFunction; }
+  void setPureFunction(const FunctionDecl *F) { in().PureFunction = F; }
   bool isAbstract() const { return getPureFunction() != nullptr; }
-  bool isVTableBuilt() const { return VTableBuilt; }
-  void setVTableBuilt() { VTableBuilt = true; }
+  bool isVTableBuilt() const { return in().VTableBuilt; }
+  void setVTableBuilt() { in().VTableBuilt = true; }
   /// Whether the table is done, and with it the layout (getRecordLayout).
-  bool isLayoutFinal() const { return LayoutFinal; }
-  void setLayoutFinal() { LayoutFinal = true; }
+  bool isLayoutFinal() const { return in().LayoutFinal; }
+  void setLayoutFinal() { in().LayoutFinal = true; }
   /// getRecordLayout's answer, once it is final.
   mutable const RecordLayout *LayoutCache = nullptr;
   /// "struct Circle final : Shape": no class derives from it.
-  bool isFinal() const { return Final; }
-  void setFinal() { Final = true; }
+  bool isFinal() const { return in().Final; }
+  void setFinal() { in().Final = true; }
   /// For a class with virtual functions that declares no destructor: the
   /// one the compiler makes, which the table needs.
-  void setImplicitDestructor(FunctionDecl *D) { Destructor = D; }
+  void setImplicitDestructor(FunctionDecl *D) { in().Destructor = D; }
   /// Takes a constructor, destructor or assignment operator out of the
   /// class: one whose requires clause does not hold for this class made
   /// from a template is not a member of it (spec §8.7).
   void dropSpecialMember(FunctionDecl *F);
-  void setInvalid() { Valid = false; }
+  void setInvalid() { in().Valid = false; }
   /// For the closure type of a lambda (spec §6): what it captures. Null
   /// for every other class.
   const ClosureInfo *getClosure() const { return Closure; }
@@ -1700,7 +1749,8 @@ public:
   void setVariableTemplate() { IsVariableTemplate = true; }
   /// The variable of such a class.
   VarDecl *getTemplateVariable() const {
-    return IsVariableTemplate && !StaticVars.empty() ? StaticVars[0] : nullptr;
+    return IsVariableTemplate && !in().StaticVars.empty() ? in().StaticVars[0]
+                                                          : nullptr;
   }
 
   /// For a class made from a partial specialization (spec §8.3):
@@ -1710,73 +1760,88 @@ public:
   /// int32_t, Args = int32_t). For every other class made from a
   /// template, the template and its arguments.
   const TemplateDecl *getPatternTemplate() const {
-    return PatternTemplate ? PatternTemplate : getTemplate();
+    return in().PatternTemplate ? in().PatternTemplate : getTemplate();
   }
   llvm::ArrayRef<TemplateArg> getPatternArgs() const {
-    return PatternTemplate ? PatternArgs : getTemplateArgs();
+    return in().PatternTemplate ? in().PatternArgs : getTemplateArgs();
   }
   void setPartialSpecialization(const TemplateDecl *T,
                                 llvm::ArrayRef<TemplateArg> Args) {
-    PatternTemplate = T;
-    PatternArgs = Args;
+    in().PatternTemplate = T;
+    in().PatternArgs = Args;
   }
   static bool classof(const Decl *D) { return D->getKind() == K_Record; }
 
 private:
+  /// What a class made from a template has only once it is made.
+  struct Contents {
+    llvm::ArrayRef<const FunctionDecl *> VTableOwners;
+    const TemplateDecl *PatternTemplate = nullptr;
+    llvm::ArrayRef<TemplateArg> PatternArgs;
+    llvm::ArrayRef<PackDecl *> FieldPacks;
+    llvm::ArrayRef<FieldDecl *> Fields;
+    llvm::ArrayRef<FunctionDecl *> Methods;
+    llvm::ArrayRef<TemplateDecl *> MemberTemplates;
+    llvm::ArrayRef<FunctionDecl *> Constructors;
+    llvm::ArrayRef<TemplateDecl *> ConstructorTemplates;
+    llvm::ArrayRef<FunctionDecl *> InheritedConstructors;
+    llvm::ArrayRef<TemplateDecl *> InheritedConstructorTemplates;
+    FunctionDecl *DefaultFromTemplate = nullptr;
+    llvm::ArrayRef<EnumDecl *> Enums;
+    llvm::ArrayRef<AliasDecl *> Aliases;
+    llvm::ArrayRef<RecordDecl *> Nested;
+    llvm::ArrayRef<TemplateDecl *> NestedTemplates;
+    llvm::ArrayRef<UsingMember *> Usings;
+    llvm::ArrayRef<VarDecl *> StaticVars;
+    llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
+    llvm::ArrayRef<FunctionDecl *> Friends;
+    llvm::ArrayRef<FriendType> FriendTypes;
+    llvm::ArrayRef<TemplateDecl *> FriendFunctionTemplates;
+    llvm::ArrayRef<const TemplateDecl *> GrantedFriendTemplates;
+    llvm::ArrayRef<FriendMember> FriendMembers;
+    llvm::ArrayRef<FriendTemplateName> FriendTemplateNames;
+    llvm::ArrayRef<const RecordDecl *> FriendClasses;
+    llvm::ArrayRef<const TemplateDecl *> FriendClassTemplates;
+    llvm::ArrayRef<const FunctionDecl *> FriendFunctions;
+    FunctionDecl *Destructor = nullptr;
+    FunctionDecl *CopyCtor = nullptr;
+    FunctionDecl *MoveCtor = nullptr;
+    FunctionDecl *CopyAssign = nullptr;
+    FunctionDecl *MoveAssign = nullptr;
+    uint8_t DeletedSpecial = 0;
+    TagKind Tag = TagKind::Struct;
+    bool Valid = true;
+    bool VTableBuilt = false;
+    bool LayoutFinal = false;
+    bool Final = false;
+    llvm::ArrayRef<const FunctionDecl *> VTable;
+    const FunctionDecl *PureFunction = nullptr;
+  };
+  Contents &in() {
+    make();
+    return Inside;
+  }
+  const Contents &in() const {
+    make();
+    return Inside;
+  }
+  void makeNow() const;
+  Contents Inside;
+  const PendingClasses *Pending = nullptr;
+  const RecordDecl *WrittenAs = nullptr;
   const ClosureInfo *Closure = nullptr;
   const LocalClassInfo *Local = nullptr;
   bool isLocalTemplated() const;
-  llvm::ArrayRef<const FunctionDecl *> VTableOwners;
-  const TemplateDecl *PatternTemplate = nullptr;
-  llvm::ArrayRef<TemplateArg> PatternArgs;
-  llvm::ArrayRef<PackDecl *> FieldPacks;
-  llvm::ArrayRef<FieldDecl *> Fields;
-  llvm::ArrayRef<FunctionDecl *> Methods;
-  llvm::ArrayRef<TemplateDecl *> MemberTemplates;
-  llvm::ArrayRef<FunctionDecl *> Constructors;
-  llvm::ArrayRef<TemplateDecl *> ConstructorTemplates;
-  llvm::ArrayRef<FunctionDecl *> InheritedConstructors;
-  llvm::ArrayRef<TemplateDecl *> InheritedConstructorTemplates;
-  FunctionDecl *DefaultFromTemplate = nullptr;
-  llvm::ArrayRef<EnumDecl *> Enums;
-  llvm::ArrayRef<AliasDecl *> Aliases;
-  llvm::ArrayRef<RecordDecl *> Nested;
-  llvm::ArrayRef<TemplateDecl *> NestedTemplates;
-  llvm::ArrayRef<UsingMember *> Usings;
-  llvm::ArrayRef<VarDecl *> StaticVars;
-  llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
-  llvm::ArrayRef<FunctionDecl *> Friends;
-  llvm::ArrayRef<FriendType> FriendTypes;
-  llvm::ArrayRef<TemplateDecl *> FriendFunctionTemplates;
-  llvm::ArrayRef<const TemplateDecl *> GrantedFriendTemplates;
-  llvm::ArrayRef<FriendMember> FriendMembers;
-  llvm::ArrayRef<FriendTemplateName> FriendTemplateNames;
-  llvm::ArrayRef<const RecordDecl *> FriendClasses;
-  llvm::ArrayRef<const TemplateDecl *> FriendClassTemplates;
-  llvm::ArrayRef<const FunctionDecl *> FriendFunctions;
   const RecordDecl *ParentClass = nullptr;
   const FieldDecl *UnionMember = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
-  FunctionDecl *Destructor;
-  FunctionDecl *CopyCtor = nullptr;
-  FunctionDecl *MoveCtor = nullptr;
-  FunctionDecl *CopyAssign = nullptr;
-  FunctionDecl *MoveAssign = nullptr;
-  uint8_t DeletedSpecial = 0;
   QualType Ty;
-  TagKind Tag;
   bool IsDefined = true;
   bool IsSpecialization = false;
   bool IsVariableTemplate = false;
   llvm::StringRef SpecQualifier;
   llvm::ArrayRef<TypeRepr *> SpecArgs;
   llvm::StringRef SpecOwner;
-  bool Valid = true;
-  bool VTableBuilt = false;
-  bool LayoutFinal = false;
-  bool Final = false;
-  llvm::ArrayRef<const FunctionDecl *> VTable;
-  const FunctionDecl *PureFunction = nullptr;
 };
 
 /// "import net.http;" at the top of a file.
@@ -2214,6 +2279,12 @@ private:
 llvm::SmallVector<llvm::ArrayRef<TemplateArg>, 4>
 argsByParam(llvm::ArrayRef<TemplateParam> Params,
             llvm::ArrayRef<TemplateArg> Args);
+
+/// Gives New, a class made from a template, copies of the members of R,
+/// which it is written as. The classes declared inside it are made when they
+/// are asked for if Pending says who does that.
+void cloneMembers(RecordDecl *New, const RecordDecl *R, ASTContext &Ctx,
+                  const PackSizes &Sizes, const PendingClasses *Pending);
 
 /// Sizes: how many elements the parameter packs of the template have for
 /// this instantiation; a parameter that is a pack becomes that many.

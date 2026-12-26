@@ -1,0 +1,48 @@
+// What asks for the contents of a class made from a template, and what is
+// reported then: the notes lead to that place (spec §8.6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+template<int32_t N> struct Bad {
+  static_assert(N > 100);
+  int32_t v = 1;
+};
+
+// Only named.
+constexpr Bad<0>* Named = nullptr;
+int32_t named(const Bad<0>& r, Bad<0>* p) { return p == nullptr ? 1 : 2; }
+
+// CHECK: [[@LINE-8]]:3: error: static assertion failed
+// CHECK: [[@LINE+16]]:16: note: in the instantiation of 'Bad<3>' requested here
+// CHECK: [[@LINE+20]]:40: error: 'Opaque<char>' cannot be used: 'Opaque' is declared without a definition
+// CHECK: [[@LINE+22]]:41: error: 'Point' has no default constructor
+// CHECK: [[@LINE+23]]:39: note: the default value of member 'v' of 'Box<Point>' is used here
+// CHECK: [[@LINE-13]]:3: error: static assertion failed
+// CHECK: [[@LINE+23]]:18: note: in the instantiation of 'Bad<4>' requested here
+// CHECK: [[@LINE-15]]:3: error: static assertion failed
+// CHECK: [[@LINE+22]]:17: note: in the instantiation of 'Bad<5>' requested here
+// CHECK: [[@LINE-17]]:3: error: static assertion failed
+// CHECK: [[@LINE+4]]:10: note: in the instantiation of 'Bad<1>' requested here
+// CHECK: [[@LINE-19]]:3: error: static assertion failed
+// CHECK: [[@LINE+4]]:24: note: in the instantiation of 'Bad<2>' requested here
+int32_t through(Bad<1>* p) {
+  return p->v;
+}
+size_t size() { return sizeof(Bad<2>); }
+void value() { Bad<3> b{}; }
+
+// Nothing to make it from.
+template<typename T> struct Opaque;
+constexpr Opaque<bool>* Fine = nullptr;
+int32_t open(Opaque<char>* p) { return p->v; }
+
+struct Point { int32_t x; Point(int32_t x) : x{x} {} };
+template<typename T> struct Box { T v = T{}; };
+int32_t given() { return Box<Point>{Point{1}}.v.x; }
+int32_t missing() { return Box<Point>{}.v.x; }
+
+struct Derived : Bad<4> {};
+struct Member { Bad<5> b; };
+
+int32_t main() { return 0; }

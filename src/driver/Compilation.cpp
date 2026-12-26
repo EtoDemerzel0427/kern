@@ -56,7 +56,8 @@ template <typename FnT> void forEachGlobal(const ModuleDecl &M, FnT Fn) {
     for (const VarDecl *V : R->getStaticVars())
       Fn(V);
     for (const RecordDecl *N : R->getNested())
-      Self(Self, N);
+      if (N->isMade())
+        Self(Self, N);
   };
   for (const TranslationUnit *TU : M.getFiles())
     for (const Decl *D : TU->getDecls()) {
@@ -229,10 +230,10 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
     auto Found = Modules.find(Other);
     if (Found == Modules.end()) {
       std::string Dir = moduleDir(Other);
-      std::vector<std::string> Files = listSources(Dir);
-      if (!llvm::sys::fs::is_directory(Dir) || Files.empty())
+      llvm::ErrorOr<std::vector<std::string>> Files = listSources(Dir);
+      if (!Files || Files->empty())
         return false;
-      loadModule(Other, Files, /*ParseOnly=*/false);
+      loadModule(Other, *Files, /*ParseOnly=*/false);
       Found = Modules.find(Other);
     }
     return !Found->second.Loading;
@@ -322,7 +323,8 @@ void Compilation::checkExternC() {
     }
 }
 
-std::vector<std::string> Compilation::listSources(llvm::StringRef Dir) {
+llvm::ErrorOr<std::vector<std::string>>
+Compilation::listSources(llvm::StringRef Dir) {
   std::vector<std::string> Files;
   std::error_code EC;
   for (llvm::sys::fs::directory_iterator It(Dir, EC), End; !EC && It != End;
@@ -330,6 +332,9 @@ std::vector<std::string> Compilation::listSources(llvm::StringRef Dir) {
     if (llvm::sys::path::extension(It->path()) == ".kn" &&
         !llvm::sys::fs::is_directory(It->path()))
       Files.push_back(It->path());
+  // Going on with the files listed so far would compile another program.
+  if (EC)
+    return EC;
   // The order the file system lists them in must not show in the output.
   std::sort(Files.begin(), Files.end());
   return Files;
@@ -340,7 +345,14 @@ ModuleDecl *Compilation::loadProgram(llvm::StringRef Input,
   std::vector<std::string> Files;
   if (llvm::sys::fs::is_directory(Input)) {
     RootDir = Input.str();
-    Files = listSources(Input);
+    llvm::ErrorOr<std::vector<std::string>> Sources = listSources(Input);
+    if (!Sources) {
+      llvm::WithColor::error(llvm::errs(), "kernc")
+          << "cannot read the directory '" << Input
+          << "': " << Sources.getError().message() << '\n';
+      return nullptr;
+    }
+    Files = std::move(*Sources);
     if (Files.empty()) {
       llvm::WithColor::error(llvm::errs(), "kernc")
           << Input << ": the directory has no .kn files\n";
@@ -411,8 +423,15 @@ const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
                   Import.Range);
       return nullptr;
     }
-    std::vector<std::string> Files = listSources(Dir);
-    if (Files.empty()) {
+    llvm::ErrorOr<std::vector<std::string>> Files = listSources(Dir);
+    if (!Files) {
+      Diags.error(Import.Range.Start,
+                  "cannot read the directory '" + Dir + "' of module '" +
+                      dotted(Namespace) + "': " + Files.getError().message(),
+                  Import.Range);
+      return nullptr;
+    }
+    if (Files->empty()) {
       Diags.error(Import.Range.Start,
                   "module '" + dotted(Namespace) +
                       "' has no source files: '" + Dir +
@@ -420,7 +439,7 @@ const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
                   Import.Range);
       return nullptr;
     }
-    State = loadModule(Namespace, Files, /*ParseOnly=*/false);
+    State = loadModule(Namespace, *Files, /*ParseOnly=*/false);
   }
 
   // An up-to-date module has not been parsed so far. Now that a module
@@ -615,17 +634,10 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     };
     if (!InterfaceOnly)
       forEachGlobal(*M, MakeExit);
-    const std::vector<Decl *> &Made = Ctx.getAllInstantiations();
-    auto VisitClass = [&](auto &Self, const RecordDecl *R) -> void {
-      for (const VarDecl *V : R->getStaticVars())
+    const std::vector<RecordDecl *> &Made = Ctx.getMadeClasses();
+    for (; ClassesWithExits != Made.size(); ++ClassesWithExits)
+      for (const VarDecl *V : Made[ClassesWithExits]->getStaticVars())
         MakeExit(V);
-      for (const RecordDecl *N : R->getNested())
-        Self(Self, N);
-    };
-    for (; InstantiationsWithExits != Made.size(); ++InstantiationsWithExits)
-      if (const auto *R =
-              llvm::dyn_cast<RecordDecl>(Made[InstantiationsWithExits]))
-        VisitClass(VisitClass, R);
   }
   if (Diags.hasErrors())
     return;
@@ -645,6 +657,8 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
                     Import.Namespace) == State.Imports.end())
         State.Imports.push_back(Import.Namespace.str());
 
+  // What is not made by now is not needed: a mistake to ask for it.
+  Ctx.Pending.Maker = nullptr;
   Timed InterfaceTime(Timings.Interface);
   Interface I = getInterface(
       *M, Deps,
@@ -703,7 +717,8 @@ template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT F
          R->getMemberFunctions(/*WithCompilerCopies=*/true))
       Visit(F);
     for (const RecordDecl *N : R->getNested())
-      Self(Self, N);
+      if (N->isMade())
+        Self(Self, N);
   };
   for (const TranslationUnit *TU : M.getFiles())
     for (const Decl *D : TU->getDecls()) {

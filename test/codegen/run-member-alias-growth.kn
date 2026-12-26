@@ -1,10 +1,8 @@
 // A member alias that names its own template with longer arguments
-// ("using doubled = seq<Is..., ...>;"). In C++ naming that class does not
-// make it, so seq<0, 1> does not lead to seq<0, 1, 2, 3> until doubled
-// is used; Kern makes a class as soon as it is named, and used to go on
-// doubling forever here. Now a class named only by a member alias does
-// not resolve its own aliases until they are used (spec §8.6). The
-// output is clang's for the same program.
+// ("using doubled = seq<Is..., ...>;"). Naming that class does not make it, so
+// seq<0, 1> does not lead to seq<0, 1, 2, 3> until doubled is used, and
+// nothing goes on doubling forever (spec §8.6). The output is clang's for the
+// same program.
 // RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
 // CHECK: 4 16 7
 

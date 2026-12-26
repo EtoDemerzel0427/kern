@@ -1024,7 +1024,7 @@ Expr *Parser::parseRequiresExpr() {
       Req.E = parseBinary(1);
     } else if (tryConsume(tok::kw_typename)) {
       Req.TheKind = Requirement::Type;
-      Req.Repr = parseType(/*AfterTypename=*/true);
+      Req.Repr = parseType();
       if (!Req.Repr)
         return nullptr;
     } else if (tryConsume(tok::l_brace)) {

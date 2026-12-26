@@ -21,10 +21,26 @@ namespace kern {
 
 class Decl;
 class FunctionDecl;
+class RecordDecl;
 class TemplateDecl;
 namespace hir {
 class Body;
 }
+
+/// Makes what is inside a class made from a template, when it is asked for
+/// (RecordDecl::isMade): semantic analysis.
+class ClassMaker {
+public:
+  virtual void makeClass(RecordDecl *R) = 0;
+
+protected:
+  ~ClassMaker() = default;
+};
+
+/// Where the classes that are not made yet find it: one for the program.
+struct PendingClasses {
+  ClassMaker *Maker = nullptr;
+};
 
 /// Owns the memory of every AST node and every type.
 ///
@@ -47,6 +63,15 @@ public:
   /// syntax tree.
   void keep(std::shared_ptr<const hir::Body> Code) {
     Kept.push_back(std::move(Code));
+  }
+  /// Of a class made from a template: the typed tree of its default member
+  /// initializers. One is added when something uses it, also in a module that
+  /// is checked later.
+  const std::shared_ptr<hir::Body> &getDefaultCode(const RecordDecl *R) const {
+    return DefaultCode.find(R)->second;
+  }
+  void setDefaultCode(const RecordDecl *R, std::shared_ptr<hir::Body> Code) {
+    DefaultCode[R] = std::move(Code);
   }
 
   /// Copies a temporary list (typically a SmallVector built while parsing)
@@ -122,6 +147,14 @@ public:
     llvm::SmallVector<TemplateArg, 2> Args;
     Decl *D;
   };
+  /// Who makes the classes that are only named so far.
+  PendingClasses Pending;
+  /// The classes made from templates, and those declared inside them, in the
+  /// order they were made.
+  const std::vector<RecordDecl *> &getMadeClasses() const {
+    return MadeClasses;
+  }
+  void addMadeClass(RecordDecl *R) { MadeClasses.push_back(R); }
   /// The instantiations of a template so far. The same template with the
   /// same arguments is one class or function for the whole program, no
   /// matter how many modules ask for it.
@@ -134,7 +167,6 @@ public:
                         Decl *D, llvm::SMLoc Loc) {
     Instantiations[T].push_back(
         {llvm::SmallVector<TemplateArg, 2>(Args.begin(), Args.end()), D});
-    AllInstantiations.push_back(D);
     InstantiationLocs[D] = Loc;
   }
   /// Enters a class that is written out for these arguments (spec §8.3).
@@ -158,6 +190,9 @@ public:
                ? llvm::ArrayRef<const TemplateDecl *>()
                : llvm::ArrayRef<const TemplateDecl *>(It->second);
   }
+  void setInstantiationLoc(const Decl *D, llvm::SMLoc Loc) {
+    InstantiationLocs[D] = Loc;
+  }
   llvm::SMLoc getInstantiationLoc(const Decl *D) const {
     return InstantiationLocs.lookup(D);
   }
@@ -173,10 +208,6 @@ public:
   }
   FirstUse getFirstUse(const FunctionDecl *F) const {
     return FirstUses.lookup(F);
-  }
-  /// Every instantiation, in the order they were made.
-  const std::vector<Decl *> &getAllInstantiations() const {
-    return AllInstantiations;
   }
 
   /// The functions made from templates that the program was found to use
@@ -198,8 +229,9 @@ public:
 private:
   llvm::DenseMap<const TemplateDecl *, std::vector<Instantiation>>
       Instantiations;
-  std::vector<Decl *> AllInstantiations;
+  std::vector<RecordDecl *> MadeClasses;
   std::vector<std::shared_ptr<const hir::Body>> Kept;
+  llvm::DenseMap<const RecordDecl *, std::shared_ptr<hir::Body>> DefaultCode;
   std::vector<FunctionDecl *> UsedInstantiations;
   size_t NextUsedInstantiation = 0;
   llvm::DenseMap<const Decl *, llvm::SMLoc> InstantiationLocs;

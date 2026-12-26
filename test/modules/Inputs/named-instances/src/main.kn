@@ -1,0 +1,9 @@
+import std;
+import names;
+import shapes;
+
+int32_t main() {
+  shapes::Cell<char> a{.v = '\x02'};
+  shapes::Cell<char> b{.v = '\x03'};
+  std::println("{} {}", names::pick(&a, &b, false)->sum(), sizeof(a));
+}

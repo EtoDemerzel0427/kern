@@ -1,0 +1,55 @@
+// "typename" is optional where only a type can stand ([temp.res.general]/4,
+// spec §4.6); typename-errors.kn has the places that need it.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+
+import std;
+
+struct Meter {
+  using type = int32_t;
+  struct Part { int32_t v = 4; };
+};
+
+// The type a function returns, in front and behind, with what goes with it.
+template<typename T> T::type three() { return 3; }
+template<typename T> auto twice(int32_t x) -> T::type { return x * 2; }
+template<typename T> T::Part* same(T::Part* p) { return p; }
+template<typename T> const T::Part& look(const T::Part& p) { return p; }
+
+// Members, their parameters, an alias, a default for a type parameter.
+template<typename T, typename U = T::type> struct Holder {
+  T::type v;
+  U w;
+  using Part = T::Part;
+  T::type plus(T::type a) const { return a + v; }
+  operator T::type() const { return v; }
+};
+
+// A base, and where it is initialised.
+template<typename T> struct Derived : T::Part {
+  Derived() : T::Part{8} {}
+};
+
+template<typename T> concept Small = requires(T::type x) { x + 1; };
+template<typename T> concept C = sizeof(T) == 4;
+C auto four() { return 4; }
+
+template<typename T> int32_t body() {
+  auto add = [](T::type x) { return x + 1; };
+  typename T::type y = add(5);
+  return static_cast<T::type>(y);
+}
+
+int32_t main() {
+  Meter::Part p{};
+  Holder<Meter> h{2, 5};
+  std::println("{} {} {} {}", three<Meter>(), twice<Meter>(4),
+               same<Meter>(&p)->v, look<Meter>(p).v);
+  std::println("{} {} {}", h.plus(1), h.w, Holder<Meter>::Part{}.v);
+  std::println("{} {} {}", static_cast<int32_t>(h), Derived<Meter>{}.v,
+               body<Meter>());
+  std::println("{} {} {}", Small<Meter>, Small<int32_t>, four());
+}
+// CHECK: 3 8 4 4
+// CHECK-NEXT: 3 5 4
+// CHECK-NEXT: 2 8 6
+// CHECK-NEXT: true false 4

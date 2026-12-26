@@ -34,7 +34,7 @@ template <> struct other::hash<local<int64_t>> { };
 
 void f() {
     other::hash<int64_t> h;
-    // CHECK: main.kn:[[@LINE-1]]:5: error: 'hash<int64_t>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
+    // CHECK: main.kn:[[@LINE-1]]:5: error: 'other::hash<int64_t>' cannot be used: 'hash' is declared without a definition, and there is no specialization for these arguments
     // CHECK: o.kn:1:37: note: 'hash' is declared here
     // The specialization is another class than the template describes.
     static_assert(sizeof(local<int32_t>) == 16 && sizeof(local<int64_t>) == 8);

@@ -1,0 +1,6 @@
+import shapes;
+
+// Hands the pointer on and never looks at what it points to.
+export shapes::Cell<char>* pick(shapes::Cell<char>* a, shapes::Cell<char>* b, bool first) {
+  return first ? a : b;
+}

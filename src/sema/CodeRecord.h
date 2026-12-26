@@ -56,6 +56,9 @@ class CodeRecord {
 public:
   /// NumLocals is the number of local variables declared in the code.
   explicit CodeRecord(unsigned NumLocals = 0) : Vars(NumLocals) {}
+  /// For a further part of the code whose typed tree is Whole.
+  explicit CodeRecord(std::shared_ptr<hir::Body> Whole)
+      : Typed(std::move(Whole)) {}
   CodeRecord(const CodeRecord &) = delete;
   CodeRecord &operator=(const CodeRecord &) = delete;
 

@@ -982,7 +982,7 @@ int32_t main() { S::B<int32_t*> b{5}; std::println("{}", b.v); }
 //--- mc-forward-only-bad.kn
 import std;
 struct S { template<typename T> struct B; template<typename T> struct B<T*> { T v; }; };
-int32_t main() { S::B<int32_t> b{5}; return 0; } // expect-error: 'B<int32_t>' cannot be used: 'B' is declared without a
+int32_t main() { S::B<int32_t> b{5}; return 0; } // expect-error: 'S::B<int32_t>' cannot be used: 'B' is declared without a
 
 //--- mc-dup.kn
 import std;

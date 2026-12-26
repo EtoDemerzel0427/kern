@@ -1,0 +1,28 @@
+// Kern has no explicit instantiation and no specialization of one member of a
+// class template (spec §8.3, §8.6), and says so.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+template<typename T> struct Box {
+  T v;
+  T get() const { return v; }
+  static constexpr int32_t n = 1;
+};
+template<typename T> T same(T x) { return x; }
+
+template struct Box<int32_t>;
+// CHECK: [[@LINE-1]]:1: error: Kern has no explicit instantiation: what a program uses of a template is made where it is used
+extern template struct Box<char>;
+// CHECK: [[@LINE-1]]:1: error: Kern has no explicit instantiation
+template int32_t same<int32_t>(int32_t);
+// CHECK: [[@LINE-1]]:1: error: Kern has no explicit instantiation
+
+template<> int32_t Box<int32_t>::get() const { return 2; }
+// CHECK: [[@LINE-1]]:{{[0-9]+}}: error: a member of a class template is not specialized on its own; specialize 'Box' as a whole
+
+template<typename T> union Box<T*> { int32_t f = 1; };
+// CHECK: [[@LINE-1]]:28: error: 'Box' is a class, and a specialization of it is one too, not a union
+template<typename T> union Either { int32_t f = 1; };
+template<> struct Either<char> {};
+// CHECK: [[@LINE-1]]:19: error: 'Either' is a union, and a specialization of it is one too, not a class
+
+int32_t main() { return 0; }

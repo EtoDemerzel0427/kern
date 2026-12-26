@@ -19,9 +19,12 @@ using llvm::dyn_cast;
 using llvm::isa;
 
 Sema::Sema(ASTContext &Ctx, DiagnosticEngine &Diags)
-    : Ctx(Ctx), Diags(Diags) {
+    : Ctx(Ctx), Diags(Diags), OuterMaker(Ctx.Pending.Maker) {
   StackStart = llvm::getStackPointer();
+  Ctx.Pending.Maker = this;
 }
+
+Sema::~Sema() { Ctx.Pending.Maker = OuterMaker; }
 
 bool Sema::needsNewStack() const {
   uintptr_t SP = llvm::getStackPointer();
@@ -901,9 +904,11 @@ void Sema::errorInType(const TypeRepr *T, const llvm::Twine &Msg) {
 QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto,
                            bool AllowFunction) {
   QualType Result = resolveTypeOnly(T, AllowAuto);
-  // "S{}", "S(x)" in an expression: S is complete first.
-  // So is the class of an object that code makes: "S s;".
-  if (Result && (Unevaluated || Body) && Result->isRecord())
+  // "S{}", "S(x)" in an expression: S is complete first. One made from a
+  // template may only be named, as an argument or behind a pointer; what
+  // creates an object of it asks (requireComplete).
+  if (Result && (Unevaluated || Body) && Result->isRecord() &&
+      Result->getRecordDecl()->isMade())
     requireComplete(Result, nullptr);
   if (!Result || !Result->isFunction())
     return Result;
@@ -1009,6 +1014,9 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
     // A member type of a base is one of the derived class too.
     if (!checkUnambiguousMember(Outer->getRecordDecl(), N->getName(),
                                 T->getRange().Start))
+      return {};
+    noteContents(Outer->getRecordDecl());
+    if (Outer->getRecordDecl()->isMissing())
       return {};
     const RecordDecl *R = memberScope(Outer->getRecordDecl(), N->getName());
     // "Shapes::Box<T>": a template declared inside the class.
@@ -1628,9 +1636,13 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
       resolveAlias(A, A->getNameLoc());
   });
   ForEachEnum([&](EnumDecl *E) { completeEnum(E); });
-  for (const EarlyClass &E : EarlyClasses)
-    finishClass(E);
+  // From here on a class is finished when it is made.
+  for (RecordDecl *R : EarlyClasses)
+    finishClass(R);
   EarlyClasses.clear();
+  for (size_t I = 0; I != EarlyConstraints.size(); ++I)
+    checkEarlyConstraint(EarlyConstraints[I].first, EarlyConstraints[I].second);
+  EarlyConstraints.clear();
   computeLinkage(M);
   // "template<Point P>": whether a Point can be told from another one.
   forEachDecl([&](Decl *D) {
@@ -2367,6 +2379,8 @@ void Sema::checkDefaultMemberInits(RecordDecl *R) {
   AroundPiece = CurScope;
   Ctx.keep(Record.share());
   R->setCode(&Record.typed());
+  if (R->isInstantiated())
+    Ctx.setDefaultCode(R, Record.share());
   checkDefaultMemberInitsImpl(R);
 }
 
@@ -2379,45 +2393,53 @@ static bool isListOnStack(const hir::Expr *H) {
   return L && !L->Ctor;
 }
 
+/// The default value of F, a member of R. In a class made from a template it
+/// may not be valid for the arguments, which is a mistake only if something
+/// uses it ([temp.inst]/3).
+void Sema::checkDefaultMemberInit(RecordDecl *R, FieldDecl *F) {
+  // Of an anonymous union: the value of the member it holds.
+  const FieldDecl *Held = F;
+  while (Held && Held->getAnonymousUnion())
+    Held = Held->getAnonymousUnion()->getDefaultUnionMember();
+  Expr *Init = Held ? Held->getDefaultInit() : nullptr;
+  if (!Init || !F->getType() || !Held->getType())
+    return;
+  // Its immediate invocations are computed where it is used (CWG2631),
+  // by each constructor and aggregate initialization that uses it.
+  DeferScope Defer(*this);
+  llvm::SaveAndRestore<const FieldDecl *> Default(DefaultOf, F);
+  hir::Expr *Value = buildTyped(Init, FullExprUse::Value, Held->getType());
+  if (Defer.found())
+    F->setComputedPerUse();
+  if (!Value)
+    return;
+  // The elements of the list would die at the end of the constructor
+  // that made the object, and leave the member pointing at nothing.
+  if (isListOnStack(Value)) {
+    error(Init->getLoc(),
+          "member '" + Held->getName() +
+              "' would view elements that are "
+              "gone once the object is made: those of '{...}' live until the "
+              "end of the full expression; store them in a 'std::vector'",
+          Init->getRange());
+    return;
+  }
+  if (F->getType()->isReference() && !checkBoundMember(F, Value))
+    return;
+  if (Held != F)
+    Value = TypedChecker(*this, typedBody()).inUnions(Held, Value, R);
+  typedBody().setDefault(F, Value);
+  checkEarlyReads(Value, R, F);
+}
+
 void Sema::checkDefaultMemberInitsImpl(RecordDecl *R) {
   std::optional<ImmediateScope> Immediates(std::in_place, *this);
   for (FieldDecl *F : R->getFields()) {
-    // It is the class around the union that has the default value.
-    if (R->getUnionMember())
+    // It is the class around the union that has the default value. One made
+    // from a template is checked when something uses it (needDefault).
+    if (R->getUnionMember() || R->isInstantiated())
       break;
-    // Of an anonymous union: the value of the member it holds.
-    const FieldDecl *Held = F;
-    while (Held && Held->getAnonymousUnion())
-      Held = Held->getAnonymousUnion()->getDefaultUnionMember();
-    Expr *Init = Held ? Held->getDefaultInit() : nullptr;
-    if (!Init || !F->getType() || !Held->getType())
-      continue;
-    // Its immediate invocations are computed where it is used (CWG2631),
-    // by each constructor and aggregate initialization that uses it.
-    DeferScope Defer(*this);
-    llvm::SaveAndRestore<const FieldDecl *> Default(DefaultOf, F);
-    hir::Expr *Value = buildTyped(Init, FullExprUse::Value, Held->getType());
-    if (Defer.found())
-      F->setComputedPerUse();
-    if (!Value)
-      continue;
-    // The elements of the list would die at the end of the constructor
-    // that made the object, and leave the member pointing at nothing.
-    if (isListOnStack(Value)) {
-      error(Init->getLoc(),
-            "member '" + Held->getName() +
-                "' would view elements that are "
-                "gone once the object is made: those of '{...}' live until the "
-                "end of the full expression; store them in a 'std::vector'",
-            Init->getRange());
-      continue;
-    }
-    if (F->getType()->isReference() && !checkBoundMember(F, Value))
-      continue;
-    if (Held != F)
-      Value = TypedChecker(*this, typedBody()).inUnions(Held, Value, R);
-    typedBody().setDefault(F, Value);
-    checkEarlyReads(Value, R, F);
+    checkDefaultMemberInit(R, F);
   }
   finishImmediates(nullptr);
   Immediates.reset();
@@ -5388,10 +5410,7 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   Own.reset();
 
   // The body goes on to the next stage at once, while what was found out
-  // about it is at hand. The default member initializers of classes that
-  // the body was the first to name are checked before that: code that
-  // creates such an object evaluates them.
-  checkInstantiatedMemberInits();
+  // about it is at hand.
   // What it returns, and its parameters, are made and destroyed here. A
   // constructor or destructor deals with every member, also through
   // default member initializers and destructors not written here.
@@ -5544,9 +5563,6 @@ void Sema::checkSynthesizedBody(FunctionDecl *F) {
                                                                     : nullptr);
   }
   const RecordDecl *R = F->getParent();
-  // It evaluates the default member initializers, of a class made from a
-  // template too.
-  checkInstantiatedMemberInits();
   // Made from the members: it can be run if the class can be laid out.
   if (Diags.hasErrors() &&
       (Record.typed().Broken || !isSoundType(R->getType()) ||
@@ -6220,7 +6236,8 @@ void Sema::declareMemberEnums(RecordDecl *R, TranslationUnit *File) {
     N->setModule(R->getModule());
     N->setExported(R->isExported());
     N->setType(Ctx.createRecordType(N));
-    declareMemberEnums(N, File);
+    if (N->isMade())
+      declareMemberEnums(N, File);
   }
   for (TemplateDecl *T : R->getNestedTemplates()) {
     T->setModule(R->getModule());
@@ -6417,7 +6434,7 @@ const ConstValue *Sema::constantValue(const hir::Expr *E, QualType T) {
   // The default values of the members of a class made from a template
   // are checked when the class is first used for an object.
   if (R->isInstantiated())
-    checkInstantiatedMemberInits(const_cast<RecordDecl *>(R));
+    askDefaultMemberInits(R);
   llvm::SmallVector<const ConstValue *, 8> Members;
   for (const FieldDecl *F : R->getFields()) {
     const ConstValue *Member;
@@ -6578,10 +6595,7 @@ void Sema::workOutGlobal(VarDecl *V) {
   if (Deps) {
     const UseSet &Own = Deps->of(V);
     UseSet &Module = Deps->of(V->getModule());
-    for (const UseSet::Name &N : Own.Names)
-      Module.addName(N.first, N.second);
-    for (const Decl *D : Own.Instances)
-      Module.addInstance(D);
+    Module.addAll(Own);
   }
 }
 
@@ -6882,6 +6896,8 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
 
   // A reference is another name for an existing object, so there is nothing
   // to initialize: it is bound, once, to the object its initializer names.
+  if (!requireComplete(Declared, nullptr))
+    return nullptr;
   if (Declared->isReference()) {
     if (Args.size() != 1) {
       error(V->getNameLoc(),

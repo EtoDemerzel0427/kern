@@ -1,0 +1,26 @@
+// Where a value could stand as well, "typename" says that a type is meant
+// (spec §4.6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+
+import std;
+
+struct Meter { using type = int32_t; struct Part { int32_t v = 1; }; };
+
+template<typename T> void statement() {
+  T::type x = 3;
+  // CHECK: [[@LINE-1]]:6: error: 'T::type' is not known to be a type here
+}
+template<typename T> void constant() {
+  const T::type x = 3;
+  // CHECK: [[@LINE-1]]:12: error: 'T::type' is not known to be a type here
+}
+template<typename T> void elaborated() {
+  struct T::Part x;
+  // CHECK: [[@LINE-1]]:3: error: a type is named by its name alone
+  // CHECK: [[@LINE-2]]:13: error: 'T::Part' is not known to be a type here
+}
+template<typename T> void qualified_only() {
+  typename T x = 3;
+  // CHECK: [[@LINE-1]]:3: error: 'typename' goes in front of a type declared inside another one
+}
+int32_t main() { return 0; }

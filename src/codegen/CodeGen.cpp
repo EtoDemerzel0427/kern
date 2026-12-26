@@ -1070,7 +1070,10 @@ llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
   auto ObjectAttrs = [&](QualType T) {
     llvm::AttrBuilder Object(Context);
     Object.addAttribute(llvm::Attribute::NonNull);
-    if (T->isVoid() || isEmptyClass(T))
+    // Nor for one made from a template that nothing has looked into: no code
+    // of this program reads it.
+    if (T->isVoid() || (T->isRecord() && !T->getRecordDecl()->isMade()) ||
+        isEmptyClass(T))
       return Object;
     // A base of a bigger object has its virtual bases elsewhere.
     TypeLayout L = T->isRecord() ? getBaseLayout(T->getRecordDecl())

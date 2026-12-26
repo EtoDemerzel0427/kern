@@ -213,14 +213,14 @@ Stmt *Parser::parseStatement() {
       Length != 0 && peek(Length).is(tok::coloncolon) &&
       peek(Length + 1).is(tok::identifier) &&
       peek(Length + 2 + templateArgsLength(Length + 2)).is(tok::identifier)) {
-    parseType();
+    parseType(/*NeedsTypename=*/true);
     return nullptr;
   }
 
   // The same for "geom::Foo x": parseType says what is wrong with the name.
   if (QualifiedName Q; peekQualifiedName(Q) && !Q.IsType &&
                        peek(Q.NumTokens).is(tok::identifier)) {
-    parseType();
+    parseType(/*NeedsTypename=*/true);
     return nullptr;
   }
 
@@ -743,7 +743,7 @@ VarDecl *Parser::parseConditionDeclaration(llvm::StringRef Keyword) {
       break;
   }
   llvm::SMLoc Start = cur().getLocation();
-  TypeRepr *Type = parseType();
+  TypeRepr *Type = parseType(/*NeedsTypename=*/true);
   if (!Type)
     return nullptr;
   if (cur().is(tok::l_square) && isBindingList()) {

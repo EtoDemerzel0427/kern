@@ -68,11 +68,12 @@ class TypedChecker;
 ///   SemaImmediate.cpp  consteval functions
 ///   ConstantEval.cpp   values worked out while compiling
 ///   Literals.cpp       what a literal says
-class Sema : private CodeContext {
+class Sema : public ClassMaker, private CodeContext {
   friend class TypedChecker;
 
 public:
   Sema(ASTContext &Ctx, DiagnosticEngine &Diags);
+  ~Sema();
 
   /// Checks one module: all of its files together, since nothing at
   /// namespace scope depends on declaration order or on which file a
@@ -471,6 +472,9 @@ private:
   /// Finds the template and the arguments of a specialization and puts
   /// it in place of the instantiation (spec §8.3).
   void declareSpecialization(RecordDecl *R);
+  /// A union template is specialized with a union, and only it
+  /// ([dcl.type.elab]/7).
+  void checkSameTag(const RecordDecl *R, const TemplateDecl *T);
   /// "template<typename R, typename... Args> class function<R(Args...)>"
   /// (spec §8.3): checks it and enters it with its primary template.
   /// Whether T can be specialized by its name in Mod: not on its own if a
@@ -517,6 +521,10 @@ private:
   void breakRecordCycles();
   void checkDefaultMemberInits(RecordDecl *R);
   void checkDefaultMemberInitsImpl(RecordDecl *R);
+  void checkDefaultMemberInit(RecordDecl *R, FieldDecl *F);
+  /// Something uses the default value of F, a member of R, which is made
+  /// from a template: it is checked now, if it has not been.
+  void needDefault(const RecordDecl *R, FieldDecl *F, llvm::SMLoc Loc);
   void checkStaticAssert(StaticAssertStmt *A);
   /// Checks expressions that nothing gives a type to ("{...}" lists are
   /// looked into), for the errors in them: the initializer of a
@@ -1273,7 +1281,6 @@ private:
   /// Checks the default member initializers of the classes instantiated
   /// so far.
   void checkInstantiatedMemberInits();
-  void checkInstantiatedMemberInits(RecordDecl *R);
   /// Checks the body of a function that comes from a template: a function
   /// template's instantiation, or a member function of an instantiated
   /// class. Any module's Sema can do this: an instantiation is checked in
@@ -1853,6 +1860,7 @@ private:
   /// until memory runs out, so there is a limit (C++ has one too).
   llvm::DenseMap<const Decl *, unsigned> InstantiationDepths;
   /// Counts a new instantiation; false, with an error, at the limit.
+  void reportInstantiationDepth(const TemplateDecl *T, llvm::SMLoc Loc);
   bool enterInstantiation(const TemplateDecl *T, const Decl *D,
                           llvm::SMLoc Loc);
   /// Writes down that the code being checked looked Name up at the
@@ -1865,6 +1873,12 @@ private:
     if (CurUses)
       CurUses->addInstance(D);
   }
+  /// The same for what is in the class R, if it is made from a template or
+  /// declared inside one that is.
+  void noteContents(const RecordDecl *R) const {
+    if (CurUses && R->isInstantiated())
+      CurUses->addInstance(R);
+  }
   /// Whether only declarations are being checked (see checkModule).
   bool InterfaceOnly = false;
   /// Fn as code written inside the class R, which may be null: it sees
@@ -1872,7 +1886,7 @@ private:
   /// parameters stand for.
   void inClassOf(const RecordDecl *R, llvm::function_ref<void()> Fn);
   /// Fn for each class declared inside R, at any depth, and then R: the
-  /// innermost first.
+  /// innermost first. Those that nothing has asked about yet are left alone.
   static void forEachClassInside(RecordDecl *R,
                                  llvm::function_ref<void(RecordDecl *)> Fn);
   /// An enum, alias or class declared inside R by that name, or null.
@@ -2047,25 +2061,27 @@ private:
   /// The type enum E is stored as. False if that depends on itself.
   bool askUnderlyingType(EnumDecl *E, llvm::SMLoc Loc);
 
+  /// Works out what is inside a class made from a template, or declared
+  /// inside one, the first time it is asked for (RecordDecl::make): which
+  /// partial specialization it is made from, and what it declares.
+  void makeClass(RecordDecl *R) override;
+  /// What it is written as goes into R. False if there is nothing to make it
+  /// from, which has been reported.
+  bool fillClass(RecordDecl *R);
+  ClassMaker *OuterMaker;
+  llvm::SmallPtrSet<const RecordDecl *, 4> BeingMade;
   /// Whether the module has been asked about every class and signature. A
-  /// class made from a template before that may be named in the middle of
-  /// what it needs: "box<Node>* next;" in Node. Only its data members are
-  /// looked at then, as in C++, where naming a class does not instantiate
-  /// it. The rest is done when something asks, or at the end
-  /// (finishEarlyClasses), and so is the check of its constraint and that
-  /// of a specialization.
+  /// class made from a template before that may be asked about in the middle
+  /// of what it needs. Only its data members are looked at then. The rest is
+  /// done when something asks, or at the end (finishEarlyClasses).
   bool Declared = false;
-  struct EarlyClass {
-    RecordDecl *R;
-    /// What first named it.
-    llvm::SMLoc Loc;
-    /// Only a member alias names it (NamedByMemberAlias).
-    bool OnlyNamed;
-    bool CheckConstraint;
-  };
-  std::vector<EarlyClass> EarlyClasses;
+  std::vector<RecordDecl *> EarlyClasses;
   void finishEarlyClasses();
-  void finishClass(const EarlyClass &E);
+  void finishClass(RecordDecl *R);
+  /// The constraint of a class or a specialization named before that, and
+  /// what first named it: it may be about the class being declared.
+  std::vector<std::pair<RecordDecl *, llvm::SMLoc>> EarlyConstraints;
+  void checkEarlyConstraint(RecordDecl *R, llvm::SMLoc Loc);
 
   /// Whether E is DecltypeOperand, parentheses aside, and a call.
   bool isDecltypeCall(const Expr *E) const;
