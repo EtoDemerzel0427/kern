@@ -1,0 +1,43 @@
+// Class, alias and variable templates declared inside a class (spec §8.6),
+// used from another module.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/nested-templates/src %t/src
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// BOTH-DAG:   compiling shapes
+// BOTH-DAG:   compiling (root)
+// FIRST:      5 -1 -2 16
+// FIRST-NEXT: 20 10 4 5
+
+// They come from the interface when only the root is compiled.
+// RUN: echo "// touched" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// WARM:       up to date shapes
+// WARM-NEXT:  compiling (root)
+
+// Their code is compiled where it is used, so changing it compiles the
+// root again: the template, a specialization, a variable.
+// RUN: cp %S/Inputs/nested-templates/edits/slot-body.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=BODY
+// BODY:       105 -1 -2 216
+// BODY-NEXT:  20 10 4 105
+// RUN: cp %S/Inputs/nested-templates/edits/slot-bool.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=FIRST
+// RUN: cp %S/Inputs/nested-templates/edits/cost.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: %t/a | FileCheck %s --check-prefix=COST
+// COST:       5 -1 -2 16
+// COST-NEXT:  21 10 4 5
+
+// A class the root does not use.
+// RUN: cp %S/Inputs/nested-templates/src/shapes/shapes.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: cp %S/Inputs/nested-templates/edits/other.kn %t/src/shapes/shapes.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SAME
+// SAME:       compiling shapes
+// SAME-NOT:   compiling (root)
+
+// RUN: not %kernc %S/Inputs/nested-templates/errors --no-cache 2>&1 | FileCheck %S/Inputs/nested-templates/errors/main.kn --implicit-check-not=error:

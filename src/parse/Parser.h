@@ -309,9 +309,23 @@ private:
                            const FunctionDecl *F, bool Lambda = false);
   /// "template<...> R f(...)" inside a class. ReadToEnd tells, after an
   /// error, whether the declaration was still read to its end.
-  TemplateDecl *parseMemberTemplate(AccessSpecifier Access, unsigned Index,
-                                    llvm::StringRef ClassName,
-                                    bool &ReadToEnd);
+  /// A TemplateDecl, or for "template<>" the specialization itself.
+  Decl *parseMemberTemplate(AccessSpecifier Access, unsigned Index,
+                            llvm::StringRef ClassName, bool &ReadToEnd);
+  /// What follows "static constexpr" or "static constinit" in a class: a
+  /// constant of the class, global like one at namespace scope (spec §3.3),
+  /// or a variable of it, whose first value is known the same way.
+  VarDecl *parseStaticDataMember(llvm::SMLoc Start, bool IsConstinit);
+  /// D, a class or an alias, becomes a member with this access.
+  Decl *markMember(Decl *D, AccessSpecifier Access);
+  /// A static data member that is a template or a specialization of one,
+  /// for the arguments in MemberSpecArgs, as wrapVariableTemplate keeps it.
+  RecordDecl *wrapMemberVariable(VarDecl *V, bool IsSpecialization);
+  /// What can be wrong with the parameters of a template once it is known
+  /// what the template is.
+  bool checkTemplateHead(llvm::SMLoc Start,
+                         llvm::ArrayRef<TemplateParam> Params,
+                         const Decl *Pattern);
   /// Makes the template a function with 'auto' parameters is: Params and
   /// Requires as written in front, then the invented parameters from
   /// FirstInvented on, then the function's own requires-clause.
@@ -478,6 +492,9 @@ private:
   /// "friend R C::f(...);": parses "C::f(...)" and puts C in FriendOf.
   /// Type is null for "C::C(...)", "C::~C()" and "C::operator T()".
   FunctionDecl *parseFriendMember(llvm::SMLoc Start, TypeRepr *Type);
+  /// "friend void f<Args>(...);" was read as F: whether it can name one
+  /// instance of a function template.
+  bool checkFriendInstance(FunctionDecl *F, llvm::ArrayRef<TypeRepr *> Args);
   /// Whether "C::" with a class C comes next and, for Type, one of the
   /// functions that are written without a return type.
   bool atFriendMember(bool HasType) const;
@@ -737,6 +754,9 @@ private:
   /// After "template<>" in front of a variable: the specialization of a
   /// variable template.
   bool InVariableSpecialization = false;
+  /// The arguments written after the name of the static data member that was
+  /// read last, if there were any: "fits<U*>".
+  std::optional<llvm::SmallVector<TypeRepr *, 2>> MemberSpecArgs;
   /// Set when a declaration was read to its end but is rejected, so that
   /// there is nothing left of it to skip.
   bool RejectedWhole = false;

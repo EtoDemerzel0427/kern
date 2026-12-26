@@ -49,9 +49,9 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - `friend Ts...;` 是 C++26 的，没有：fr3-variadic。
 - 没有指向成员的指针、`noexcept`（§3.1、§6）：prot1-pointer-to-member、fr5-member-noexcept。
 
-## 还没实现的
+## 后来实现的
 
-- **函数模板的一个实例作友元** `friend void f<int32_t>(int32_t);`：fr-template-one-instance。属于 [temp.friend]，审第 13 章时做。
+- **函数模板的一个实例作友元** `friend void f<int32_t>(int32_t);`：fr-template-one-instance，审 13.7 时实现，见 `temp.decls.md`。
 
 ## 逐条
 
@@ -98,7 +98,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | friend/11 | 局部类的友元 | 异 | fr11-local-class |
 | nest/1 | 嵌套类能用外层类的私有成员，反过来不行 | 同 | nest1-nested-accesses-outer、nest1-deep、nest1-nested-base-of-outer；更多在 `docs/audit/class.static.md` |
 | [basic.lookup.argdep]/3 | 按实参找友元函数 | 同 | fr-*-argument*、fr-hidden-*、fr-member-hides、fr-swap |
-| [temp.friend] | 模板作友元 | 同 | fr-template-class-*、fc-template-*、ft-*、friend-template-*、fm-template-*；一个实例见"还没实现的" |
+| [temp.friend] | 模板作友元 | 同 | fr-template-class-*、fc-template-*、ft-*、friend-template-*、fm-template-*、fr-template-one-instance |
 
 ## 说明
 

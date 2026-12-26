@@ -1,0 +1,8 @@
+import std;
+import shapes;
+
+int32_t main() {
+  shapes::Shelf<int32_t>::Secret<char> s{};
+  // CHECK: :[[@LINE-1]]:3: error: 'Secret' is a private member of 'Shelf'
+  return 0;
+}

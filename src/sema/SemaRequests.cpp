@@ -355,6 +355,7 @@ void Sema::finishClass(const EarlyClass &E) {
   if (!E.R->isSpecialization()) {
     forEachClassInside(E.R, [&](RecordDecl *C) {
       askFriendFunctions(C);
+      askMemberSpecializations(C);
       if (!E.OnlyNamed)
         for (AliasDecl *A : C->getAliases())
           resolveAlias(A, E.Loc);
@@ -379,16 +380,33 @@ void Sema::askSpecialization(Decl *D) {
   // in C++.
   if (D->isKnown(Property::Specialized) || D->isAsked(Property::Specialized))
     return;
-  whereDeclared(D, [&] {
-    // What it is for is not code of the class.
-    CurRecord = nullptr;
+  auto Declare = [&] {
     ask(D, Property::Specialized, [&] {
       if (auto *T = dyn_cast<TemplateDecl>(D))
         declarePartialSpecialization(T);
       else
         declareSpecialization(cast<RecordDecl>(D));
     });
+  };
+  const auto *T = dyn_cast<TemplateDecl>(D);
+  if (const RecordDecl *Class =
+          T ? T->getOuterClass() : cast<RecordDecl>(D)->getParentClass())
+    return whereWritten(Class, Declare);
+  whereDeclared(D, [&] {
+    // What it is for is not code of the class.
+    CurRecord = nullptr;
+    Declare();
   });
+}
+
+void Sema::askMemberSpecializations(const RecordDecl *R, llvm::StringRef Name) {
+  // Partial ones first, as in askSpecializations.
+  for (TemplateDecl *T : R->getNestedTemplates())
+    if (T->isPartialSpecialization() && (Name.empty() || T->getName() == Name))
+      askSpecialization(T);
+  for (RecordDecl *N : R->getNested())
+    if (N->isSpecialization() && (Name.empty() || N->getName() == Name))
+      askSpecialization(N);
 }
 
 void Sema::askSpecializations(llvm::StringRef Name) {

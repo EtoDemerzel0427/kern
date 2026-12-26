@@ -763,8 +763,15 @@ VarDecl *Sema::findTemplateVariable(DeclRefExpr *E, bool &IsOne) {
   if (Mod && !checkExported(Mod, T, E->getName(), E->getRange()))
     return nullptr;
   if (E->getQualifier().empty() &&
-      !isUsedNameUnambiguous(D, E->getName(), E->getRange()))
+      (!isUsedNameUnambiguous(D, E->getName(), E->getRange()) ||
+       !isMemberNameUnambiguous(D, E->getName(), E->getLoc()) ||
+       !checkTypeNameAccess(T, E->getLoc())))
     return nullptr;
+  return templateVariable(T, E);
+}
+
+template <typename ExprT>
+VarDecl *Sema::templateVariable(const TemplateDecl *T, const ExprT *E) {
   // Reported where it is written.
   if (cast<RecordDecl>(T->getPattern())->getTemplateVariable()->isInvalid())
     return nullptr;
@@ -795,6 +802,9 @@ VarDecl *Sema::findTemplateVariable(DeclRefExpr *E, bool &IsOne) {
   }
   return checkGlobal(V, E->getLoc()) ? V : nullptr;
 }
+
+template VarDecl *Sema::templateVariable(const TemplateDecl *,
+                                         const EnumeratorExpr *);
 
 bool Sema::resolveName(DeclRefExpr *E, Named &N) {
   // "Hashable<T>": whether the concept holds, a bool.
@@ -1481,6 +1491,14 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
   if (VarDecl *V = F ? nullptr : R->findStaticVar(E->getName()))
     return checkMemberAccess(R, V, V->getAccess(), E->getNameLoc(), Naming) &&
            checkGlobal(V, E->getLoc()) && N.is(V, V->getType());
+  // "o.size<char>"
+  if (const TemplateDecl *T = F ? nullptr : R->findNestedTemplate(E->getName());
+      isVariableTemplate(T)) {
+    if (!checkMemberAccess(R, T, T->getAccess(), E->getNameLoc(), Naming))
+      return false;
+    VarDecl *V = templateVariable(T, E);
+    return V && N.is(V, V->getType());
+  }
   if (!F) {
     // checkCall handles "o.f(x)" itself, so a member function that gets
     // here is being used as a value: a static one is a function like any

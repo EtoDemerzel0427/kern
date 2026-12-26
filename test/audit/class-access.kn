@@ -1175,10 +1175,10 @@ int32_t main() { return 0; }
 import std;
 //cpp template <typename T> class A;
 //cpp template <typename T> int32_t f(const A<T>& a);
-template <typename T> class A { T v = 1; friend int32_t f<T>(const A& a); }; // expect-error: one instance of a function template cannot be a friend on
-template <typename T> int32_t f(const A<T>& a) { return a.v; } // expect-error: 'v' is a private member of 'A'
+template <typename T> class A { T v = 1; friend int32_t f<T>(const A& a); };
+template <typename T> int32_t f(const A<T>& a) { return a.v; }
 int32_t main() { std::println("{}", f(A<int32_t>{})); }
-// differs: §5.1 not implemented yet
+//> 1
 
 //--- fr-template-class-all.kn
 import std;

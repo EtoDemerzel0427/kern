@@ -624,8 +624,13 @@ bool kern::forEachTypeDeclIn(QualType T,
   if (!T->isRecord())
     return false;
   const RecordDecl *Class = T->getRecordDecl();
-  if (const RecordDecl *Parent = Class->getParentClass())
-    return forEachTypeDeclIn(Parent->getType(), Visit);
+  if (const RecordDecl *Parent = Class->getParentClass()) {
+    if (forEachTypeDeclIn(Parent->getType(), Visit))
+      return true;
+    // "Shapes::Box<Point>" is also made from a template, for a Point.
+    if (!Class->getTemplate())
+      return false;
+  }
   if (Visit(Class))
     return true;
   for (const TemplateArg &Arg : Class->getTemplateArgs())
@@ -643,6 +648,8 @@ bool kern::forEachUserTypeIn(
     if (const auto *E = llvm::dyn_cast<EnumDecl>(D))
       return Visit(E->getModule(), E->getName());
     const auto *Class = llvm::cast<RecordDecl>(D);
+    if (Class->getParentClass())
+      return false;
     return Visit(Class->getNamingModule(), Class->getTemplate()
                                                ? Class->getTemplate()->getName()
                                                : Class->getName());
@@ -755,10 +762,34 @@ kern::VarDecl *kern::RecordDecl::findStaticVar(llvm::StringRef Name) const {
 }
 
 kern::RecordDecl *kern::RecordDecl::findNested(llvm::StringRef Name) const {
+  // A specialization is found through its template.
   for (RecordDecl *R : Nested)
-    if (R->getName() == Name)
+    if (R->getName() == Name && !R->isSpecialization())
       return R;
   return nullptr;
+}
+
+kern::TemplateDecl *
+kern::RecordDecl::findNestedTemplate(llvm::StringRef Name) const {
+  for (TemplateDecl *T : NestedTemplates)
+    if (T->getName() == Name && !T->isPartialSpecialization())
+      return T;
+  return nullptr;
+}
+
+const kern::RecordDecl *kern::RecordDecl::getOutermostClass() const {
+  const RecordDecl *R = this;
+  while (R->getParentClass())
+    R = R->getParentClass();
+  return R;
+}
+
+kern::AccessSpecifier kern::TemplateDecl::getAccess() const {
+  if (const auto *R = llvm::dyn_cast<RecordDecl>(Pattern))
+    return R->getAccess();
+  if (const auto *A = llvm::dyn_cast<AliasDecl>(Pattern))
+    return A->getAccess();
+  return llvm::cast<FunctionDecl>(Pattern)->getAccess();
 }
 
 const kern::RecordDecl *kern::RecordDecl::getInstantiation() const {
@@ -903,6 +934,8 @@ FunctionDecl *cloneFunction(const FunctionDecl *F, const RecordDecl *Parent,
     New->setExplicitObject();
   if (F->isFriend())
     New->setFriend();
+  if (F->namesInstance())
+    New->setInstanceArgs(F->getInstanceArgs());
   return New;
 }
 
@@ -1013,6 +1046,11 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     auto *Copy = llvm::cast<RecordDecl>(cloneSignature(N, Ctx, Sizes));
     Copy->setAccess(N->getAccess());
     Copy->setParentClass(New);
+    // "template<> struct Box<char> { ... };" in a class template.
+    if (N->isSpecialization())
+      Copy->setSpecialization(N->getSpecQualifier(), N->getSpecArgs());
+    if (!N->isDefined())
+      Copy->setDeclarationOnly();
     Nested.push_back(Copy);
     // The member an anonymous union is the type of. There are no packs of
     // them, but there can be packs in front.
@@ -1081,6 +1119,7 @@ kern::Decl *kern::cloneSignature(const Decl *Pattern, ASTContext &Ctx,
     return Ctx.copyArray<TemplateDecl *>(Copies);
   };
   New->setMemberTemplates(CopyTemplates(R->getMemberTemplates()));
+  New->setNestedTemplates(CopyTemplates(R->getNestedTemplates()));
   New->setFriendFunctionTemplates(
       CopyTemplates(R->getFriendFunctionTemplates()));
   llvm::SmallVector<RecordDecl::FriendMember, 1> FriendMembers;

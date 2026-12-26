@@ -207,12 +207,12 @@ Stmt *Parser::parseStatement() {
     return Ctx.create<DeclStmt>(Var, rangeFrom(Start));
   }
 
-  // And so can "Token::Missing x": parseType says that Missing is not
-  // known to be a type.
+  // And so can "Token::Missing x", "Token::Missing<char> x": parseType says
+  // that Missing is not known to be a type.
   if (unsigned Length = typeNameLength();
       Length != 0 && peek(Length).is(tok::coloncolon) &&
       peek(Length + 1).is(tok::identifier) &&
-      peek(Length + 2).is(tok::identifier)) {
+      peek(Length + 2 + templateArgsLength(Length + 2)).is(tok::identifier)) {
     parseType();
     return nullptr;
   }
@@ -344,8 +344,9 @@ void Parser::rejectLocalMembers(RecordDecl *R) {
       R->setInvalid();
     }
   };
-  for (auto List : {R->getMemberTemplates(), R->getConstructorTemplates(),
-                    R->getFriendFunctionTemplates()})
+  for (auto List :
+       {R->getMemberTemplates(), R->getNestedTemplates(),
+        R->getConstructorTemplates(), R->getFriendFunctionTemplates()})
     Reject(List, "a class declared in a function has no member templates, as "
                  "in C++; declare the class outside the function");
   Reject(R->getStaticVars(),
@@ -356,6 +357,7 @@ void Parser::rejectLocalMembers(RecordDecl *R) {
          "a class declared in a function has no friend functions; make this "
          "a member function");
   R->setMemberTemplates({});
+  R->setNestedTemplates({});
   R->setConstructorTemplates({});
   R->setFriendFunctionTemplates({});
   R->setStaticVars({});

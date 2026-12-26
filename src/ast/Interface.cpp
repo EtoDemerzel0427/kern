@@ -350,7 +350,11 @@ private:
         if (dependsOnType(Arg))
           addType(Arg.Ty, Edges);
     } else if (const TemplateDecl *T = D->getTemplate()) {
-      Edges.push_back(nameNode(T->getModule(), T->getName()));
+      // One declared in a class is part of that.
+      if (const RecordDecl *Outer = T->getOuterClass())
+        addType(Outer->getType(), Edges);
+      else
+        Edges.push_back(nameNode(T->getModule(), T->getName()));
       for (const TemplateArg &Arg : D->getTemplateArgs())
         if (dependsOnType(Arg))
           addType(Arg.Ty, Edges);
@@ -523,14 +527,7 @@ private:
   /// instantiated, and is then a dependency of whoever uses the instance.
   void describeTemplate(const TemplateDecl *T, std::string &Text,
                         unsigned Indent) {
-    AccessSpecifier Access = AccessSpecifier::Public;
-    if (const auto *F = dyn_cast<FunctionDecl>(T->getPattern()))
-      Access = F->getAccess();
-    else if (const auto *R = dyn_cast<RecordDecl>(T->getPattern()))
-      Access = R->getAccess();
-    else if (const auto *A = dyn_cast<AliasDecl>(T->getPattern()))
-      Access = A->getAccess();
-    appendHead(T, Access, Text, Indent);
+    appendHead(T, T->getAccess(), Text, Indent);
     appendTokens(T->getRange(), Text);
     Text += '\n';
   }
@@ -792,6 +789,8 @@ private:
     for (const TemplateDecl *T : R->getConstructorTemplates())
       describeTemplate(T, Text, Indent + 2);
     for (const TemplateDecl *T : R->getMemberTemplates())
+      describeTemplate(T, Text, Indent + 2);
+    for (const TemplateDecl *T : R->getNestedTemplates())
       describeTemplate(T, Text, Indent + 2);
     for (const TemplateDecl *T : R->getFriendFunctionTemplates())
       describeTemplate(T, Text, Indent + 2);

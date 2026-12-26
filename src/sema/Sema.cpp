@@ -232,7 +232,8 @@ bool Sema::changesMeaning(llvm::StringRef Name, const Decl *Found,
     return false;
   if (Found != CurRecord->findAlias(Name) &&
       Found != CurRecord->findEnum(Name) &&
-      Found != CurRecord->findNested(Name))
+      Found != CurRecord->findNested(Name) &&
+      Found != CurRecord->findNestedTemplate(Name))
     return false;
   const llvm::SourceMgr &SM = Diags.getSourceMgr();
   llvm::SMLoc Member = Found->getNameLoc();
@@ -293,7 +294,7 @@ bool Sema::declaresMember(const RecordDecl *R, llvm::StringRef Name) {
   return R->findField(Name) || R->findFieldPack(Name) || R->hasUsing(Name) ||
          R->findMethod(Name) || R->findMemberTemplate(Name) ||
          R->findStaticVar(Name) || R->findEnum(Name) || R->findAlias(Name) ||
-         R->findNested(Name);
+         R->findNested(Name) || R->findNestedTemplate(Name);
 }
 
 namespace {
@@ -437,6 +438,9 @@ bool Sema::checkTypeNameAccess(const Decl *D, llvm::SMLoc Loc) {
     Access = E->getAccess();
   else if (const auto *R = dyn_cast<RecordDecl>(D))
     Access = R->getAccess();
+  else if (const auto *T = dyn_cast<TemplateDecl>(D);
+           T && !isa<FunctionDecl>(T->getPattern()))
+    Access = T->getAccess();
   else
     return true;
   // The class whose member it is there: this one or one around it. None if
@@ -549,7 +553,9 @@ Decl *Sema::findMemberType(const RecordDecl *R, llvm::StringRef Name) {
     return E;
   if (AliasDecl *A = C->findAlias(Name))
     return A;
-  return C->findNested(Name);
+  if (RecordDecl *Nested = C->findNested(Name))
+    return Nested;
+  return C->findNestedTemplate(Name);
 }
 
 const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
@@ -1005,6 +1011,22 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
                                 T->getRange().Start))
       return {};
     const RecordDecl *R = memberScope(Outer->getRecordDecl(), N->getName());
+    // "Shapes::Box<T>": a template declared inside the class.
+    if (TemplateDecl *Inner = R->findNestedTemplate(N->getName())) {
+      if (!checkMemberAccess(R, Inner, Inner->getAccess(), T->getRange().Start,
+                             Outer->getRecordDecl()))
+        return {};
+      warnDeprecated(Inner, T->getRange().Start);
+      return resolveTemplateType(N, Inner);
+    }
+    if (N->hasTemplateArgs()) {
+      error(T->getRange().Start,
+            "'" + R->getQualifiedName() + "' has no member template '" +
+                N->getName() + "' that is a type",
+            T->getRange());
+      note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
+      return {};
+    }
     // "vector<T>::value_type": an alias declared inside the class.
     if (AliasDecl *A = R->findAlias(N->getName())) {
       if (!checkMemberAccess(R, A, A->getAccess(), T->getRange().Start,
@@ -1056,9 +1078,18 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
         return {};
       // Inside a class template its name stands for the class being
       // instantiated. With arguments, "vector<U>", it is the template.
-      if (N->hasTemplateArgs() && llvm::isa_and_present<TypeAliasDecl>(D)) {
-        noteName(CurModule, N->getName());
-        D = CurModule->Names.lookup(N->getName());
+      if (const auto *Self = llvm::dyn_cast_if_present<TypeAliasDecl>(D);
+          Self && N->hasTemplateArgs()) {
+        const RecordDecl *C = Self->getType() && Self->getType()->isRecord()
+                                  ? Self->getType()->getRecordDecl()
+                                  : nullptr;
+        const TemplateDecl *Of = C ? C->getTemplate() : nullptr;
+        if (Of && Of->getOuterClass() && Of->getName() == N->getName()) {
+          D = const_cast<TemplateDecl *>(Of);
+        } else {
+          noteName(CurModule, N->getName());
+          D = CurModule->Names.lookup(N->getName());
+        }
       }
     } else {
       // "geom::Point": a class another module exports.
@@ -1073,62 +1104,11 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
 
     if (D)
       warnDeprecated(D, T->getRange().Start);
+    if (const auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
+        Template && !isa<FunctionDecl>(Template->getPattern()))
+      return resolveTemplateType(N, Template);
     QualType Result;
-    auto *Template = llvm::dyn_cast_if_present<TemplateDecl>(D);
-    if (Template && Template->isAliasTemplate()) {
-      if (!N->hasTemplateArgs()) {
-        error(T->getRange().Start,
-              "'" + N->getName() + "' is an alias template; say which type: '" +
-                  N->getName() + "<...>'",
-              T->getRange());
-        return {};
-      }
-      llvm::SmallVector<TemplateArg, 2> Args;
-      if (!resolveTemplateArgs(Template, N->getTemplateArgs(), T->getRange(),
-                               Args))
-        return {};
-      Result = resolveAliasTemplate(Template, Args, T->getRange().Start);
-      if (!Result)
-        return {};
-      // "const Ptr<T>" where Ptr<T> is "T*" is a const pointer.
-      return N->isConst() ? Result.withConst() : Result;
-    }
-    // The class a variable template is kept as is not a type
-    // (checkVariableTemplateId makes it without naming it).
-    if (Template && Template->isClassTemplate() &&
-        cast<RecordDecl>(Template->getPattern())->isVariableTemplate()) {
-      error(T->getRange().Start,
-            "'" + N->getName() + "' is a variable template, not a type; '" +
-                N->getName() + "<...>' is a value",
-            T->getRange());
-      return {};
-    }
-    if (Template && Template->isClassTemplate()) {
-      // Inside a specialization the name of the template is the class
-      // itself, as in C++.
-      const RecordDecl *Self = currentClass() ? currentClass() : CurRecord;
-      if (!N->hasTemplateArgs() && Self && Self->isSpecialization() &&
-          Self->getTemplate() == Template)
-        return N->isConst() ? Self->getType().withConst() : Self->getType();
-      if (!N->hasTemplateArgs() && BareFor == T) {
-        BareTemplate = Template;
-        return {};
-      }
-      if (!N->hasTemplateArgs()) {
-        error(T->getRange().Start,
-              "'" + N->getName() + "' is a class template; say which one: '" +
-                  N->getName() + "<...>'",
-              T->getRange());
-        return {};
-      }
-      llvm::SmallVector<TemplateArg, 2> Args;
-      if (!resolveTemplateArgs(Template, N->getTemplateArgs(), T->getRange(),
-                               Args))
-        return {};
-      Result = instantiateClass(Template, Args, T->getRange().Start);
-      if (!Result)
-        return {};
-    } else if (N->hasTemplateArgs()) {
+    if (N->hasTemplateArgs()) {
       error(T->getRange().Start, "'" + N->getName() + "' is not a template",
             T->getRange());
       return {};
@@ -1136,7 +1116,8 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
       Result = resolveAlias(Written, T->getRange().Start);
       if (!Result)
         return {};
-    } else if (const auto *Alias = llvm::dyn_cast_if_present<TypeAliasDecl>(D)) {
+    } else if (const auto *Alias =
+                   llvm::dyn_cast_if_present<TypeAliasDecl>(D)) {
       Result = Alias->getType();
       if (!Result) // an alias in a function whose type was reported
         return {};
@@ -1177,6 +1158,47 @@ QualType Sema::resolveTypeOnly(const TypeRepr *T, bool AllowAuto) {
   }
   QualType Result = Ctx.getBuiltinType(B->getBuiltinKind());
   return B->isConst() ? Result.withConst() : Result;
+}
+
+QualType Sema::resolveTemplateType(const NamedTypeRepr *N,
+                                   const TemplateDecl *Template) {
+  llvm::SMRange Range = N->getRange();
+  // The class a variable template is kept as is not a type (templateVariable
+  // makes it without naming it).
+  if (isVariableTemplate(Template)) {
+    error(Range.Start,
+          "'" + N->getName() + "' is a variable template, not a type; '" +
+              N->getName() + "<...>' is a value",
+          Range);
+    return {};
+  }
+  bool IsAlias = Template->isAliasTemplate();
+  if (!N->hasTemplateArgs()) {
+    // Inside a specialization the name of the template is the class itself,
+    // as in C++.
+    const RecordDecl *Self = currentClass() ? currentClass() : CurRecord;
+    if (!IsAlias && Self && Self->isSpecialization() &&
+        Self->getTemplate() == Template)
+      return N->isConst() ? Self->getType().withConst() : Self->getType();
+    if (!IsAlias && BareFor == N) {
+      BareTemplate = Template;
+      return {};
+    }
+    error(Range.Start,
+          "'" + N->getName() + "' is " +
+              (IsAlias ? "an alias template; say which type: '"
+                       : "a class template; say which one: '") +
+              N->getName() + "<...>'",
+          Range);
+    return {};
+  }
+  llvm::SmallVector<TemplateArg, 2> Args;
+  if (!resolveTemplateArgs(Template, N->getTemplateArgs(), Range, Args))
+    return {};
+  QualType Result = IsAlias ? resolveAliasTemplate(Template, Args, Range.Start)
+                            : instantiateClass(Template, Args, Range.Start);
+  // "const Ptr<T>" where Ptr<T> is "T*" is a const pointer.
+  return Result && N->isConst() ? Result.withConst() : Result;
 }
 
 /// Whether O names a function, "f" or "*fp", rather than computing a pointer
@@ -1527,7 +1549,14 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   ForEachEnum([&](EnumDecl *E) { askUnderlyingType(E, E->getNameLoc()); });
   // The types of template parameters that are values, also of templates
   // nobody uses.
-  forEachDecl([&](Decl *D) {
+  auto ForEachParams = [&](llvm::function_ref<void(Decl *)> Fn) {
+    forEachDecl([&](Decl *D) {
+      Fn(D);
+      if (auto *R = dyn_cast<RecordDecl>(D))
+        llvm::for_each(R->getNestedTemplates(), Fn);
+    });
+  };
+  ForEachParams([&](Decl *D) {
     llvm::ArrayRef<TemplateParam> Params;
     if (const auto *T = dyn_cast<TemplateDecl>(D))
       Params = T->getParams();
@@ -1550,6 +1579,8 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   forEachDecl([&](Decl *D) {
     if (auto *T = dyn_cast<TemplateDecl>(D); T && T->isPartialSpecialization())
       askSpecialization(T);
+    else if (auto *R = dyn_cast<RecordDecl>(D))
+      askMemberSpecializations(R);
   });
   ForEachClass([&](RecordDecl *R) {
     if (R->isSpecialization())
@@ -1994,12 +2025,17 @@ void Sema::resolveUsings(RecordDecl *R) {
                               U->Name + "'");
       continue;
     }
-    if (const Decl *Own = R->findField(U->Name) ? (const Decl *)R->findField(U->Name)
-                          : R->findFieldPack(U->Name) ? (const Decl *)R->findFieldPack(U->Name)
-                          : R->findStaticVar(U->Name) ? (const Decl *)R->findStaticVar(U->Name)
-                          : R->findAlias(U->Name) ? (const Decl *)R->findAlias(U->Name)
-                          : R->findEnum(U->Name) ? (const Decl *)R->findEnum(U->Name)
-                          : (const Decl *)R->findNested(U->Name)) {
+    if (const Decl *Own =
+            R->findField(U->Name) ? (const Decl *)R->findField(U->Name)
+            : R->findFieldPack(U->Name)
+                ? (const Decl *)R->findFieldPack(U->Name)
+            : R->findStaticVar(U->Name)
+                ? (const Decl *)R->findStaticVar(U->Name)
+            : R->findAlias(U->Name) ? (const Decl *)R->findAlias(U->Name)
+            : R->findEnum(U->Name)  ? (const Decl *)R->findEnum(U->Name)
+            : R->findNested(U->Name)
+                ? (const Decl *)R->findNested(U->Name)
+                : (const Decl *)R->findNestedTemplate(U->Name)) {
       error(U->NameLoc, "'" + U->Name + "' is already a member of '" +
                             R->getName() + "' that is not a function");
       note(Own->getNameLoc(), "'" + U->Name + "' is declared here");
@@ -2019,7 +2055,11 @@ void Sema::checkMemberNames(const RecordDecl *R) {
   llvm::SmallVector<const Decl *, 8> Members;
   llvm::append_range(Members, R->getEnums());
   llvm::append_range(Members, R->getAliases());
-  llvm::append_range(Members, R->getNested());
+  llvm::copy_if(R->getNested(), std::back_inserter(Members),
+                [](const RecordDecl *N) { return !N->isSpecialization(); });
+  llvm::copy_if(
+      R->getNestedTemplates(), std::back_inserter(Members),
+      [](const TemplateDecl *T) { return !T->isPartialSpecialization(); });
   llvm::append_range(Members, R->getStaticVars());
   // Those of an anonymous union are members of the class around it.
   if (R->isAnonymous())
@@ -2054,15 +2094,17 @@ void Sema::checkNotNamedAsClass(const RecordDecl *R, const Decl *D) {
   if (D->getName() != R->getName() || R->getName().empty() ||
       R->isVariableTemplate())
     return;
-  const char *What = isa<FieldDecl, VarDecl>(D)           ? "data member"
-                     : isa<FunctionDecl, TemplateDecl>(D) ? "member function"
-                                                          : "member type";
+  const auto *T = dyn_cast<TemplateDecl>(D);
+  bool IsFunction = isa<FunctionDecl>(T ? T->getPattern() : D);
+  const char *What = isa<FieldDecl, VarDecl>(D) || isVariableTemplate(T)
+                         ? "data member"
+                     : IsFunction ? "member function"
+                                  : "member type";
   error(D->getNameLoc(),
         std::string("a ") + What + " cannot have the name of its class, '" +
             R->getName().str() + "'" +
-            (isa<FunctionDecl, TemplateDecl>(D)
-                 ? "; a constructor is written without a return type"
-                 : ""));
+            (IsFunction ? "; a constructor is written without a return type"
+                        : ""));
 }
 
 bool Sema::checkFunctionMemberName(const RecordDecl *R, const Decl *D) {
@@ -2082,6 +2124,11 @@ bool Sema::checkFunctionMemberName(const RecordDecl *R, const Decl *D) {
     Clash = R->findAlias(Name);
   if (!Clash)
     Clash = R->findNested(Name);
+  if (!Clash) {
+    Clash = R->findNestedTemplate(Name);
+    if (isVariableTemplate(Clash))
+      What = "data member";
+  }
   if (!Clash)
     return true;
   error(D->getNameLoc(),
@@ -6175,6 +6222,11 @@ void Sema::declareMemberEnums(RecordDecl *R, TranslationUnit *File) {
     N->setType(Ctx.createRecordType(N));
     declareMemberEnums(N, File);
   }
+  for (TemplateDecl *T : R->getNestedTemplates()) {
+    T->setModule(R->getModule());
+    T->setFile(File);
+    T->setExported(R->isExported());
+  }
   for (AliasDecl *A : R->getAliases()) {
     A->setModule(R->getModule());
     A->setFile(File);
@@ -7758,6 +7810,68 @@ void Sema::keepFunctionsOfConstants(ModuleDecl &M) {
 // Friends
 //===----------------------------------------------------------------------===//
 
+const TemplateDecl *
+Sema::findFriendTemplate(const RecordDecl::FriendTemplateName &N) {
+  auto Split = [](llvm::StringRef Path) {
+    auto [Around, Name] = Path.rsplit("::");
+    return Name.empty() ? std::pair(Name, Around) : std::pair(Around, Name);
+  };
+  auto [Qualifier, Name] = Split(N.Name);
+  auto IsModule = [&](llvm::StringRef Path) {
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    const ModuleDecl *Mod;
+    return findModule(Path, N.Range, Mod);
+  };
+  // "Shapes" in "Shapes::Box", as a type.
+  auto ClassNamed = [&](auto &&Self, llvm::StringRef Path) -> TypeRepr * {
+    auto [Around, Last] = Split(Path);
+    bool OfClass = !Around.empty() && !IsModule(Around);
+    return Ctx.create<NamedTypeRepr>(
+        Last, /*IsConst=*/false, N.Range, OfClass ? llvm::StringRef() : Around,
+        llvm::ArrayRef<TypeRepr *>(), /*HasTemplateArgs=*/false,
+        OfClass ? Self(Self, Around) : nullptr);
+  };
+  Decl *D = nullptr;
+  if (Qualifier.empty()) {
+    D = lookup(Name);
+    // Inside a class template its own name stands for the class.
+    if (llvm::isa_and_present<TypeAliasDecl>(D)) {
+      noteName(CurModule, Name);
+      D = CurModule->Names.lookup(Name);
+    }
+  } else if (llvm::StringRef First = Qualifier.split("::").first;
+             !IsModule(Qualifier) && (Qualifier != First || lookup(First))) {
+    QualType Class = resolveType(ClassNamed(ClassNamed, Qualifier));
+    if (!Class)
+      return nullptr;
+    if (Class->isRecord())
+      D = findMemberType(Class->getRecordDecl(), Name);
+    if (const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+        T && !checkMemberAccess(T->getOuterClass(), T, T->getAccess(),
+                                N.Range.Start, Class->getRecordDecl()))
+      return nullptr;
+  } else {
+    const ModuleDecl *Mod;
+    if (!findModule(Qualifier, N.Range, Mod))
+      return nullptr;
+    noteName(Mod, Name);
+    D = Mod->Names.lookup(Name);
+    if (D && !checkExported(Mod, D, Name, N.Range))
+      return nullptr;
+  }
+  const auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+  if (T && T->isClassTemplate())
+    return T;
+  error(N.Range.Start,
+        D ? "'" + N.Name +
+                "' is not a class template; 'template <...> "
+                "friend class' names one"
+          : "use of undeclared name '" + N.Name + "'",
+        N.Range);
+  return nullptr;
+}
+
 void Sema::resolveFriendClasses(RecordDecl *R) {
   if (R->getFriendTypes().empty() && R->getFriendTemplateNames().empty())
     return;
@@ -7804,35 +7918,9 @@ void Sema::resolveFriendClasses(RecordDecl *R) {
   }
   llvm::SmallVector<const TemplateDecl *, 1> Templates;
   for (const RecordDecl::FriendTemplateName &N : R->getFriendTemplateNames()) {
-    auto [Qualifier, Name] = N.Name.rsplit("::");
-    if (Name.empty())
-      std::swap(Qualifier, Name);
-    Decl *D = nullptr;
-    if (Qualifier.empty()) {
-      D = lookup(Name);
-      // Inside a class template its own name stands for the class.
-      if (llvm::isa_and_present<TypeAliasDecl>(D)) {
-        noteName(CurModule, Name);
-        D = CurModule->Names.lookup(Name);
-      }
-    } else {
-      const ModuleDecl *Mod;
-      if (!findModule(Qualifier, N.Range, Mod))
-        continue;
-      noteName(Mod, Name);
-      D = Mod->Names.lookup(Name);
-      if (D && !checkExported(Mod, D, Name, N.Range))
-        continue;
-    }
-    auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
-    if (!T || !T->isClassTemplate()) {
-      error(N.Range.Start,
-            D ? "'" + N.Name + "' is not a class template; 'template <...> "
-                               "friend class' names one"
-              : "use of undeclared name '" + N.Name + "'",
-            N.Range);
+    const TemplateDecl *T = findFriendTemplate(N);
+    if (!T)
       continue;
-    }
     // The parameters say which template is meant, as it is declared.
     auto *Head = const_cast<TemplateDecl *>(N.Head);
     Head->setModule(CurModule);
@@ -7891,6 +7979,14 @@ void Sema::resolveFriendFunctions(RecordDecl *R) {
   for (FunctionDecl *F : R->getFriends()) {
     if (!F->getReturnType() || !M)
       continue;
+    if (F->namesInstance()) {
+      llvm::SmallVector<const TemplateDecl *, 4> Templates;
+      if (auto It = M->FunctionTemplates.find(F->getName());
+          It != M->FunctionTemplates.end())
+        Templates.assign(It->second.begin(), It->second.end());
+      resolveFriendInstance(R, F, Templates, F->getName().str(), Granted);
+      continue;
+    }
     const FunctionDecl *Match = nullptr;
     if (auto It = M->Functions.find(F->getName()); It != M->Functions.end())
       for (const FunctionDecl *G : It->second)
@@ -7985,10 +8081,43 @@ void Sema::resolveFriendFunctions(RecordDecl *R) {
       Ctx.copyArray<const TemplateDecl *>(GrantedTemplates));
 }
 
+void Sema::resolveFriendInstance(
+    const RecordDecl *R, FunctionDecl *F,
+    llvm::ArrayRef<const TemplateDecl *> Templates, const std::string &Name,
+    llvm::SmallVectorImpl<const FunctionDecl *> &Functions) {
+  bool Ambiguous = false;
+  if (const FunctionDecl *Match =
+          chooseFunction({{}, Templates, F->getInstanceArgs()},
+                         cast<FunctionType>(functionTypeOf(F).getType()),
+                         F->getNameLoc(), F->getRange(), &Ambiguous)) {
+    Functions.push_back(Match->getCanonical());
+    return;
+  }
+  error(F->getNameLoc(),
+        "'" + Name + "<...>' is declared a friend of '" + R->getName() +
+            (Ambiguous ? "', and more than one function template '" + Name +
+                             "' has an instance with these parameters and "
+                             "this return type; write more of its arguments"
+                       : "', but no function template '" + Name +
+                             "' has an instance with these parameters and "
+                             "this return type"));
+  for (const TemplateDecl *T : Templates)
+    note(T->getNameLoc(), "this is a template '" + Name + "'");
+}
+
 void Sema::resolveFriendMember(
     const RecordDecl *R, const RecordDecl::FriendMember &Friend,
     llvm::SmallVectorImpl<const FunctionDecl *> &Functions,
     llvm::SmallVectorImpl<const TemplateDecl *> &Templates) {
+  if (const auto *T = dyn_cast<TemplateDecl>(Friend.Member);
+      T && namesParamOf(Friend.Class, T)) {
+    error(Friend.Class->getRange().Start,
+          "a member function of every class made from a template cannot be a "
+          "friend; make the class template one: 'template<...> friend class "
+          "...;'",
+          Friend.Class->getRange());
+    return;
+  }
   QualType Ty = resolveType(Friend.Class);
   if (!Ty)
     return;
@@ -8046,6 +8175,8 @@ void Sema::resolveFriendMember(
   }
   const FunctionDecl *Match = nullptr;
   for (FunctionDecl *M : C->getMemberFunctions()) {
+    if (F->namesInstance())
+      break;
     if (M->isFriend() || M->getFunctionKind() != F->getFunctionKind() ||
         (!F->isConversion() && M->getName() != F->getName()))
       continue;
@@ -8055,6 +8186,26 @@ void Sema::resolveFriendMember(
       Match = M;
     else
       Others.push_back(M);
+  }
+  // "friend int32_t C::f<char>(char);", or without the '<char>', which says
+  // the same if no other function is meant ([dcl.meaning]).
+  if (!Match && F->getFunctionKind() == FunctionDecl::FunctionKind::Function &&
+      !F->isConversion()) {
+    llvm::SmallVector<const TemplateDecl *, 2> Templates;
+    for (const TemplateDecl *M : C->getMemberTemplates())
+      if (const auto *P = cast<FunctionDecl>(M->getPattern());
+          M->getName() == F->getName() && P->isConst() == F->isConst() &&
+          P->getRefQualifier() == F->getRefQualifier())
+        Templates.push_back(M);
+    if (F->namesInstance() || (!Templates.empty() && Others.empty())) {
+      size_t Before = Functions.size();
+      resolveFriendInstance(R, F, Templates, Name, Functions);
+      if (Functions.size() != Before &&
+          !checkMemberAccess(C, Functions.back()->getTemplate(),
+                             Functions.back()->getAccess(), Loc, C))
+        Functions.pop_back();
+      return;
+    }
   }
   if (!Match) {
     NoMatch(F->isConstructor()  ? "constructor with these parameters"

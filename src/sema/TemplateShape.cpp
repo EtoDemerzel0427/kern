@@ -48,6 +48,71 @@ std::string ShapeBuilder::keyOf(const Shape *S) {
   return Key;
 }
 
+void ShapeBuilder::addParams(const Shape *S,
+                             llvm::SmallVectorImpl<unsigned> &Out) {
+  if (S->K == Shape::Param)
+    Out.push_back(S->Index);
+  if (S->K == Shape::Value || S->K == Shape::Decltype)
+    Out.append(S->Packs.begin(), S->Packs.end());
+  for (const Shape *K : S->Kids)
+    addParams(K, Out);
+}
+
+void ShapeBuilder::setText(Shape &S, const Expr *E, const Env &Names) {
+  S.Text = tokens(E, Names);
+  for (const auto &[IsName, Text] : Tokens.find(E)->second)
+    if (auto It = IsName ? Names.find(Text) : Names.end(); It != Names.end())
+      for (const Shape *For : It->second.Shapes)
+        addParams(For, S.Packs);
+}
+
+const Shape *ShapeBuilder::of(QualType T) {
+  Shape S;
+  S.Const = T.isConst();
+  if (const auto *B = dyn_cast<BuiltinType>(T.getType())) {
+    S.K = Shape::Builtin;
+    S.Index = unsigned(B->getBuiltinKind());
+  } else if (T->isPointer()) {
+    S.K = Shape::Pointer;
+    S.Kids.push_back(of(T->getPointee()));
+  } else if (T->isReference()) {
+    S.K = Shape::Reference;
+    S.Flag = T->isRValueReference();
+    S.Kids.push_back(of(T->getReferent()));
+  } else if (const auto *F = dyn_cast<FunctionType>(T.getType())) {
+    S.K = Shape::Function;
+    S.Flag = F->isVariadic();
+    S.Kids.push_back(of(F->getReturnType()));
+    for (QualType P : F->getParams())
+      S.Kids.push_back(of(P));
+  } else if (T->isEnum()) {
+    S.K = Shape::Named;
+    S.D = T->getEnumDecl();
+  } else if (T->isRecord()) {
+    const RecordDecl *R = T->getRecordDecl();
+    S.K = Shape::Named;
+    S.D = R;
+    if (const TemplateDecl *Of = R->getTemplate()) {
+      S.D = Of;
+      S.Flag = true;
+      for (const TemplateArg &A : R->getTemplateArgs()) {
+        if (!A.IsValue) {
+          S.Kids.push_back(of(A.Ty));
+          continue;
+        }
+        Shape V;
+        V.K = Shape::Value;
+        V.Text = toString(A);
+        S.Kids.push_back(intern(std::move(V)));
+      }
+    }
+  } else {
+    S.K = Shape::Unresolved;
+    S.Text = toString(T);
+  }
+  return intern(std::move(S));
+}
+
 const Shape *ShapeBuilder::intern(Shape S) {
   std::string Key;
   llvm::raw_string_ostream OS(Key);
@@ -139,7 +204,7 @@ const Shape *ShapeBuilder::of(const TypeRepr *R, const Env &Names,
     S.K = Shape::Decltype;
     S.Flag = Dt->isAuto();
     if (Dt->getOperand())
-      S.Text = tokens(Dt->getOperand(), Names);
+      setText(S, Dt->getOperand(), Names);
   } else if (const auto *V = dyn_cast<ValueTypeRepr>(R)) {
     return value(V->getValue(), Names);
   } else if (isa<PackExpansionTypeRepr>(R)) {
@@ -210,7 +275,7 @@ const Shape *ShapeBuilder::value(const Expr *V, const Env &Names) {
       return It->second.Pack ? failed() : It->second.Shapes[0];
   Shape S;
   S.K = Shape::Value;
-  S.Text = tokens(V, Names);
+  setText(S, V, Names);
   return intern(std::move(S));
 }
 
@@ -242,23 +307,30 @@ const Shape *ShapeBuilder::named(const NamedTypeRepr *N, const Env &Names,
   Shape S;
   S.Const = N->isConst();
   S.Flag = N->hasTemplateArgs();
+  const Decl *D = nullptr;
   if (N->getOuter()) {
     const Shape *Outer = of(N->getOuter(), Names, Mod, File);
     // "A::I" with A a class that is not made from a template: which type
     // that is does not depend on anything.
+    // "A::Box<T>" is a template found there.
     if (const auto *R = llvm::dyn_cast_if_present<RecordDecl>(Outer->D);
-        R && Outer->K == Shape::Named && Outer->Kids.empty() &&
-        !N->hasTemplateArgs())
-      if (const Shape *Member = memberType(
-              R, N->getName(), R->getModule() ? R->getModule() : Mod, File))
+        R && Outer->K == Shape::Named && Outer->Kids.empty()) {
+      if (N->hasTemplateArgs())
+        D = R->findNestedTemplate(N->getName());
+      else if (const Shape *Member =
+                   memberType(R, N->getName(),
+                              R->getModule() ? R->getModule() : Mod, File))
         return S.Const ? withConst(Member, true) : Member;
-    S.K = Shape::Member;
-    S.Text = N->getName().str();
-    S.Kids.push_back(Outer);
-    list(N->getTemplateArgs(), Names, Mod, File, S.Kids);
-    return intern(std::move(S));
+    }
+    if (!D) {
+      S.K = Shape::Member;
+      S.Text = N->getName().str();
+      S.Kids.push_back(Outer);
+      list(N->getTemplateArgs(), Names, Mod, File, S.Kids);
+      return intern(std::move(S));
+    }
   }
-  bool Plain = N->getQualifier().empty() && !N->hasTemplateArgs();
+  bool Plain = !D && N->getQualifier().empty() && !N->hasTemplateArgs();
   if (Plain)
     if (auto It = Names.find(N->getName()); It != Names.end()) {
       if (It->second.Pack)
@@ -273,7 +345,12 @@ const Shape *ShapeBuilder::named(const NamedTypeRepr *N, const Env &Names,
         if (const Shape *Member = memberType(
                 R, N->getName(), R->getModule() ? R->getModule() : Mod, File))
           return S.Const ? withConst(Member, true) : Member;
-  const Decl *D = Find(N, Mod, File);
+  if (N->getQualifier().empty() && N->hasTemplateArgs())
+    for (const RecordDecl *Class : {First, Within})
+      for (const RecordDecl *R = Class; R && !D; R = R->getParentClass())
+        D = R->findNestedTemplate(N->getName());
+  if (!D)
+    D = Find(N, Mod, File);
   // An alias is what it stands for, in the module it is written in.
   if (const auto *Alias = llvm::dyn_cast_if_present<AliasDecl>(D);
       Alias && Plain && Depth < MaxDepth) {

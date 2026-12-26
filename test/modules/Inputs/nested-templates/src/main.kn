@@ -1,0 +1,21 @@
+import std;
+import shapes;
+
+template<typename U>
+int32_t show(const shapes::Plain::Cell<U>& c) { return c.twice(); }
+
+template<typename X>
+int32_t weightOf() { return typename X::template Slot<char>{}.weight(); }
+
+int32_t main() {
+  using Shelf = shapes::Shelf<int32_t>;
+  typename Shelf::Slot<char> a{1, 'a'};
+  int32_t n = 5;
+  typename Shelf::Slot<int32_t> b{2, 3};
+  typename Shelf::Row<int32_t> row{{b, b}};
+  std::println("{} {} {} {}", a.weight(), shapes::Shelf<int32_t>::Slot<int32_t*>{&n}.weight(),
+               shapes::Shelf<int32_t>::Slot<bool>{}.weight(), Shelf::total<int32_t>(row));
+  std::println("{} {} {} {}", Shelf::cost<char>, Shelf::cost<bool>,
+               show(shapes::Plain::Cell<char>{'\x02'}), weightOf<Shelf>());
+  return 0;
+}

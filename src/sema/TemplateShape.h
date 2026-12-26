@@ -19,6 +19,7 @@
 #ifndef KERN_SEMA_TEMPLATESHAPE_H
 #define KERN_SEMA_TEMPLATESHAPE_H
 
+#include "ast/Type.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -78,6 +79,8 @@ struct Shape {
   unsigned Index = 0;
   const Decl *D = nullptr;
   std::string Text;
+  /// For PackExpansion, see there. For Value and Decltype: the parameters
+  /// that Text names.
   llvm::SmallVector<unsigned, 2> Packs;
   llvm::SmallVector<const Shape *, 2> Kids;
 
@@ -115,6 +118,8 @@ public:
   /// what Names says.
   const Shape *of(const TypeRepr *R, const Env &Names, const ModuleDecl *Mod,
                   TranslationUnit *File);
+  /// A type that is known.
+  const Shape *of(QualType T);
   /// The tokens of an expression, the names Names knows replaced by what
   /// they stand for.
   std::string tokens(const Expr *E, const Env &Names);
@@ -127,12 +132,18 @@ public:
   const Shape *withConst(const Shape *S, bool Const);
   /// A short text that only this shape has, for keys.
   static std::string keyOf(const Shape *S);
+  /// Adds the parameters S is made of, by position.
+  static void addParams(const Shape *S, llvm::SmallVectorImpl<unsigned> &Out);
+
+  /// The one shape that is like S.
+  const Shape *intern(Shape S);
 
 private:
-  const Shape *intern(Shape S);
   const Shape *named(const NamedTypeRepr *N, const Env &Names,
                      const ModuleDecl *Mod, TranslationUnit *File);
   const Shape *value(const Expr *V, const Env &Names);
+  /// S says what the expression E says.
+  void setText(Shape &S, const Expr *E, const Env &Names);
   /// The type that is the member Name of R, written out if it is an alias;
   /// null if R declares none.
   const Shape *memberType(const RecordDecl *R, llvm::StringRef Name,

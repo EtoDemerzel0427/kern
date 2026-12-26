@@ -23,11 +23,11 @@ struct Plain {
     // CHECK-DAG: :[[@LINE-1]]:5: error: a destructor cannot be a template
     ~Plain() {}
     template<typename T>
-    // CHECK-DAG: :[[@LINE-1]]:5: error: only a member function can be a template inside a class; a member variable cannot
+    // CHECK-DAG: :[[@LINE-1]]:5: error: a data member that each object has cannot be a template; a constant of the class can: 'static constexpr'
     int32_t y;
     template<>
-    // CHECK-DAG: :[[@LINE-1]]:14: error: a member template cannot be specialized; write an overload
     void none() {}
+    // CHECK-DAG: :[[@LINE-1]]:5: error: only a class template or a variable template can be specialized (spec §8.3); for a function, write an overload
     template<typename T>
     int32_t x() { return 0; }
     // CHECK-DAG: :[[@LINE-1]]:13: error: 'x' is already a data member of 'Plain'

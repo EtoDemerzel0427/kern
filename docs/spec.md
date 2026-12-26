@@ -1323,7 +1323,7 @@ std::vector<int32_t>::iterator it = v.begin();
 - 名字不能和类的其他成员相同，也不能和类同名。和命名空间作用域的别名一样不分先后，绕回自己报错，没被用到的也检查。C++ 里成员声明（函数体、默认实参、默认成员初始值之外）只看得见前面声明的成员，所以 `using A = B; using B = int32_t;` 在 C++ 里是错的，Kern 接受。一种情况报错：类外面也有这个名字的类型，类里在成员别名（或嵌套的类、枚举）声明之前就用到了它。C++ 在那里找到的是外面的类型，之后才是成员，同一个名字在类里有两个意思（[class.member.lookup]/6，不要求报错，g++ 报，clang 不报），Kern 一律是成员，结果会和 clang 不同。
 - 类模板的每个实例各有一份，`Box<int32_t>::value_type` 和 `Box<bool>::value_type` 是不同的类型；别名里的错误在实例化时针对这组实参报告，和 C++ 一样。右边可以用 `decltype`（§4.7）。
 - 有了它，类型特征就能照 C++ 的写法写：`std::remove_reference_t`、`std::remove_const_t`、`std::remove_cvref_t`（`lib/std/type_traits.kn`，主模板加偏特化，`type` 成员）。标准库容器有 C++ 的成员类型：`value_type`、`size_type`、`reference`、`pointer`、`iterator`、`const_iterator` 等，`unordered_map` 有 `key_type`、`mapped_type`，`expected` 有 `error_type`。
-- 还没有的：类里的别名模板（`template<class U> using rebind = ...;`）。`using a::b;` 和 `using namespace` 见 §2.6。
+- 类里也可以写别名模板（`template<class U> using rebind = ...;`），见 §8.6。`using a::b;` 和 `using namespace` 见 §2.6。
 
 **函数里的别名。** `using T = int32_t;` 可以写在函数体的任何一个块里，也可以是 `if`、`switch`、`for` 括号里的第一条语句（C++23）。从声明处到块结束有效，先声明后使用；内层块可以再声明一个同名的，也可以用变量遮住它。模板里的别名可以依赖模板参数，每个实例各算一次。和 C++ 一样，函数里不能声明别名模板。
 
@@ -1394,7 +1394,8 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
     - 只声明的 `template <size_t I, typename... Us> friend Us...[I]& get(variant<Us...>& v);`（以及 `friend R f(auto x);`）给同一模块命名空间作用域里**同一个**函数模板访问权，它的每个实例都是友元。同一个指模板参数（种类、个数、包）、函数参数、返回类型、`requires` 子句都相同，参数叫什么名字不管；比较的是写出来的类型，`decltype(...)` 和 `requires` 子句按写出来的文字比较（判断两个模板是不是同一个也是这样）。找不到报错（C++ 要到用的时候才报访问错误），返回类型不同时附一条说明指出那个模板。
     - 类里定义的 `template <typename U> friend bool operator==(const Box& a, const U& b) { ... }`、`friend T twice(const Box& b, auto k) { ... }` 和非模板的类里定义的友元一样，只能通过调用的实参找到（运算符按操作数），写模板实参的 `convert<double>(b)` 也行（C++20）。类模板里的，每个实例各有一个模板。函数体由调用它的模块生成，和别的模板一样（`test/modules/friend-templates.kn`）。和命名空间作用域里同一个模板并存、同一个类里定义两次，都报错。
     - 测试：`test/codegen/run-friend-templates.kn`（除去用了成员包的一行，输出和 clang、GCC 一样）、`test/sema/friend-templates.kn`。
-  - 还没有实现：函数模板的一个实例作友元（`friend void f<int32_t>(int32_t);`）。都报错并说明。
+  - **函数模板的一个实例作友元**，和 C++ 一样：`friend void f<int32_t>(int32_t);`、`friend bool same<>(const Box& a, const Box& b);`、`friend bool operator==<T>(const Box&, const Box&);`。只有这一个实例有访问权。没写出来的模板实参从参数和返回类型推导，几个模板都合适时取更特殊的那个，找不到就报错。这种声明只是点名，所以不能带函数体和默认参数。成员函数模板的实例也可以，`friend R C::f<int32_t>(...) const;`；`C` 里没有同名的普通函数时 `<...>` 可以省略。
+  - **嵌套的类模板作友元**：`template<typename U> friend struct Shapes::Box;`。不能一次点名某个类模板所有实例的同一个成员函数（`template<typename T> friend int32_t P<T>::get();`，C++ 可以，很少见），报错并提示把整个类模板写成友元。
   - 特化和偏特化的实参里可以写私有类型（`template <> struct Tr<A::P>`），和 C++ 一样：那里只是说给谁特化。
   - 符号名：类里定义的友元跟在类后面，加 `F` 和同名的静态成员函数区分。
 - **`mutable` 数据成员**：和 C++ 一样，const 对象的 `mutable` 成员仍然能改，`const` 成员函数里也一样，常用来做缓存和计数。只能用在非静态数据成员上，不能同时是 `const`（报错并说明）。类里有 `mutable` 成员（包括成员的成员）的 `constexpr` 常量不放进只读内存，和 clang 一样，否则改它会崩。
@@ -1439,7 +1440,7 @@ Buffer& Buffer::operator=(Buffer&& o) { ... }
   - 成员函数可以在类外定义：`int32_t Outer::Inner::f() const { ... }`，构造函数是 `Outer::Inner::Inner(...)`。
   - 类模板里的嵌套类不是模板，但每个实例各有一份：`List<int32_t>::iterator` 和 `List<double>::iterator` 是不同的类型。它看得见模板参数，类名 `List` 在里面指的是 `List<T>`。成员函数和外层类的一样，用到才检查、才生成。
   - 符号名里嵌套类跟在外层类后面：`int32_t geo::Shape::Size::area() const` 是 `_KN3geo_5Shape4Size4areaK`，作参数类型时是 `M` 加外层类再加名字，和类里的枚举一样。
-  - 还没有的：类里的类模板（`template<class U> struct X` 写在类里）；嵌套类的前置声明 `struct Inner;` 和在外面定义 `struct Outer::Inner { ... };`（Kern 不需要前置声明，嵌套类写在外层类里）。
+  - 类里也可以写类模板，见 §8.6。没有的：嵌套类的前置声明 `struct Inner;` 和在外面定义 `struct Outer::Inner { ... };`（Kern 不需要前置声明，嵌套类写在外层类里）。
 - **函数里的类**（局部类，C++ [class.local]）。写在函数、成员函数、lambda、模板的函数体里都可以，可以有基类、虚函数、嵌套类型、运算符，可以做模板实参、从返回 `auto` 的函数返回：
 
   ```cpp
@@ -2080,7 +2081,7 @@ template<> struct std::hash<Point> {
 };
 ```
 
-- 只允许**类模板的全特化**，写法和 C++ 一样。函数模板不能特化，需要时写重载。
+- 只允许**类模板和变量模板的全特化**，写法和 C++ 一样。函数模板不能特化，需要时写重载。类里的模板的特化写在同一个类里（§8.6）。
 - 主模板可以只声明不定义（`template<typename T> struct hash;`）。这时每个用到的 `hash<X>` 都要有特化，否则报错。
 - **特化只能写在两个地方**：主模板所在的模块，或者实参里出现的某个类或枚举所在的模块（`gfx` 里可以写 `hash<Color>`）。"出现"不限于直接作为实参：穿过指针、穿过别的模板的实参都算，本模块的类模板实例化出来的类也算。`geom` 里可以写 `hash<Point>`、`hash<Point*>`、`hash<core::pair<Point, Point>>`、`hash<Line<int32_t>>`（`Line` 是 `geom` 的模板）；不能写 `hash<int32_t>`，也不能写 `hash<core::pair<int32_t, int32_t>>`。
 - 这条规则保证两件事。凡是能写出 `hash<pair<Point, Point>>` 的地方，一定叫得出 `Point`，也就读过 `Point` 所在的模块，所以一定能看到这个特化。两个模块要各写一份同样的特化，就得各自叫得出对方的一个类，也就是互相 import，而模块之间不允许循环依赖。同一个特化写了两次，或者写在它已经被用过之后，都在语义分析时报错。
@@ -2104,8 +2105,9 @@ template<typename T, typename... Ts> struct List<T, Ts...> { T head; List<Ts...>
 template<typename T> requires Small<T> struct C<T*> { ... };
 ```
 
+- 可以少写有默认值的实参，和 C++ 一样：主模板是 `template<typename A, typename B = int32_t> struct K` 时，`struct K<A*>` 就是 `struct K<A*, int32_t>`。
 - 用到 `X<args>` 时，先找全特化；没有的话，对每个偏特化像函数模板一样从实参推导出它自己的参数（能穿过指针、引用、`const`、别的模板的实参、函数类型的返回类型和参数），再把推导结果代回尖括号里，得到的必须**正好**是 `args`；有 `requires` 的还要满足它。都不合适就用主模板。
-- 引用要种类相同才匹配：`X<U&&>` 不匹配 `X<int32_t&>`。尖括号里的 `U&&` 不是转发引用，那条规则只对函数参数成立，和 C++ 一样（M7 之前这里会把 `U` 推成 `int32_t&`、再折叠成 `int32_t&`，错误地匹配上）。
+- 引用要种类相同才匹配：`X<U&&>` 不匹配 `X<int32_t&>`，`X<const U>` 不匹配任何引用。尖括号里的 `U&&` 不是转发引用，那条规则只对函数参数成立，和 C++ 一样（M7 之前这里会把 `U` 推成 `int32_t&`、再折叠成 `int32_t&`，错误地匹配上）。
 - 合适的不止一个时，选**最特化**的：它能接受的实参别的都能接受，反过来不行（`hash<const T*>` 比 `hash<T*>` 特化）。两个能接受的实参一样时，约束更强的那个胜出（和函数模板的规则一样，§8.7）。选不出来就报"有歧义"，列出所有合适的偏特化。`P<T, int32_t>` 和 `P<int32_t, T>` 遇到 `P<int32_t, int32_t>` 就是这样，和 C++ 一样。
 - 声明时检查：主模板必须是类模板；实参个数、类型/值和主模板的参数对得上（包展开只能对主模板的参数包）；偏特化的每个参数都必须出现在实参里能推导的位置（C++ [temp.class.spec]/8）；和主模板一模一样（`template<typename T> struct box<T>`，没有 `requires`）报错；同样的实参、同样的约束写两次报错；偏特化必须有定义。
 - **写在哪里**的规则和全特化一样：主模板所在的模块，或者实参里出现的某个本模块的类、类模板、枚举所在的模块（按写出的名字找，因为偏特化的实参里有还不知道是什么的参数）。所以 `geom` 里能写 `hash<Box<T>>`，不能写 `hash<T*>`。理由也一样：能写出 `hash<geom::Box<int32_t>>` 的代码一定读过 `geom`。由此还能推出：偏特化不可能在它适用的类已经被用过之后才出现，所以不用像全特化那样检查。
@@ -2291,6 +2293,8 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - **函数模板可以重载**：一个名字可以同时有几个函数模板和几个普通函数，调用时在它们中间选。
   - 每个模板先按实参推导；推导不出来的不算候选。推导出来的，用它的实例和普通函数一起按 §6 的规则比较。
   - 实参对两个候选一样合适时，再比两条，和 C++ 一样：普通函数优先于模板的实例；两个都是模板的实例时，选**更特殊**的那个模板。模板 A 比 B 更特殊，是指能传给 A 的实参都能传给 B，反过来不行：`f(T*)` 比 `f(const T&)` 特殊，`f(const vector<T>&)` 比 `f(const T&)` 特殊，`f(T, T)` 比 `f(T, U)` 特殊，`f(const T&)` 比 `f(T&)` 特殊。分不出来就报二义。
+    - 参数类型里推不出模板参数的部分（`typename I<T>::type`、`Arr<T, N + 1>` 里的 `N + 1`）不影响比较，只要那个参数从别处推得出来（[temp.deduct.partial]/11）：`f(T, T)` 比 `f(T, typename I<T>::type)` 特殊。
+    - 运算符有成员和非成员两种写法，比较时成员函数的对象算第一个参数（[temp.func.order]/3）：成员 `operator+(T) const` 和 `operator+(const S&, T*)` 都合适时选后者。
   - 整数字面量在推导时按它自己的类型算（`f(5)` 推出 `T = int32_t`），传给普通函数时仍然取参数的类型（§6）：`g(size_t)` 和 `g(T*)` 并存时 `g(5)` 调用前者。
   - 写了尖括号的调用（`f<int32_t>(x)`，也包括空的 `f<>(x)`）只在模板里选，实参的个数或者种类（类型还是值）对不上的模板不算候选。
   - 两个模板的模板参数表和函数参数表除了名字以外完全一样，是重复定义。只有返回类型不同也是。模板参数按位置对应：`f(T, U)` 和 `f(U, T)`（都是 `template<typename T, typename U>`）是两个模板，`template<typename T, typename U> f(T, U)` 和 `template<typename U, typename T> f(U, T)` 是一个。
@@ -2303,7 +2307,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
   - 偏特化和全特化：`template<typename T> constexpr bool is_ptr_v<T*> = true;`、`template<> constexpr size_t a::weight_v<Pt> = 100;`。写在哪里的规则和类模板的特化一样（§8.3）：模板所在的模块，或者实参里的类所在的模块。类模板只能用类特化，变量模板只能用变量特化，写反了报错。
   - 初始化式里可以用自己的别的实例（`template<size_t N> constexpr size_t fact = N * fact<N - 1>;`，加一个 `fact<0>` 的全特化），也可以带 `requires`、默认实参、参数包。值可以是类的对象、lambda（`twice<int32_t>(21)` 调用它的 `operator()`）、引用。
   - 实现：一个变量模板是一个隐藏的类模板，里面只有一个静态数据成员，就是这个变量。`x_v<Args>` 先找到（或做出）类 `x_v<Args>`，再取这个成员。实例化、特化的匹配、跨模块、增量编译、`constinit` 变量的析构都直接用类模板和静态成员已有的做法，不另写一套。C++ 编译器把变量模板当成单独的一种模板；结果一样。
-  - 没有的：类里的变量模板（`template<typename T> static constexpr bool m = ...;`）。
+  - 类里的变量模板见本节末尾。
   - 验收：`test/codegen/run-variable-templates.kn`，输出和 clang、GCC 一样。
 - 验收程序：`test/codegen/run-vector.kn`，一个手写的 `vector<T>`，扩容时移动元素，析构次数对得上。
 
@@ -2390,7 +2394,39 @@ std::optional<std::string> name() { return "abc"; }   // string_view 转成 stri
 还没有的：
 
 - 在类外定义成员模板（`template<typename T> template<typename U> void Box<T>::f(U)`）：和类模板的成员函数一样，只能写在类里。
-- 成员模板的特化（Kern 没有函数模板特化，§8.2）、成员变量模板、类里的类模板。
+- 成员函数模板的特化（Kern 没有函数模板特化，§8.2）。
+
+#### 类里的类模板、别名模板、变量模板
+
+```cpp
+template<typename T>
+class Shelf {
+public:
+    template<typename U> struct Slot { T key; U value; };
+    template<typename U> struct Slot<U*> { U* value; };        // 偏特化
+    template<> struct Slot<bool> { };                          // 全特化
+
+    template<typename U> using Row = std::vector<Slot<U>>;
+
+    template<typename U> static constexpr int32_t cost = 10;
+    template<> constexpr int32_t cost<char> = 20;
+};
+
+Shelf<int32_t>::Slot<char> s{1, 'a'};
+template<typename A> using Other = typename A::template rebind<int32_t>;
+```
+
+写法和含义和 C++ 一样，规则是已有规则合起来的结果，没有新的：
+
+- 它是类的成员：受访问控制，被派生类继承，名字不能和别的成员相同，也不能和类同名，不分先后。类里直接写名字，类外写 `Outer::Name<...>`。前面是模板参数或函数里的别名时要写 `typename`（§4.6），C++ 要求写的 `template` 可写可不写。
+- 类模板里的，能用类的参数，自己的参数不能和类的参数同名。`Shelf<int32_t>` 和 `Shelf<bool>` 各有一个 `Slot` 模板，它们的实例是不同的类型。
+- 变量模板一定是 `static`，和别的静态成员一样写 `static constexpr` 或 `static constinit`。特化上不写 `static`（标准这样规定，clang 不管）。
+- **特化写在同一个类里**，全特化也一样（C++17 起可以）。不能写到类外面去：类的内容都在类里，这样也不会有在特化之前就用过它的问题。类模板里的全特化每个实例各有一份，实参可以用类的参数：`template<> constexpr int32_t v<T> = 2;`。
+- 推导能穿过去，只要外面的类是确定的：`template<typename U> int32_t f(const Shapes::Box<U>& b)`、`f(const Shapes::Row<U>& r)`。`typename S<X>::template Box<U>` 推不出 `X` 和 `U`，和 C++ 一样。省略实参的 `Shelf<int32_t>::Slot s{...}` 也从构造函数推导（§8.8）。
+- 函数里的类不能有这些模板，和 C++ 一样。派生类里不能写 `using Base::Slot;`（§5.7，类里的 `using` 只带成员函数）：基类的模板本来就能用，要放宽访问权限就写一个别名模板。
+- 实现：`RecordDecl::getNestedTemplates` 里是这些模板，每个从类模板做出来的类各有一份声明，函数体、类型的写法共用。全特化是一个普通的嵌套类。实例化、匹配特化、变量模板都走命名空间作用域的那一套代码。
+- 增量编译：整个模板的文字算类的接口，改了它，用到这个类的模块重编。
+- 测试：`test/audit/temp-decls.kn`（每个例子都和 clang 比较过）、`test/modules/nested-templates.kn`。
 
 ### 8.7 Concepts（M4g）
 

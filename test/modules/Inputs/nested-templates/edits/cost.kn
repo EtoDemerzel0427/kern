@@ -1,0 +1,56 @@
+import std;
+
+export template<typename T>
+class Shelf {
+public:
+  template<typename U>
+  struct Slot {
+    T key;
+    U value;
+    int32_t weight() const { return int32_t(sizeof(T) + sizeof(U)); }
+  };
+  template<typename U>
+  struct Slot<U*> {
+    U* value;
+    int32_t weight() const { return -1; }
+  };
+  template<>
+  struct Slot<bool> {
+    int32_t weight() const { return -2; }
+  };
+  template<typename U>
+  using Row = std::vector<Slot<U>>;
+  template<typename U>
+  static constexpr int32_t cost = 10;
+  template<>
+  constexpr int32_t cost<char> = 21;
+
+  template<typename U>
+  static int32_t total(const Row<U>& row) {
+    int32_t sum = 0;
+    for (const Slot<U>& s : row) {
+      sum += s.weight();
+    }
+    return sum;
+  }
+
+private:
+  template<typename U>
+  struct Secret {};
+};
+
+export struct Plain {
+  template<typename U>
+  struct Cell {
+    U value;
+    int32_t twice() const { return int32_t(value) * 2; }
+  };
+};
+
+// Used by nobody.
+export struct Other {
+  template<typename U>
+  struct Cell {
+    U value;
+  };
+};

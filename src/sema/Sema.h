@@ -34,6 +34,8 @@ class DiagnosticEngine;
 ///
 /// Whether the type of E can depend on what it is used for.
 bool dependsOnHint(const Expr *E);
+/// Whether a type written in template T names one of T's parameters.
+bool namesParamOf(const TypeRepr *R, const TemplateDecl *T);
 /// "area(const Rect&)" or "get() const", for listing candidates.
 std::string describeFunction(const FunctionDecl *F);
 /// Whether a cast, "T(x)" or static_cast, turns a From into a To when
@@ -450,6 +452,10 @@ private:
   llvm::ArrayRef<uint32_t>
   pathOfFields(const RecordDecl *R, llvm::ArrayRef<const FieldDecl *> Fields);
   QualType resolveTypeOnly(const TypeRepr *T, bool AllowAuto);
+  /// The type N stands for, whose name is the class or alias template
+  /// Template: the class made for its arguments, or what the alias says.
+  QualType resolveTemplateType(const NamedTypeRepr *N,
+                               const TemplateDecl *Template);
   QualType resolveFunctionType(const FunctionTypeRepr *T);
   /// An error in a type that cannot be made, such as a pointer to a
   /// reference. In a class made from a template it is given once: every
@@ -471,6 +477,11 @@ private:
   /// using-declaration brought it in, as in C++. Reports it.
   bool checkSpecializedName(const ModuleDecl *Mod, const TemplateDecl *T,
                             llvm::SMRange Range);
+  /// The class or variable template that Spec specializes: one of module
+  /// Qualifier, or one declared inside Class. Null after an error.
+  const TemplateDecl *findSpecialized(const Decl *Spec,
+                                      llvm::StringRef Qualifier,
+                                      const RecordDecl *Class);
   void declarePartialSpecialization(TemplateDecl *T);
   /// Whether a partial specialization is for these arguments of its
   /// primary template, and if so what its own parameters stand for.
@@ -868,6 +879,10 @@ private:
   /// (RecordDecl::isVariableTemplate). IsOne: E names such a template;
   /// null then only after an error.
   VarDecl *findTemplateVariable(DeclRefExpr *E, bool &IsOne);
+  /// The variable that E, a DeclRefExpr or an EnumeratorExpr, names with
+  /// arguments for the variable template T. Null after an error.
+  template <typename ExprT>
+  VarDecl *templateVariable(const TemplateDecl *T, const ExprT *E);
   /// Whether D is a variable template, or the variable of one named
   /// inside its own initializer.
   static bool isVariableTemplate(const Decl *D);
@@ -909,6 +924,10 @@ private:
   /// friend class X;" name, worked out before anything else in the
   /// class can use the access they give.
   void resolveFriendClasses(RecordDecl *R);
+  /// The class template that "template<...> friend class A::B;" names, "A"
+  /// being a module or a class. Null after reporting that there is none.
+  const TemplateDecl *
+  findFriendTemplate(const RecordDecl::FriendTemplateName &N);
   /// What "friend R f(...);" names: a function at namespace scope of R's
   /// module.
   void resolveFriendFunctions(RecordDecl *R);
@@ -919,6 +938,13 @@ private:
                       const RecordDecl::FriendMember &Friend,
                       llvm::SmallVectorImpl<const FunctionDecl *> &Functions,
                       llvm::SmallVectorImpl<const TemplateDecl *> &Templates);
+  /// "friend R f<Args>(...);" in the class R: the instance of one of the
+  /// templates that F, the declaration, names. Name is for messages.
+  void
+  resolveFriendInstance(const RecordDecl *R, FunctionDecl *F,
+                        llvm::ArrayRef<const TemplateDecl *> Templates,
+                        const std::string &Name,
+                        llvm::SmallVectorImpl<const FunctionDecl *> &Functions);
   /// Whether the code being checked is a friend of R.
   bool isFriendHere(const RecordDecl *R) const;
   /// The friend functions with that name defined in the classes of Args
@@ -1503,6 +1529,13 @@ private:
   /// whose parameter it is.
   const TypeRepr *expandAliasRepr(const NamedTypeRepr *Written,
                                   const TemplateDecl *Where);
+  /// Whether R is an instance of the class template that "Name<...>",
+  /// written in template Where, names.
+  bool isInstanceOf(const RecordDecl *R, const NamedTypeRepr *Written,
+                    const TemplateDecl *Where);
+  /// The same of R or one of its bases.
+  bool isMadeFrom(const RecordDecl *R, const NamedTypeRepr *Written,
+                  const TemplateDecl *Where);
   /// Whether Written, as a type in template Where, names a class template.
   bool namesClassTemplate(const NamedTypeRepr *Written,
                           const TemplateDecl *Where);
@@ -1556,6 +1589,15 @@ private:
   /// if whatever fits its parameters also fits B's, and not the other way
   /// around.
   int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+  /// The parameters of function template T, to compare it with Other. A
+  /// member function starts with one for its object if Other has none.
+  struct ComparedParam {
+    const Shape *Type;
+    const ParamDecl *Written; // null for the object
+    bool isPack() const;
+  };
+  llvm::SmallVector<ComparedParam, 4> comparedParams(const TemplateDecl *T,
+                                                     const TemplateDecl *Other);
   /// The same for two partial specializations of one class template (spec
   /// §8.3), by their arguments.
   int comparePartialSpecialization(const TemplateDecl *A,
@@ -1754,8 +1796,11 @@ private:
   argsByParam(llvm::ArrayRef<TemplateParam> Params,
               llvm::ArrayRef<TemplateArg> Args);
   /// The sizes of all the packs of T among Args, by name.
+  /// If T is declared inside a class, also those of the class.
   static PackSizes packSizes(const TemplateDecl *T,
                              llvm::ArrayRef<TemplateArg> Args);
+  /// The sizes of the packs that the code of R sees.
+  static PackSizes packSizesOf(const RecordDecl *R);
   /// How many arguments the last parameter of T has among Args if it is a
   /// pack; 0 if it is not.
   static unsigned packSize(const TemplateDecl *T,
@@ -1993,6 +2038,9 @@ private:
   /// the same, whichever of the two comes first in the source.
   void askSpecializations(llvm::StringRef Name);
   void askSpecialization(Decl *D);
+  /// The same for the templates declared inside R; all of them if Name is
+  /// empty.
+  void askMemberSpecializations(const RecordDecl *R, llvm::StringRef Name = {});
   /// Before it is checked whether something may use what is private in R.
   void askFriendClasses(const RecordDecl *R) const;
   void askFriendFunctions(const RecordDecl *R) const;

@@ -771,17 +771,33 @@ TypeRepr *Parser::parseMemberTypes(TypeRepr *Type, llvm::StringRef Qualifier,
   // After 'typename' so is one that a value is made of: "T::Kind{}".
   bool Typename = std::exchange(ExprTypename, false);
   std::string Path = Name.str();
-  while (cur().is(tok::coloncolon) && peek().is(tok::identifier) &&
-         (peek(2).is(tok::coloncolon) ||
-          (Typename && peek(2).isOneOf(tok::l_brace, tok::l_paren)) ||
-          isMemberTypeName(Qualifier, Path, peek().getText()))) {
+  while (cur().is(tok::coloncolon)) {
+    // "Outer::Box<int32_t>", "T::template Box<int32_t>::make()": a class
+    // made from a template declared inside the class.
+    bool SaysTemplate = peek().is(tok::kw_template);
+    const Token &Member = peek(1 + SaysTemplate);
+    unsigned After = 2 + SaysTemplate;
+    unsigned Args = SaysTemplate || isMemberTemplateName(Member.getText())
+                        ? templateArgsLength(After)
+                        : 0;
+    After += Args;
+    if (Member.isNot(tok::identifier) || (SaysTemplate && Args == 0) ||
+        !(peek(After).is(tok::coloncolon) ||
+          (Typename && peek(After).isOneOf(tok::l_brace, tok::l_paren)) ||
+          isMemberTypeName(Qualifier, Path, Member.getText())))
+      break;
     consume(); // '::'
+    if (SaysTemplate)
+      consume();
     Name = consume().getText();
     Path += "::" + Name.str();
-    Type = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
-                                     rangeFrom(Start), llvm::StringRef(),
-                                     llvm::ArrayRef<TypeRepr *>(),
-                                     /*HasTemplateArgs=*/false, Type);
+    llvm::SmallVector<TypeRepr *, 2> TemplateArgs;
+    if (Args != 0 && !parseTemplateArgs(TemplateArgs))
+      return nullptr;
+    Type = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false, rangeFrom(Start),
+                                     llvm::StringRef(),
+                                     Ctx.copyArray<TypeRepr *>(TemplateArgs),
+                                     /*HasTemplateArgs=*/Args != 0, Type);
   }
   return Type;
 }
@@ -1212,6 +1228,8 @@ Expr *Parser::parseQualifiedPrimary(const QualifiedName &Q, llvm::SMLoc Start) {
       Q.Name.getText(), /*IsConst=*/false, rangeFrom(Start), Qualifier,
       Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
   Type = parseMemberTypes(Type, Qualifier, Q.Name.getText(), Start);
+  if (!Type)
+    return nullptr;
   if (cur().is(tok::coloncolon))
     return parseEnumerator(Type, Start);
   return parseValueOfType(
@@ -1387,6 +1405,8 @@ Expr *Parser::parsePrimary() {
           TypeName, /*IsConst=*/false, rangeFrom(Start), llvm::StringRef(),
           Ctx.copyArray<TypeRepr *>(TemplateArgs), HasTemplateArgs);
       Type = parseMemberTypes(Type, "", TypeName, Start);
+      if (!Type)
+        return nullptr;
       if (cur().is(tok::coloncolon))
         return parseEnumerator(Type, Start);
       return parseValueOfType(Type, Start, TypeName);

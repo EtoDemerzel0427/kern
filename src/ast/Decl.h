@@ -545,6 +545,15 @@ public:
   /// names a function at namespace scope, which gets access.
   bool isFriend() const { return IsFriend; }
   void setFriend() { IsFriend = true; }
+  /// "friend void f<int32_t>(int32_t);", "friend void f<>(T);": the
+  /// declaration names one instance of a function template, with these
+  /// arguments written.
+  bool namesInstance() const { return NamesInstance; }
+  llvm::ArrayRef<TypeRepr *> getInstanceArgs() const { return InstanceArgs; }
+  void setInstanceArgs(llvm::ArrayRef<TypeRepr *> Args) {
+    NamesInstance = true;
+    InstanceArgs = Args;
+  }
   /// A member function without 'this': "static T make();", or the
   /// operator() of a lambda that captures nothing, as C++23 allows
   /// ("static operator()"), so that a pointer to it is a pointer to an
@@ -863,6 +872,8 @@ private:
   bool IsStatic = false;
   bool IsExplicitObject = false;
   bool IsFriend = false;
+  bool NamesInstance = false;
+  llvm::ArrayRef<TypeRepr *> InstanceArgs;
   bool IsClosureConversion = false;
   AccessSpecifier Access = AccessSpecifier::Public;
 };
@@ -1467,6 +1478,20 @@ public:
   /// "struct Node { ... };" written inside the class, in order.
   llvm::ArrayRef<RecordDecl *> getNested() const { return Nested; }
   void setNested(llvm::ArrayRef<RecordDecl *> N) { Nested = N; }
+  /// "template<typename U> using ptr = U*;", "template<typename U> struct
+  /// node { ... };", "template<typename U> static constexpr bool fits =
+  /// ...;": the templates declared inside the class that are not functions,
+  /// in order, the partial specializations among them. Like the member
+  /// templates each class made from a class template has its own. A
+  /// specialization for given arguments is one of the nested classes.
+  llvm::ArrayRef<TemplateDecl *> getNestedTemplates() const {
+    return NestedTemplates;
+  }
+  void setNestedTemplates(llvm::ArrayRef<TemplateDecl *> T) {
+    NestedTemplates = T;
+  }
+  /// The one of that name that is no specialization, or null.
+  TemplateDecl *findNestedTemplate(llvm::StringRef Name) const;
   /// "using Base::f;" (UsingMember).
   llvm::ArrayRef<UsingMember *> getUsings() const { return Usings; }
   void setUsings(llvm::ArrayRef<UsingMember *> U) { Usings = U; }
@@ -1477,6 +1502,9 @@ public:
     return false;
   }
   RecordDecl *findNested(llvm::StringRef Name) const;
+  /// The class this one is declared in, or that in turn, as far as it goes;
+  /// the class itself if it is not declared in one.
+  const RecordDecl *getOutermostClass() const;
   /// For a class declared inside another one: that class. Null for one at
   /// namespace scope.
   const RecordDecl *getParentClass() const { return ParentClass; }
@@ -1713,6 +1741,7 @@ private:
   llvm::ArrayRef<EnumDecl *> Enums;
   llvm::ArrayRef<AliasDecl *> Aliases;
   llvm::ArrayRef<RecordDecl *> Nested;
+  llvm::ArrayRef<TemplateDecl *> NestedTemplates;
   llvm::ArrayRef<UsingMember *> Usings;
   llvm::ArrayRef<VarDecl *> StaticVars;
   llvm::ArrayRef<StaticAssertStmt *> StaticAsserts;
@@ -1929,13 +1958,15 @@ public:
   bool clauseNamesParams() const { return ClauseNamesParams; }
   void setClauseNamesParams() { ClauseNamesParams = true; }
 
-  /// For a member function template: the class it is a member of. That is
+  /// For a template declared inside a class: that class. That is
   /// the class as written, or one made from a class template, whose
   /// template arguments the member template sees as well. The pattern's
   /// own parent is the class as written. Null for a template at
   /// namespace scope.
   const RecordDecl *getOuterClass() const { return OuterClass; }
   void setOuterClass(const RecordDecl *R) { OuterClass = R; }
+  /// For one declared inside a class: who can name it.
+  AccessSpecifier getAccess() const;
 
   /// For a function that stands for one way of making an object of a class
   /// template (ClassDeduction.cpp): that template, whose parameters are the

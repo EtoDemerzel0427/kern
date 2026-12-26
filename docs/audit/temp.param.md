@@ -70,4 +70,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **`template<Text T>`**，`Text` 是类模板，由实参推出它的参数：没有实现（val-deduced-class）。`template<auto T>` 能做同样的事，只是不检查是不是 `Text`。
 - `template<decltype(auto) V>` 没有：和 `auto` 的区别只在引用，而 Kern 没有引用的值参数。
 - 默认模板实参里 `decltype` 中的 lambda（param-default-lambda），见 `expr.prim.md`。
-- 类里的别名模板、成员变量模板、类里的类模板：审 13.7 时定。
+- 类里的别名模板、变量模板、类模板：已经实现，见 `temp.decls.md`。

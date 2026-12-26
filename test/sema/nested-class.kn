@@ -21,8 +21,8 @@ public:
   // CHECK-DAG: :10:10: note: previous declaration is here
   struct Shape { };
   // CHECK-DAG: :[[@LINE-1]]:10: error: a member type cannot have the name of its class, 'Shape'
-  template <typename U> struct Box { U u; };
-  // CHECK-DAG: :[[@LINE-1]]:3: error: a class template inside a class is not implemented yet; declare it at namespace scope
+  template <typename U> struct Size { U u; };
+  // CHECK-DAG: :[[@LINE-1]]:32: error: duplicate member 'Size'
 };
 struct Field {
   int32_t Inner = 0;

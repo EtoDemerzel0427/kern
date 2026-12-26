@@ -915,6 +915,8 @@ bool Parser::isMemberTemplateName(llvm::StringRef Name) const {
 
 void Parser::noteDataMembers() {
   unsigned Depth = 0;
+  // "template<typename U> static constexpr size_t size = ...;" is a template.
+  bool OfTemplate = false;
   for (size_t I = Index; I + 1 < Tokens.size(); ++I) {
     const Token &Tok = Tokens[I];
     if (Tok.isOneOf(tok::l_brace, tok::l_paren)) {
@@ -922,7 +924,10 @@ void Parser::noteDataMembers() {
     } else if (Tok.isOneOf(tok::r_brace, tok::r_paren)) {
       if (Depth-- == 0)
         return;
-    } else if (Depth == 0 && Tok.is(tok::identifier) &&
+      OfTemplate &= Tok.isNot(tok::r_brace); // the end of a body
+    } else if (Depth == 0 && Tok.isOneOf(tok::kw_template, tok::semi)) {
+      OfTemplate = Tok.is(tok::kw_template);
+    } else if (Depth == 0 && !OfTemplate && Tok.is(tok::identifier) &&
                Tokens[I + 1].isOneOf(tok::semi, tok::equal, tok::l_brace) &&
                (Tokens[I - 1].isOneOf(tok::identifier, tok::greater,
                                       tok::greatergreater, tok::star, tok::amp,
@@ -1293,13 +1298,19 @@ unsigned Parser::typeNameLength(unsigned Offset) const {
     Length += templateArgsLength(Length);
   // "Token::Kind", "Outer::Inner::Kind": types declared inside classes.
   std::string Path = Name.str();
-  while (peek(Length).is(tok::coloncolon) &&
-         peek(Length + 1).is(tok::identifier) &&
-         (First != Offset ||
-          isMemberTypeName(Qualifier, Path, peek(Length + 1).getText()))) {
-    Name = peek(Length + 1).getText();
-    Path += "::" + Name.str();
-    Length += 2;
+  while (peek(Length).is(tok::coloncolon)) {
+    unsigned At = Length + 1 + peek(Length + 1).is(tok::kw_template);
+    if (peek(At).isNot(tok::identifier) ||
+        !(First != Offset ||
+          isMemberTypeName(Qualifier, Path, peek(At).getText())))
+      break;
+    Path += "::" + peek(At).getText().str();
+    // "Outer::Box<int32_t>": a template declared inside the class.
+    bool MayHaveArgs = First != Offset || At != Length + 1 ||
+                       isMemberTemplateName(peek(At).getText());
+    Length = At + 1;
+    if (MayHaveArgs)
+      Length += templateArgsLength(Length);
   }
   return Length - Offset;
 }
@@ -1870,18 +1881,32 @@ TypeRepr *Parser::parseType(bool AfterTypename) {
   // "Outer::Inner::Kind".
   std::string Path = Name.str();
   llvm::StringRef PathModule = Qualifier;
-  while (!BK && cur().is(tok::coloncolon) && peek().is(tok::identifier) &&
-         (Typename || isMemberTypeName(PathModule, Path, peek().getText()))) {
+  while (!BK && cur().is(tok::coloncolon)) {
+    bool SaysTemplate = peek().is(tok::kw_template);
+    const Token &Member = peek(1 + SaysTemplate);
+    if (Member.isNot(tok::identifier) ||
+        !(Typename || isMemberTypeName(PathModule, Path, Member.getText())))
+      break;
     Outer = Ctx.create<NamedTypeRepr>(Name, /*IsConst=*/false,
                                       rangeFrom(Start), Qualifier,
                                       Ctx.copyArray<TypeRepr *>(TemplateArgs),
                                       HasTemplateArgs, Outer);
     consume(); // '::'
+    if (SaysTemplate)
+      consume();
     Name = consume().getText();
     Path += "::" + Name.str();
     Qualifier = {};
     TemplateArgs.clear();
-    HasTemplateArgs = false;
+    // "Outer::Box<int32_t>", "typename T::template Box<int32_t>"
+    HasTemplateArgs = cur().is(tok::less) &&
+                      (Typename || SaysTemplate || isMemberTemplateName(Name));
+    if (SaysTemplate && !HasTemplateArgs) {
+      errorAtCur("expected template arguments after 'template " + Name + "'");
+      return nullptr;
+    }
+    if (HasTemplateArgs && !parseTemplateArgs(TemplateArgs))
+      return nullptr;
   }
   if (MemberNeeded && !Outer) {
     error(Start, "'typename' goes in front of a type declared inside another "
@@ -1960,14 +1985,19 @@ UsingMember *Parser::parseMemberUsing(AccessSpecifier Access) {
   std::string BaseText(BaseBegin, PrevEnd.getPointer() - BaseBegin);
   if (cur().isNot(tok::coloncolon)) {
     // "using Base::Kind;", a type of the base.
-    if (size_t Last = BaseText.rfind("::"); Last != std::string::npos)
+    if (size_t Last = BaseText.rfind("::"); Last != std::string::npos) {
+      std::string Member = BaseText.substr(Last + 2);
+      bool IsTemplate = isMemberTemplateName(Member);
       errorAtCur("a using-declaration in a class names member functions of a "
                  "base; a member type of a base is one of this class already, "
-                 "or write 'using " +
-                 BaseText.substr(Last + 2) + " = " + BaseText + ";'");
-    else
+                 "or write '" +
+                 std::string(IsTemplate ? "template<typename T> " : "") +
+                 "using " + Member + " = " + BaseText +
+                 (IsTemplate ? "<T>" : "") + ";'");
+    } else {
       errorAtCur("expected '::' and a member of the base, as in 'using " +
                  BaseText + "::name;'");
+    }
     return nullptr;
   }
   consume();
@@ -2653,6 +2683,40 @@ bool Parser::checkParamOrder(llvm::SMLoc Start,
   return true;
 }
 
+bool Parser::checkTemplateHead(llvm::SMLoc Start,
+                               llvm::ArrayRef<TemplateParam> Params,
+                               const Decl *Pattern) {
+  for (const TemplateParam &P : Params)
+    if (P.Name == Pattern->getName()) {
+      error(Pattern->getNameLoc(),
+            "'" + P.Name +
+                "' is a parameter of this template; the template "
+                "cannot have the same name");
+      return false;
+    }
+  // A function template can have packs anywhere: what comes after one is
+  // worked out from the arguments of a call.
+  if (const auto *F = llvm::dyn_cast<FunctionDecl>(Pattern))
+    return checkPacksDeducible(Start, Params, F);
+  // "template<typename... As, typename... Bs> struct S<L<As...>,
+  // L<Bs...>>": each parameter is worked out from the arguments. Anywhere
+  // else the arguments are given in order, and a pack takes the rest.
+  const auto *R = llvm::dyn_cast<RecordDecl>(Pattern);
+  if (!R || !R->isSpecialization())
+    return checkParamOrder(Start, Params);
+  for (const TemplateParam &P : Params)
+    if (P.Default) {
+      error(
+          P.Default->getRange().Start,
+          "'" + P.Name +
+              "' cannot have a default here: the parameters of a "
+              "partial specialization are worked out from the arguments it is "
+              "for");
+      return false;
+    }
+  return true;
+}
+
 // template-decl:
 //   'template' '<' template-param (',' template-param)* '>' decl
 // template-param:
@@ -2755,28 +2819,10 @@ Decl *Parser::parseTemplateDecl() {
     InventedParams.clear();
     return nullptr;
   }
-  for (const TemplateParam &P : Params)
-    if (P.Name == Pattern->getName()) {
-      error(Pattern->getNameLoc(),
-            "'" + P.Name +
-                "' is a parameter of this template; the template "
-                "cannot have the same name");
-      InventedParams.clear();
-      RejectedWhole = true;
-      return nullptr;
-    }
   // The declaration has been parsed to its end, so after these errors the
   // parser carries on with the next one as usual.
-  // "template<typename... As, typename... Bs> struct S<L<As...>,
-  // L<Bs...>>": each pack is worked out from the arguments. Anywhere else
-  // the arguments are given in order, and a pack takes the rest.
-  // A function template can have packs anywhere: what comes after one is
-  // worked out from the arguments of a call.
-  const auto *Partial = llvm::dyn_cast<RecordDecl>(Pattern);
-  const auto *Fn = llvm::dyn_cast<FunctionDecl>(Pattern);
-  if (Fn ? !checkPacksDeducible(Start, Params, Fn)
-         : (!Partial || !Partial->isSpecialization()) &&
-               !checkParamOrder(Start, Params)) {
+  if (!checkTemplateHead(Start, Params, Pattern)) {
+    InventedParams.clear();
     RejectedWhole = true;
     return nullptr;
   }
@@ -2855,11 +2901,10 @@ Decl *Parser::wrapInventedParams(FunctionDecl *F,
 
 // member-template:
 //   'template' '<' template-param (',' template-param)* '>'
-//   ('requires' constraint)? member-function
-TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
-                                          unsigned Index,
-                                          llvm::StringRef ClassName,
-                                          bool &ReadToEnd) {
+//   ('requires' constraint)? member
+//   'template' '<' '>' (record-decl | static-variable)
+Decl *Parser::parseMemberTemplate(AccessSpecifier Access, unsigned Index,
+                                  llvm::StringRef ClassName, bool &ReadToEnd) {
   ReadToEnd = false;
   // Compiled by the modules that call it, also when the class is not a
   // template. (Index is the parameter here, hence this->.)
@@ -2868,8 +2913,44 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
   llvm::SMLoc Start = consume().getLocation(); // 'template'
   if (!expect(tok::less, "after 'template'"))
     return nullptr;
-  if (cur().is(tok::greater)) {
-    errorAtCur("a member template cannot be specialized; write an overload");
+  if (tryConsume(tok::greater)) {
+    // "template<> struct node<bool> { ... };"
+    llvm::SMLoc DeclLoc = cur().getLocation();
+    llvm::SaveAndRestore<bool> NotTemplate(InTemplate, false);
+    llvm::SaveAndRestore<bool> NotMember(InMemberTemplate, false);
+    if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
+      llvm::SaveAndRestore<unsigned> Lambdas(NumLambdas, 0);
+      RecordDecl *R = parseRecordDecl(/*IsSpecialization=*/true);
+      return R ? markMember(R, Access) : nullptr;
+    }
+    // "template<> constexpr bool fits<bool> = true;"
+    if (cur().is(tok::kw_static)) {
+      errorAtCur("a specialization is static if its template is; leave out "
+                 "'static'");
+      consume();
+    }
+    bool IsConstinit = tryConsume(tok::kw_constinit);
+    if ((IsConstinit || tryConsume(tok::kw_constexpr)) &&
+        !declaresFunctionAhead()) {
+      llvm::SaveAndRestore<bool> Variable(InVariableSpecialization, true);
+      llvm::SaveAndRestore<unsigned> Lambdas(NumLambdas, 0);
+      MemberSpecArgs.reset();
+      VarDecl *V = parseStaticDataMember(Start, IsConstinit);
+      if (!V)
+        return nullptr;
+      ReadToEnd = true;
+      if (MemberSpecArgs) {
+        V->setAccess(Access);
+        return wrapMemberVariable(V, /*IsSpecialization=*/true);
+      }
+      error(V->getNameLoc(), "expected the template arguments this "
+                             "specialization is for after '" +
+                                 V->getName() + "'");
+      return nullptr;
+    }
+    error(DeclLoc, "only a class template or a variable template can be "
+                   "specialized (spec §8.3); for a function, write an "
+                   "overload");
     return nullptr;
   }
   // Inside a class template the parameters of the class stay in scope:
@@ -2912,18 +2993,46 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
                "functions, and they are not known when the table is made");
     return nullptr;
   }
-  Decl *D = parseMember(Access, Index, ClassName);
+  // What is declared inside a class template sees these parameters too.
+  llvm::SmallVector<TemplateParam, 4> All(EnclosingParams);
+  All.append(Params.begin(), Params.end());
+  llvm::SaveAndRestore<llvm::ArrayRef<TemplateParam>> Enclosing(EnclosingParams,
+                                                                All);
+  Decl *D;
+  MemberSpecArgs.reset();
+  if (cur().isOneOf(tok::kw_struct, tok::kw_class, tok::kw_union)) {
+    // "auto" in a member function of this class makes a template again.
+    llvm::SaveAndRestore<bool> NotMember(InMemberTemplate, false);
+    llvm::SaveAndRestore<unsigned> Lambdas(NumLambdas, 0);
+    D = parseRecordDecl(/*IsSpecialization=*/false);
+  } else if (cur().is(tok::kw_using)) {
+    D = parseAlias();
+  } else {
+    D = parseMember(Access, Index, ClassName);
+  }
   if (!D)
     return nullptr;
   ReadToEnd = true;
+  if (auto *V = llvm::dyn_cast<VarDecl>(D))
+    D = wrapMemberVariable(V, MemberSpecArgs.has_value());
+  if (llvm::isa<RecordDecl, AliasDecl>(D)) {
+    checkSkimmed(D->getNameLoc(), D->getName(), /*Template=*/true);
+    if (!checkTemplateHead(Start, Params, D))
+      return nullptr;
+    auto *T = Ctx.create<TemplateDecl>(D->getName(), D->getNameLoc(),
+                                       Ctx.copyArray<TemplateParam>(Params),
+                                       markMember(D, Access), rangeFrom(Start));
+    T->setRequiresClause(Requires);
+    return T;
+  }
   auto *F = llvm::dyn_cast<FunctionDecl>(D);
   if (!F) {
-    if (llvm::isa<RecordDecl>(D))
-      error(Start, "a class template inside a class is not implemented yet; "
-                   "declare it at namespace scope");
-    else
-      error(Start, "only a member function can be a template inside a "
-                   "class; a member variable cannot");
+    error(Start, llvm::isa<FieldDecl>(D)
+                     ? "a data member that each object has cannot be a "
+                       "template; a constant of the class can: 'static "
+                       "constexpr'"
+                     : "only functions, classes, static data members and "
+                       "type aliases can be templates inside a class");
     return nullptr;
   }
   if (FriendLoc.isValid() && !checkFriendFunction(FriendLoc, F))
@@ -2936,6 +3045,31 @@ TemplateDecl *Parser::parseMemberTemplate(AccessSpecifier Access,
   }
   return llvm::cast_or_null<TemplateDecl>(
       wrapInventedParams(F, Params, Requires, FirstInvented, Start));
+}
+
+Decl *Parser::markMember(Decl *D, AccessSpecifier Access) {
+  if (auto *R = llvm::dyn_cast<RecordDecl>(D)) {
+    R->setAccess(Access);
+    if (!R->getSpecQualifier().empty())
+      error(R->getNameLoc(),
+            "inside a class only its own templates are specialized, by their "
+            "names alone; '" +
+                R->getSpecQualifier() + "::" + R->getName() +
+                "' is specialized at namespace scope");
+  } else {
+    llvm::cast<AliasDecl>(D)->setAccess(Access);
+  }
+  return D;
+}
+
+RecordDecl *Parser::wrapMemberVariable(VarDecl *V, bool IsSpecialization) {
+  RecordDecl *R = wrapVariableTemplate(
+      V, {}, MemberSpecArgs ? *MemberSpecArgs : llvm::ArrayRef<TypeRepr *>(),
+      IsSpecialization);
+  // Whoever can name the template can use the variables made from it.
+  R->setAccess(V->getAccess());
+  V->setAccess(AccessSpecifier::Public);
+  return R;
 }
 
 bool Parser::isTemplateFriend() const {
@@ -3084,6 +3218,32 @@ bool Parser::atFriendMember(bool HasType) const {
          (Next.is(tok::identifier) && peek(Length + 2).is(tok::l_paren));
 }
 
+bool Parser::checkFriendInstance(FunctionDecl *F,
+                                 llvm::ArrayRef<TypeRepr *> Args) {
+  if (!F)
+    return false;
+  if (InMemberTemplate) {
+    error(F->getNameLoc(), "a friend declaration names a whole function "
+                           "template or one instance of it; leave out the "
+                           "'<...>' for the template, or 'template<...>' for "
+                           "an instance");
+    return false;
+  }
+  if (F->getBody() || F->isDeleted()) {
+    error(F->getNameLoc(), "a friend declaration only names an instance of a "
+                           "function template; the template defines it");
+    return false;
+  }
+  for (const ParamDecl *P : F->getParams())
+    if (P->getDefaultArg()) {
+      error(P->getLoc(), "a default argument goes where the template is "
+                         "declared");
+      return false;
+    }
+  F->setInstanceArgs(Ctx.copyArray<TypeRepr *>(Args));
+  return true;
+}
+
 FunctionDecl *Parser::parseFriendMember(llvm::SMLoc Start, TypeRepr *Type) {
   std::string Path;
   TypeRepr *Class;
@@ -3128,6 +3288,7 @@ FunctionDecl *Parser::parseFriendMember(llvm::SMLoc Start, TypeRepr *Type) {
                                      /*OutOfClass=*/true);
   } else {
     llvm::StringRef OperatorName;
+    std::optional<llvm::SmallVector<TypeRepr *, 2>> InstanceArgs;
     if (Name.is(tok::kw_operator)) {
       OperatorName = parseOperatorName();
       if (OperatorName.empty())
@@ -3135,6 +3296,8 @@ FunctionDecl *Parser::parseFriendMember(llvm::SMLoc Start, TypeRepr *Type) {
     } else if (Name.is(tok::identifier)) {
       consume();
     }
+    if (cur().is(tok::less) && !parseTemplateArgs(InstanceArgs.emplace()))
+      return nullptr;
     if (cur().isNot(tok::l_paren)) {
       errorAtCur("expected a member function of '" + Path +
                  "', with its "
@@ -3144,6 +3307,8 @@ FunctionDecl *Parser::parseFriendMember(llvm::SMLoc Start, TypeRepr *Type) {
     F = parseFunctionAfterName(Start, Type, Name, /*IsExternC=*/false,
                                /*IsMember=*/true, OperatorName,
                                /*OutOfClass=*/true);
+    if (InstanceArgs && !checkFriendInstance(F, *InstanceArgs))
+      return nullptr;
   }
   if (!F)
     return nullptr;
@@ -3297,7 +3462,8 @@ Decl *Parser::parseAlias(bool Local) {
     for (size_t I = First; I != Index; ++I)
       if (Tokens[I].is(tok::identifier) &&
           Tokens[I].getText() == Name.getText() &&
-          (I == First || Tokens[I - 1].isNot(tok::coloncolon))) {
+          (I == First ||
+           !Tokens[I - 1].isOneOf(tok::coloncolon, tok::kw_template))) {
         error(Tokens[I].getLocation(),
               "an alias cannot use its own name in its definition");
         RejectedWhole = true;
@@ -3867,6 +4033,12 @@ Decl *Parser::parseDeclAfterAttributes(llvm::SMLoc Start) {
       Name = Last;
       if (!parseTemplateArgs(VarSpecArgs))
         return nullptr;
+      if (InTemplate && cur().is(tok::l_paren)) {
+        error(Name.getLocation(),
+              "only a class template or a variable template can be "
+              "specialized (spec §8.3); for a function, write an overload");
+        return nullptr;
+      }
       IsVarSpecialization = true;
     } else if (InVariableSpecialization && peek(Length).is(tok::less)) {
       error(Last.getLocation(),
@@ -4207,6 +4379,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   llvm::SmallVector<AliasDecl *, 2> Aliases;
   llvm::SmallVector<UsingMember *, 2> Usings;
   llvm::SmallVector<RecordDecl *, 2> Nested;
+  llvm::SmallVector<TemplateDecl *, 2> NestedTemplates;
   llvm::SmallVector<VarDecl *, 2> StaticVars;
   llvm::SmallVector<StaticAssertStmt *, 1> StaticAsserts;
   llvm::SmallVector<FunctionDecl *, 2> Friends;
@@ -4298,9 +4471,16 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
     }
     if (cur().is(tok::kw_template)) {
       bool ReadToEnd;
-      if (TemplateDecl *T = parseMemberTemplate(Access, Fields.size(),
-                                                Name.getText(), ReadToEnd)) {
-        auto *F = llvm::cast<FunctionDecl>(T->getPattern());
+      Decl *D =
+          parseMemberTemplate(Access, Fields.size(), Name.getText(), ReadToEnd);
+      auto *T = llvm::dyn_cast_if_present<TemplateDecl>(D);
+      auto *F = T ? llvm::dyn_cast<FunctionDecl>(T->getPattern()) : nullptr;
+      if (D && !T) {
+        // A specialization is a class of its own.
+        Nested.push_back(llvm::cast<RecordDecl>(D));
+      } else if (T && !F) {
+        NestedTemplates.push_back(T);
+      } else if (T) {
         if (FriendOf) {
           FriendMembers.push_back({FriendOf, T});
           continue;
@@ -4309,8 +4489,7 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
          : F->isConstructor() ? CtorTemplates
                               : MemberTemplates)
             .push_back(T);
-      }
-      else if (!ReadToEnd)
+      } else if (!ReadToEnd)
         skipToStmtEnd();
       continue;
     }
@@ -4409,6 +4588,14 @@ RecordDecl *Parser::parseRecordDecl(bool IsSpecialization) {
   R->setNested(Ctx.copyArray<RecordDecl *>(Nested));
   for (RecordDecl *Inner : Nested)
     Inner->setParentClass(R);
+  R->setNestedTemplates(Ctx.copyArray<TemplateDecl *>(NestedTemplates));
+  for (TemplateDecl *T : NestedTemplates) {
+    T->setOuterClass(R);
+    if (auto *Inner = llvm::dyn_cast<RecordDecl>(T->getPattern()))
+      Inner->setParentClass(R);
+    else
+      llvm::cast<AliasDecl>(T->getPattern())->setParentClass(R);
+  }
   R->setStaticVars(Ctx.copyArray<VarDecl *>(StaticVars));
   for (VarDecl *V : StaticVars)
     V->setParentClass(R);
@@ -4573,6 +4760,40 @@ Decl *Parser::parseMember(AccessSpecifier Access, unsigned Index,
   return D;
 }
 
+VarDecl *Parser::parseStaticDataMember(llvm::SMLoc Start, bool IsConstinit) {
+  TypeRepr *Type = parseType();
+  if (!Type)
+    return nullptr;
+  if (cur().isNot(tok::identifier)) {
+    errorAtCur("expected a member name after the type");
+    return nullptr;
+  }
+  Token Name = consume();
+  // "template<typename U> static constexpr bool fits<U*> = true;"
+  if (cur().is(tok::less) && (InMemberTemplate || InVariableSpecialization) &&
+      isMemberTemplateName(Name.getText()))
+    if (!parseTemplateArgs(MemberSpecArgs.emplace()))
+      return nullptr;
+  if (cur().is(tok::l_paren)) {
+    if (IsConstinit)
+      error(Start, "'constinit' is for variables; a function cannot be "
+                   "'constinit'");
+    else
+      errorAtCur("expected '=' or '{' after the name of a constant; a "
+                 "member function cannot be read here");
+    return nullptr;
+  }
+  rejectConstevalVariable();
+  VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/!IsConstinit, Type,
+                                     Name, /*InForInit=*/false);
+  if (!V)
+    return nullptr;
+  V->setGlobal();
+  if (IsConstinit)
+    V->setConstinit();
+  return V;
+}
+
 Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
                                          AccessSpecifier Access, unsigned Index,
                                          llvm::StringRef ClassName) {
@@ -4665,37 +4886,12 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
       (Constant ? IsConstexpr : IsConstinit) = true;
     }
     if (IsConstinit || IsConstexpr) {
-      // "static constexpr int32_t N = 4;": a constant of the class, global
-      // like one at namespace scope (spec §3.3). "static constinit": a
-      // variable of the class, whose first value is known the same way.
-      TypeRepr *Type = parseType();
-      if (!Type)
-        return nullptr;
-      if (cur().isNot(tok::identifier)) {
-        errorAtCur("expected a member name after the type");
-        return nullptr;
-      }
-      Token Name = consume();
-      if (cur().is(tok::l_paren)) {
-        if (IsConstinit)
-          error(Start, "'constinit' is for variables; a function cannot be "
-                       "'constinit'");
-        else
-          errorAtCur("expected '=' or '{' after the name of a constant; a "
-                     "member function cannot be read here");
-        return nullptr;
-      }
-      rejectConstevalVariable();
-      VarDecl *V = parseVarDeclAfterName(Start, /*IsConstexpr=*/!IsConstinit,
-                                         Type, Name, /*InForInit=*/false);
+      VarDecl *V = parseStaticDataMember(Start, IsConstinit);
       if (!V)
         return nullptr;
       // "static int32_t n;" said what is wrong already.
       if (Recovered && V->getInitArgs().empty())
         V = invalidVar(V);
-      V->setGlobal();
-      if (IsConstinit)
-        V->setConstinit();
       V->setAccess(Access);
       return V;
     }
@@ -4908,7 +5104,7 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
     OperatorName = parseOperatorName();
     if (OperatorName.empty())
       return nullptr;
-    if (cur().isNot(tok::l_paren)) {
+    if (cur().isNot(tok::l_paren) && !(AtFriend && cur().is(tok::less))) {
       errorAtCur("expected '(' after the operator name");
       return nullptr;
     }
@@ -4938,10 +5134,17 @@ Decl *Parser::parseMemberAfterAttributes(llvm::SMLoc Start, size_t StartIndex,
   }
   // "friend int32_t f<int32_t>(...);"
   if (cur().is(tok::less) && AtFriend) {
-    errorAtCur("one instance of a function template cannot be a friend on its "
-               "own yet; make the template one: 'template <typename U> friend "
-               "...'");
-    return nullptr;
+    llvm::SmallVector<TypeRepr *, 2> Args;
+    if (!parseTemplateArgs(Args))
+      return nullptr;
+    if (cur().isNot(tok::l_paren)) {
+      errorAtCur("expected '(' after the name of a friend function");
+      return nullptr;
+    }
+    FunctionDecl *F =
+        parseFunctionAfterName(Start, Type, Name, /*IsExternC=*/false,
+                               /*IsMember=*/true, OperatorName);
+    return checkFriendInstance(F, Args) ? F : nullptr;
   }
   if (cur().is(tok::coloncolon)) {
     errorAtCur("inside a class its members are declared by their names alone, "
