@@ -55,8 +55,8 @@ int32_t main() {
     // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; only a lambda that captures nothing converts to a pointer to a function
     Unary h = [](int64_t x) { return int32_t(x); };
     // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; the lambda converts to 'int32_t(*)(int64_t)'
-    Unary i = [](auto x) { return x; };
-    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; a generic lambda does not convert to a pointer to a function yet
+    Unary i = [](auto x) { return int64_t(x); };
+    // CHECK-DAG: :[[@LINE-1]]:15: error: cannot initialize a variable of type 'int32_t(*)(int32_t)' with a value of type 'lambda'; no instance of its 'operator()' has that type
     void* w = nullptr;
     Unary j = static_cast<Unary>(w);
     // CHECK-DAG: :[[@LINE-1]]:15: error: cannot convert 'void*' to 'int32_t(*)(int32_t)' with static_cast

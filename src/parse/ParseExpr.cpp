@@ -435,13 +435,10 @@ Expr *Parser::parsePostfix(Expr *Base) {
       }
       // "a.operator+(b)", "p->operator()(x)": the operator function named
       // ([over.oper.general]/1).
-      if (cur().is(tok::kw_operator) && !SaysTemplate) {
-        llvm::SMLoc NameLoc = cur().getLocation();
-        llvm::StringRef OpName = parseOperatorName(CalledConversion);
-        if (OpName.empty())
+      if (cur().is(tok::kw_operator)) {
+        Base = parseMemberOperator(Base, IsArrow, Start, SaysTemplate);
+        if (!Base)
           return nullptr;
-        Base = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
-                                      rangeFrom(Start));
         break;
       }
       // "o.*m", "p->*m": in C++ one operator each, for a pointer to a
@@ -509,12 +506,9 @@ Expr *Parser::parsePostfix(Expr *Base) {
       if (!SaysTemplate && cur().is(tok::coloncolon) &&
           peek().is(tok::kw_operator)) {
         consume(); // '::'
-        llvm::SMLoc NameLoc = cur().getLocation();
-        llvm::StringRef OpName = parseOperatorName(CalledConversion);
-        if (OpName.empty())
+        MemberExpr *Member = parseMemberOperator(Base, IsArrow, Start);
+        if (!Member)
           return nullptr;
-        auto *Member = Ctx.create<MemberExpr>(Base, IsArrow, OpName, NameLoc,
-                                              rangeFrom(Start));
         Member->setQualifier(Name.getText(), Name.getLocation());
         Member->setQualifierType(QualifierType);
         Base = Member;
@@ -587,6 +581,30 @@ Expr *Parser::parsePostfix(Expr *Base) {
       return Base;
     }
   }
+}
+
+MemberExpr *Parser::parseMemberOperator(Expr *Object, bool IsArrow,
+                                        llvm::SMLoc Start, bool SaysTemplate) {
+  llvm::SMLoc NameLoc = cur().getLocation();
+  llvm::StringRef Name = parseOperatorName(CalledConversion);
+  if (Name.empty())
+    return nullptr;
+  // "f.operator()<int32_t>(x)": nothing is compared with an operator
+  // function, so '<' begins template arguments.
+  llvm::SmallVector<TypeRepr *, 2> Args;
+  bool HasArgs = cur().is(tok::less);
+  if (SaysTemplate && !HasArgs) {
+    errorAtCur("expected template arguments after 'template " + Name + "'");
+    return nullptr;
+  }
+  if (HasArgs && !parseTemplateArgs(Args))
+    return nullptr;
+  auto *Member =
+      Ctx.create<MemberExpr>(Object, IsArrow, Name, NameLoc, rangeFrom(Start));
+  if (HasArgs)
+    Member->setTemplateArgs(Ctx.copyArray<TypeRepr *>(Args),
+                            rangeFrom(NameLoc));
+  return Member;
 }
 
 Expr *Parser::parseArgument() {
@@ -810,8 +828,15 @@ Expr *Parser::parseEnumerator(TypeRepr *Type, llvm::SMLoc Start) {
     llvm::StringRef OpName = parseOperatorName(CalledConversion);
     if (OpName.empty())
       return nullptr;
-    return noteQualifiedUse(
-        Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc, rangeFrom(Start)));
+    llvm::SmallVector<TypeRepr *, 2> Args;
+    bool HasArgs = cur().is(tok::less);
+    if (HasArgs && !parseTemplateArgs(Args))
+      return nullptr;
+    auto *E =
+        Ctx.create<EnumeratorExpr>(Type, OpName, NameLoc, rangeFrom(Start));
+    if (HasArgs)
+      E->setTemplateArgs(Ctx.copyArray<TypeRepr *>(Args));
+    return noteQualifiedUse(E);
   }
   // "T::template make<int32_t>(x)": the word is allowed, not needed.
   bool SaysTemplate = tryConsume(tok::kw_template);
@@ -1662,7 +1687,15 @@ Expr *Parser::parsePrimary() {
     if (Name.empty())
       return nullptr;
     noteNameUse(Name, rangeFrom(Start));
-    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
+    // "operator+<int64_t>(a, b)"
+    llvm::SmallVector<TypeRepr *, 2> Args;
+    if (cur().isNot(tok::less))
+      return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start));
+    if (!parseTemplateArgs(Args))
+      return nullptr;
+    return Ctx.create<DeclRefExpr>(Name, rangeFrom(Start), llvm::StringRef(),
+                                   Ctx.copyArray<TypeRepr *>(Args),
+                                   /*HasTemplateArgs=*/true);
   }
   if (cur().is(tok::l_brace)) {
     // "x = {1, 2}", "f({})", "return {a, b};" (spec §3.2).

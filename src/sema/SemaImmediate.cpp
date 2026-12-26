@@ -69,6 +69,8 @@ bool Sema::canEscalate(const FunctionDecl *F) {
 bool Sema::isImmediateFunction(const FunctionDecl *F) {
   if (!F)
     return false;
+  if (F->isClosureConversion())
+    return isImmediateFunction(F->getClosureCall());
   if (F->isImmediate() || F->getCanonical()->isImmediate())
     return true;
   if (!canEscalate(F))

@@ -59,4 +59,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 留下的问题
 
 - **用户定义字面量**：没有实现，也还没有决定要不要。`std::string{"x"}`、`std::chrono::milliseconds{10}` 都写得出来，缺的只是短写法。审标准库的 [string.literals]、[time.duration.literals] 时再定。
-- 泛型 lambda 转成函数指针：审 [temp.deduct] 时做，见 `expr.prim.md`。
+- 泛型 lambda 转成函数指针：审 [temp.deduct] 时做好了，见 `temp.deduct.md`。

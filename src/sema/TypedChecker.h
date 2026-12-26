@@ -227,6 +227,8 @@ private:
   hir::Expr *toBool(const Operand &From);
   /// Whether O is a bool, or an object with an operator bool.
   bool isCondition(const Operand &O);
+  /// The declaration a const O is the name of, if it is one.
+  const Decl *namedBy(const Operand &O);
   /// Whether O names an object that can be changed; if not, says why.
   bool mayChange(const Operand &O, llvm::SMLoc Loc, const char *Action);
   /// The operator a class object is a condition through.

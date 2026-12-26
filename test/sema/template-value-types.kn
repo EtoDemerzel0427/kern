@@ -24,4 +24,4 @@ int32_t main() {
 // CHECK: 15:22: error: cannot pass a value of type 'int32_t' to a parameter of type 'double'
 // CHECK: 16:22: error: literal 300 does not fit in 'int8_t'
 // CHECK: 17:18: error: cannot pass a value of type 'int32_t' to a parameter of type 'Pt'
-// CHECK: 19:17: error: template parameter 'Is' of 'first' is a value of type 'int32_t' here, and the value worked out for it is of type 'int64_t'
+// CHECK: 19:42: error: template parameter 'T' of 'first' would be 'int64_t' for an earlier argument and 'int32_t' for this one

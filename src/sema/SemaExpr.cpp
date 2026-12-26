@@ -1826,10 +1826,11 @@ std::string kern::describeFunction(const FunctionDecl *F) {
   return S;
 }
 
-bool Sema::winsTie(const FunctionDecl *A, const FunctionDecl *B) {
+bool Sema::winsTie(const FunctionDecl *A, const FunctionDecl *B, size_t GivenA,
+                   size_t GivenB) {
   const TemplateDecl *TA = A->getTemplate(), *TB = B->getTemplate();
   if (TA && TB && TA != TB) {
-    int Order = compareSpecialization(TA, TB);
+    int Order = compareSpecialization(TA, TB, GivenA, GivenB);
     if (!Order && haveSameSignature(TA, TB))
       Order = compareConstraints(TA, TB);
     // Two ways of making an object, whose class is being worked out.

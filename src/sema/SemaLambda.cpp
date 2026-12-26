@@ -877,20 +877,18 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   // A lambda that captures nothing converts to a pointer to a function
   // (spec §6.1). Its operator() is then static, so that the pointer can
   // be to it; the conversion operator gets its type once the return type
-  // of operator() is known.
+  // of operator() is known. A generic one converts to a pointer to any
+  // instance of its operator(): there the conversion is a template too.
   FunctionDecl *ToPointer = nullptr;
-  if (Call && Fields.empty() && !Call->isExplicitObject()) {
-    Call->setStatic();
-    ToPointer = Ctx.create<FunctionDecl>(
-        nullptr, "operator fn", E->getLoc(), llvm::ArrayRef<ParamDecl *>(),
-        nullptr, /*IsExternC=*/false, /*IsVariadic=*/false, E->getRange());
-    ToPointer->setModule(CurModule);
-    ToPointer->setConst(true);
-    ToPointer->setConversion();
-    ToPointer->setConverting();
-    ToPointer->setImplicit();
-    ToPointer->setClosureConversion();
-    Methods.push_back(ToPointer);
+  auto *CallOperator =
+      Generic ? cast<FunctionDecl>(Generic->getPattern()) : Call;
+  if (Fields.empty() && !CallOperator->isExplicitObject()) {
+    ToPointer = makeClosureConversion(CallOperator, CurModule, E->getLoc(),
+                                      E->getRange());
+    if (Call) {
+      Call->setStatic();
+      Methods.push_back(ToPointer);
+    }
   }
   auto *R = Ctx.create<RecordDecl>(
       "lambda", E->getLoc(), TagKind::Class,
@@ -902,7 +900,16 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   R->setType(Ctx.createRecordType(R));
   if (Generic) {
     Generic->setOuterClass(R);
-    TemplateDecl *Templates[] = {Generic};
+    llvm::SmallVector<TemplateDecl *, 2> Templates{Generic};
+    if (ToPointer) {
+      auto *Conversion = Ctx.create<TemplateDecl>(
+          ToPointer->getName(), Generic->getNameLoc(), Generic->getParams(),
+          ToPointer, Generic->getRange());
+      Conversion->setModule(CurModule);
+      Conversion->setFile(CurFile);
+      Conversion->setOuterClass(R);
+      Templates.push_back(Conversion);
+    }
     R->setMemberTemplates(Ctx.copyArray<TemplateDecl *>(Templates));
   }
   // "xs..." in the body: the members its elements became.
@@ -990,18 +997,72 @@ QualType Sema::checkLambda(LambdaExpr *E) {
         !Call->hasPendingReturnType()) {
       if (QualType Fn = functionTypeOf(Call)) {
         ToPointer->setReturnType(Ctx.getPointerType(Fn));
-        // The pointer is to operator(): of an immediate one, only code
-        // that runs while compiling may have it.
-        if (Call->isConsteval())
-          ToPointer->setConsteval();
-        else if (Call->isImmediate())
-          ToPointer->setEscalation(Call->getEscalation(), Call);
-        if (OnBodyChecked && isBodySound(Call))
-          OnBodyChecked(ToPointer, typedBody());
+        finishClosureConversion(ToPointer);
       }
     }
   }
   return R->getType();
+}
+
+FunctionDecl *Sema::makeClosureConversion(FunctionDecl *Call,
+                                          const ModuleDecl *M, llvm::SMLoc Loc,
+                                          llvm::SMRange Range) {
+  auto *F = Ctx.create<FunctionDecl>(
+      nullptr, "operator fn", Loc, llvm::ArrayRef<ParamDecl *>(), nullptr,
+      /*IsExternC=*/false, /*IsVariadic=*/false, Range);
+  F->setModule(M);
+  F->setConst(true);
+  F->setConversion();
+  F->setConverting();
+  F->setImplicit();
+  F->setClosureCall(Call);
+  return F;
+}
+
+void Sema::finishClosureConversion(FunctionDecl *F) {
+  // The pointer is to operator(): of an immediate one, only code that runs
+  // while compiling may have it.
+  const FunctionDecl *Call = F->getClosureCall();
+  if (Call->isConsteval())
+    F->setConsteval();
+  else if (Call->isImmediate())
+    F->setEscalation(Call->getEscalation(), Call);
+  if (!OnBodyChecked || !isBodySound(Call))
+    return;
+  CodeRecord Empty;
+  OnBodyChecked(F, Empty.typed());
+}
+
+FunctionDecl *Sema::closureConversionTo(const RecordDecl *Closure, QualType To,
+                                        llvm::SMLoc Loc) {
+  if (!To->isFunctionPointer())
+    return nullptr;
+  const auto *Wanted = cast<FunctionType>(To->getPointee().getType());
+  const TemplateDecl *Calls[] = {Closure->getMemberTemplates().front()};
+  FunctionDecl *Call = chooseFunction({{}, Calls, {}}, Wanted, Loc, {});
+  if (!Call)
+    return nullptr;
+  FunctionDecl *&F = ClosureConversions[Call];
+  if (!F) {
+    F = makeClosureConversion(Call, Call->getModule(), Closure->getNameLoc(),
+                              Closure->getRange());
+    F->setParent(Closure);
+    F->setReturnType(Ctx.getPointerType(functionTypeOf(Call)));
+    F->setKnown(Property::Type);
+  }
+  return F;
+}
+
+void Sema::useClosureConversion(FunctionDecl *F) {
+  // That of a lambda that is not generic is finished with the lambda.
+  FunctionDecl *Call = F->getClosureCall();
+  if (!Call->isInstantiated() || !Call->getTemplate())
+    return;
+  markUsed(Call);
+  if (!BodiesChecked.insert(F).second)
+    return;
+  prepareBody(Call);
+  finishClosureConversion(F);
 }
 
 bool Sema::isInFrame(const Decl *D) const {

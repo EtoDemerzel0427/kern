@@ -668,8 +668,7 @@ std::string TypedChecker::adviceFor(const Operand &From, QualType To) {
         return "only a lambda that captures nothing converts to a pointer to "
                "a function";
       if (!R->getMemberTemplates().empty())
-        return "a generic lambda does not convert to a pointer to a function "
-               "yet";
+        return "no instance of its 'operator()' has that type";
       for (const FunctionDecl *M : R->getMethods())
         if (M->isClosureConversion() && M->getReturnType())
           return "the lambda converts to '" + toString(M->getReturnType()) +

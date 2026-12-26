@@ -226,6 +226,7 @@ public:
 
   TypeRepr *getReturnType() const { return Return; }
   llvm::ArrayRef<TypeRepr *> getParams() const { return Params; }
+  llvm::ArrayRef<llvm::StringRef> getParamNames() const { return Names; }
   /// The name written with parameter I, which only a 'decltype' in the
   /// ones after it can use. Empty if there is none, or a pack is in front
   /// of it.

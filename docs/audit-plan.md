@@ -101,3 +101,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [temp] 13.1～13.6（模板参数、实参、约束、什么算同一个） | `docs/audit/temp.param.md` | `test/audit/temp-param.kn`，C++ 的在 `test/audit/Inputs/temp-param.cpp` | 2026-12-26 |
 | [temp] 13.7（模板声明：成员模板、变参、友元、偏特化、重载） | `docs/audit/temp.decls.md` | `test/audit/temp-decls.kn`，C++ 的在 `test/audit/Inputs/temp-decls.cpp` | 2026-12-26 |
 | [temp] 13.8、13.9（模板里的名字、什么时候实例化、全特化） | `docs/audit/temp.res.md` | `test/audit/temp-res.kn`，C++ 的在 `test/audit/Inputs/temp-res.cpp` | 2026-12-26 |
+| [temp] 13.10（模板实参推导、函数模板的次序、重载） | `docs/audit/temp.deduct.md` | `test/audit/temp-deduct.kn`，C++ 的在 `test/audit/Inputs/temp-deduct.cpp` | 2026-12-26 |

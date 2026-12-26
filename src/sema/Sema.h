@@ -997,6 +997,17 @@ private:
   /// Makes the closure type of the lambda and checks its body, unless it
   /// is generic: once, however often E is looked at. Null after an error.
   QualType checkLambda(LambdaExpr *E);
+  /// The function that converts a lambda to a pointer to Call, its
+  /// operator() (spec §6.1); without its return type.
+  FunctionDecl *makeClosureConversion(FunctionDecl *Call, const ModuleDecl *M,
+                                      llvm::SMLoc Loc, llvm::SMRange Range);
+  /// Its code, once the body of operator() has been checked.
+  void finishClosureConversion(FunctionDecl *F);
+  /// The one of a generic lambda that gives a To: null if no instance of its
+  /// operator() has that type.
+  FunctionDecl *closureConversionTo(const RecordDecl *Closure, QualType To,
+                                    llvm::SMLoc Loc);
+  void useClosureConversion(FunctionDecl *F);
   /// The closure type whose operator() is being checked, or null.
   const ClosureInfo *currentClosure() const;
   /// The classes declared in functions that the code being checked is in,
@@ -1125,7 +1136,10 @@ private:
   /// §8.6); of two that take the same arguments, the one that requires
   /// more (spec §8.7). One rule for calls, conversions and the default
   /// constructor.
-  bool winsTie(const FunctionDecl *A, const FunctionDecl *B);
+  /// GivenA, GivenB: how many of their parameters the call has arguments
+  /// for, where the others have default arguments.
+  bool winsTie(const FunctionDecl *A, const FunctionDecl *B,
+               size_t GivenA = SIZE_MAX, size_t GivenB = SIZE_MAX);
   /// Whether F, chosen for a call or a conversion, is deleted. Reports it.
   /// Points to where F is deleted, and says why if nobody wrote that.
   void noteDeleted(const FunctionDecl *F);
@@ -1595,7 +1609,8 @@ private:
   /// negative if A, positive if B, zero if neither. A is more specialized
   /// if whatever fits its parameters also fits B's, and not the other way
   /// around.
-  int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B);
+  int compareSpecialization(const TemplateDecl *A, const TemplateDecl *B,
+                            size_t GivenA, size_t GivenB);
   /// The parameters of function template T, to compare it with Other. A
   /// member function starts with one for its object if Other has none.
   struct ComparedParam {
@@ -1604,7 +1619,8 @@ private:
     bool isPack() const;
   };
   llvm::SmallVector<ComparedParam, 4> comparedParams(const TemplateDecl *T,
-                                                     const TemplateDecl *Other);
+                                                     const TemplateDecl *Other,
+                                                     size_t Given);
   /// The same for two partial specializations of one class template (spec
   /// §8.3), by their arguments.
   int comparePartialSpecialization(const TemplateDecl *A,
@@ -1615,7 +1631,8 @@ private:
   /// Whether every list of arguments A's parameters accept is also
   /// accepted by B's, references and const left out, as they are when a
   /// call is matched.
-  bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B);
+  bool isAtLeastAsSpecialized(const TemplateDecl *A, const TemplateDecl *B,
+                              size_t GivenA, size_t GivenB);
   /// Whether two function templates are one: the same parameters, whatever
   /// they are called, the same function type and the same requirements.
   bool isSameFunctionTemplate(const TemplateDecl *A, const TemplateDecl *B);
@@ -2256,6 +2273,8 @@ private:
   /// The bodies checked so far, so that one checked early for its return
   /// type (requireReturnType) is not checked again in its turn.
   llvm::DenseSet<const FunctionDecl *> BodiesChecked;
+  /// The conversions of generic lambdas, by the operator() they point to.
+  llvm::DenseMap<const FunctionDecl *, FunctionDecl *> ClosureConversions;
   /// The [[fallthrough]] statements that are where one may be: the last
   /// statement of a case that is not the last.
   llvm::SmallPtrSet<const Stmt *, 4> Fallthroughs;

@@ -128,7 +128,7 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
   // "operator R(*)(Args...)()" of a lambda that captures nothing: the
   // address of its static operator().
   if (F->isClosureConversion()) {
-    B.ret(B.function(F->getParent()->findMethod("operator()")));
+    B.ret(B.function(F->getClosureCall()));
     return;
   }
   for (const ParamDecl *P : F->getParams()) {

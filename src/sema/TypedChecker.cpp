@@ -426,11 +426,15 @@ hir::Expr *TypedChecker::bound(const BindingInfo &B, llvm::SMLoc Loc) {
 
 bool TypedChecker::mayChange(const Operand &O, llvm::SMLoc Loc,
                              const char *Action) {
+  return S.mayChange(O.Syntax, O.type(), O.isLValue(), namedBy(O), Loc, Action);
+}
+
+const Decl *TypedChecker::namedBy(const Operand &O) {
   Sema::Named N;
   if (auto *Ref = dyn_cast<DeclRefExpr>(withoutParens(O.Syntax));
       Ref && O.type().isConst())
     S.resolveName(Ref, N);
-  return S.mayChange(O.Syntax, O.type(), O.isLValue(), N.D, Loc, Action);
+  return N.D;
 }
 
 hir::Expr *TypedChecker::thisPointer(const Expr *E) {
@@ -1100,7 +1104,8 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
     if (A.Reversed != B.Reversed)
       return !A.F->getTemplate() == !B.F->getTemplate() ? B.Reversed
                                                         : !A.F->getTemplate();
-    return S.winsTie(A.F, B.F) ||
+    return S.winsTie(A.F, B.F, Args.size() - C.objectArgs(A),
+                     Args.size() - C.objectArgs(B)) ||
            (C.Made && !S.winsTie(B.F, A.F) &&
             S.isNearerConstructor(A.F, B.F, Args.size()));
   };
@@ -2278,9 +2283,10 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
   bool Plain = E->getOp() == BinaryOp::Assign;
   // A temporary object can be assigned to, as in C++: its operator= is a
   // member function like any other. A class keeps that out with
-  // "operator=(...) &".
-  bool Changes =
-      !Plain || !To.isLValue() || mayChange(To, E->getOpLoc(), "assign to");
+  // "operator=(...) &". Not "std::move(c) = x" with c const.
+  bool Changes = !Plain || (!To.isLValue() && !To.type().isConst()) ||
+                 S.mayChange(To.Syntax, To.type(), /*IsLValue=*/true,
+                             namedBy(To), E->getOpLoc(), "assign to");
   Operand From = check(E->getRHS());
   if (!Changes || (Plain && !S.checkSettled(R, E->getOpLoc(), E->getRange())))
     return {};

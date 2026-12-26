@@ -73,7 +73,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | closure/1 | 每个 lambda 表达式有自己的闭包类型 | 同 | lambda2-closure-types-are-unique |
 | closure/3～5 | `operator()` 是 `const` 的，除非 `mutable`；能 `constexpr` 时就是；`static` lambda 的是静态的 | 同 | lambda-constexpr-by-default、lambda-consteval、lambda-closure5-static-call-operator |
 | closure/8 | 不捕获的 lambda 转成函数指针 | 同 | lambda-closure8-to-function-pointer |
-| closure/9～11 | 不捕获的泛型 lambda 转成函数指针 | 无 | lambda-closure9-generic-to-function-pointer：要按目标类型推导模板实参，审 [temp.deduct] 时做（§6.1） |
+| closure/9～11 | 不捕获的泛型 lambda 转成函数指针 | 同 | lambda-closure9-generic-to-function-pointer：按目标类型推导模板实参（§6.1），审 [temp.deduct] 时补上 |
 | closure/14 | 不捕获时有默认构造和赋值，捕获了就没有 | 同 | lambda-closure13-default-constructor-and-assignment |
 | closure/15 | 闭包类型有析构函数 | 同 | §6.1 |
 | [expr.prim.lambda]（位置） | 默认成员初始化、默认参数里的 lambda | 无 | lambda-in-default-member-initializer（§6.1）：这两处在使用的地方检查，要做成同一个闭包类型还没有做 |
@@ -115,7 +115,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 留下的问题
 
-- 泛型 lambda 转函数指针：审 [temp.deduct] 时做。函数模板当值用（`FP p = twice;`）已经有了，见 `over.over.md`。
+- 泛型 lambda 转函数指针：审 [temp.deduct] 时做好了，见 `temp.deduct.md`。函数模板当值用（`FP p = twice;`）已经有了，见 `over.over.md`。
 - 默认成员初始化、默认参数里的 lambda，类型别名里的 `decltype([]{...})`：Kern 在使用的地方检查这些写法，每处会造一个新的闭包类型，而 C++ 里它们是同一个类型（比如 lambda 里的 `static` 变量只有一份）。要先定下闭包类型归谁，再做。
 - `D::B::b`（通过派生类找到基类的注入类名）不认，留到 [class] 审计。
 - `<concepts>` 里没有 `std::integral`、`std::floating_point`，留到标准库审计。

@@ -331,7 +331,7 @@ int32_t main() {
 using Unary = int32_t (*)(int32_t);
 int32_t main() {
     Unary f = [](auto x) { return x * 2; };
-    return 0;
+    std::println("{}", f(4));
 }
 
 //--- lambda-closure13-default-constructor-and-assignment.cpp

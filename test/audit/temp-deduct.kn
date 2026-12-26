@@ -1,0 +1,1550 @@
+// Audit of N4950 [temp.fct.spec] (13.10): template argument deduction, the order of function templates, overloads;
+// docs/audit/temp.deduct.md. test/audit/Inputs/temp-deduct.cpp has the same programs
+// in C++; utils/audit.py --cxx checks that clang does the same.
+// RUN: %audit %s
+
+//--- ex-all.kn
+import std;
+template<typename X, typename Y> X cast(Y y) { return X(y); }
+int32_t main() { std::println("{} {}", cast<int32_t, char>('a'), cast<int64_t>(int32_t(3))); }
+//> 97 3
+
+//--- ex-not-deduced.kn
+import std;
+template<typename X, typename Y> X cast(Y y) { return X(y); }
+int32_t main() { int32_t v = cast(3); return v; } // expect-error: template parameter 'X' of 'cast' cannot be worked out from
+
+//--- ex-trailing-default.kn
+import std;
+template<typename X, typename Y = char, typename Z = Y> size_t f() { return sizeof(X) * 100 + sizeof(Y) * 10 + sizeof(Z); }
+int32_t main() { std::println("{} {} {}", f<int32_t>(), f<int32_t, int32_t>(), f<int32_t, double, char>()); }
+//> 411 444 481
+
+//--- ex-default-pack-empty.kn
+import std;
+template<typename X, typename... Y> size_t f(X x) { return sizeof...(Y); }
+int32_t main() { std::println("{} {} {}", f(1), f<int32_t>(1), f<int32_t, char, bool>(1)); }
+//> 0 0 2
+
+//--- ex-pack-extended.kn
+import std;
+template<typename... T> size_t f(T... t) { return (sizeof(t) + ... + 0); }
+int32_t main() { std::println("{} {}", f<int64_t, int64_t>(int32_t(1), int32_t(2), int32_t(3)), f<int64_t>(int32_t(1), 'a')); }
+//> 20 9
+
+//--- ex-too-many.kn
+import std;
+template<typename T> int32_t f(T x) { return 1; }
+int32_t main() { return f<int32_t, char>(1); } // expect-error: 'f' takes 1 template argument, but 2 were given
+
+//--- ex-wrong-kind.kn
+import std;
+template<typename T, int32_t N> int32_t f(T x) { return N; }
+int32_t main() { return f<int32_t, char>(1); } // expect-error: template parameter 'N' of 'f' is a value of type 'int32_t',
+
+//--- ex-wrong-kind-other.kn
+import std;
+template<typename T> int32_t f(int32_t) { return 1; } template<int32_t N> int32_t f(int32_t) { return 2; }
+int32_t main() { std::println("{} {}", f<int32_t>(0), f<7>(0)); }
+//> 1 2
+
+//--- ex-value-conversion.kn
+import std;
+template<int64_t N> int64_t f() { return N; } template<uint8_t N> int32_t g() { return N; }
+int32_t main() { std::println("{} {}", f<3>(), g<200>()); }
+//> 3 200
+
+//--- ex-value-too-big.kn
+import std;
+template<uint8_t N> int32_t g() { return N; }
+int32_t main() { return g<300>(); } // expect-error: literal 300 does not fit in 'uint8_t'
+
+//--- ex-value-too-big-other.kn
+import std;
+template<uint8_t N> int32_t g() { return 1; } template<int32_t N> int32_t g() { return 2; }
+int32_t main() { std::println("{}", g<300>()); }
+//> 2
+
+//--- ex-value-both-fit.kn
+import std;
+template<uint8_t N> int32_t g() { return 1; } template<int32_t N> int32_t g() { return 2; }
+int32_t main() { return g<30>(); } // expect-error: this call to 'g' is ambiguous: more than one overload fits
+
+//--- ex-implicit-conv-explicit.kn
+import std;
+template<typename T> size_t f(T x, T y) { return sizeof(x); }
+int32_t main() { std::println("{}", f<int64_t>(int32_t(1), int64_t(2))); }
+//> 8
+
+//--- ex-implicit-conv-class.kn
+import std;
+struct S { implicit operator int32_t() const { return 5; } };
+template<typename T> T f(T x) { return x; }
+int32_t main() { std::println("{}", f<int32_t>(S{})); }
+//> 5
+
+//--- ex-no-conv-deduced.kn
+import std;
+struct S { implicit operator int32_t() const { return 5; } };
+template<typename T> T f(T x, std::type_identity_t<T> y) { return x + y; } 
+int32_t main() { std::println("{}", f(1, S{})); }
+//> 6
+
+//--- ex-ctor-template.kn
+import std;
+struct A { size_t n; template<typename T> A(T x) : n(sizeof(x)) {} };
+int32_t main() { std::println("{} {}", A(1.0).n, A('a').n); }
+//> 8 1
+
+//--- ex-call-operator.kn
+import std;
+struct A { template<typename T> size_t operator()(int32_t) const { return sizeof(T); } };
+int32_t main() { std::println("{}", A{}.operator()<double>(1)); }
+//> 8
+
+//--- ex-lambda.kn
+import std;
+int32_t main() { auto l = []<typename T>(int32_t) { return sizeof(T); }; std::println("{}", l.operator()<double>(1)); }
+//> 8
+
+//--- ex-adl-visible.kn
+import std;
+struct A { template<int32_t N> friend int32_t g(A) { return N; } };
+int32_t main() { std::println("{}", g<3>(A{})); }
+//> 3
+
+//--- ex-empty-list.kn
+import std;
+template<typename T> int32_t f(T x) { return 1; } int32_t f(int32_t x) { return 2; }
+int32_t main() { std::println("{} {}", f<>(1), f(1)); }
+//> 1 2
+
+//--- ex-skip-middle.kn
+import std;
+template<typename A, typename B, typename C> size_t f(B b) { return sizeof(A) + sizeof(B) + sizeof(C); }
+int32_t main() { return int32_t(f<int32_t>(1)); } // expect-error: template parameter 'C' of 'f' cannot be worked out from the
+
+//--- ex-pack-then-type.kn
+import std;
+template<typename... T, typename U> size_t f(U u, T... t) { return sizeof...(T) * 10 + sizeof(U); }
+int32_t main() { std::println("{}", f(1.0, 'a', 'b')); }
+//> 28
+
+//--- ex-pack-then-default.kn
+import std;
+template<typename... T, typename U = char> size_t f(T... t) { return sizeof...(T) * 10 + sizeof(U); }
+int32_t main() { std::println("{}", f(1.0, 'a', 'b')); }
+//> 31
+
+//--- dd-general-param-const.kn
+import std;
+template<typename T> size_t f(const T x) { return sizeof(T) + (std::is_same_v<T, int32_t> ? 100 : 0); }
+int32_t main() { const int32_t c = 3; std::println("{}", f(c)); }
+//> 104
+
+//--- dd-general-explicit-const.kn
+import std;
+template<typename T> bool f(T x) { return std::is_same_v<T, const int32_t>; }
+int32_t main() { std::println("{} {}", f<const int32_t>(1), f(1)); }
+//> true false
+
+//--- dd-explicit-ref.kn
+import std;
+template<typename T> void f(T x) { x += 1; }
+int32_t main() { int32_t v = 1; f<int32_t&>(v); f(v); std::println("{}", v); }
+//> 2
+
+//--- dd-invalid-void.kn
+import std;
+template<typename T> int32_t f(T x) { return 1; } int32_t f() { return 2; } // expect-error: a parameter cannot have type 'void'
+int32_t main() { return f<void>(); }
+
+//--- dd-invalid-ref-to-void.kn
+import std;
+template<typename T> int32_t f(T& x) { return 1; } template<typename T> int32_t f(T* x) { return 2; } // expect-error: there are no references to 'void'
+int32_t main() { std::println("{}", f<void>(nullptr)); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- dd-pointer-to-ref-explicit.kn
+import std;
+template<typename T> int32_t f(T* x) { return 1; } template<typename T> int32_t f(T x) { return 2; } // expect-error: there are no pointers to references: 'int32_t&' is not an
+int32_t main() { int32_t v = 0; std::println("{}", f<int32_t&>(v)); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- sf-member-type.kn
+import std;
+struct M { using type = int32_t; };
+template<typename T> int32_t f(typename T::type) { return 1; } template<typename T> int32_t f(T) { return 2; } // expect-error: 'int32_t' is not a class, so it has no member 'type'
+int32_t main() { std::println("{} {}", f<M>(3), f<int32_t>(3)); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- sf-return-type.kn
+import std;
+struct M { using type = int32_t; };
+template<typename T> typename T::type f(T) { return 1; } int32_t f(int64_t) { return 2; } // expect-error: 'int32_t' is not a class, so it has no member 'type'
+int32_t main() { std::println("{} {}", f(M{}), f(int32_t(3))); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- sf-decltype.kn
+import std;
+struct M { int32_t size() const { return 4; } };
+template<typename T> auto f(const T& t, int32_t) -> decltype(t.size()) { return t.size(); } template<typename T> int32_t f(const T&, int64_t) { return 2; } // expect-error: type 'int32_t' has no members
+int32_t main() { std::println("{} {}", f(M{}, 0), f(3, 0)); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- sf-default-arg.kn
+import std;
+struct M { using type = int32_t; };
+template<typename T, typename = typename T::type> int32_t f(T) { return 1; } template<typename T> int32_t f(const T&) { return 2; } // expect-error: 'int32_t' is not a class, so it has no member 'type'
+int32_t main() { std::println("{} {}", f(M{}), f(3)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- sf-only-one.kn
+import std;
+template<typename T> typename T::type f(T) { return 1; } // expect-error: 'int32_t' is not a class, so it has no member 'type'
+int32_t main() { return f(3); }
+
+//--- sf-concept-instead.kn
+import std;
+struct M { using type = int32_t; };
+template<typename T> requires requires { typename T::type; } typename T::type f(T) { return 1; } template<typename T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{} {}", f(M{}), f(3)); }
+//> 1 2
+
+//--- sf-body-is-hard.kn
+import std;
+template<typename T> auto f(T x) { return x.nope(); } template<typename T> int32_t f(const T* x) { return 2; } // expect-error: type 'int32_t' has no members
+int32_t main() { std::println("{}", sizeof(f(3))); }
+
+//--- sf-order-lexical.kn
+import std;
+template<typename T> struct X { using type = T; static_assert(sizeof(T) < 100); };
+template<typename T> int32_t f(T, typename X<T>::type) { return 1; }
+int32_t main() { std::println("{}", f(3, 4)); }
+//> 1
+
+//--- call-value-drops-const.kn
+import std;
+template<typename T> bool f(T) { return std::is_same_v<T, int32_t>; }
+int32_t main() { const int32_t c = 1; const int32_t& r = c; std::println("{} {}", f(c), f(r)); }
+//> true true
+
+//--- call-pointer-keeps-const.kn
+import std;
+template<typename T> bool f(T) { return std::is_same_v<T, const int32_t*>; }
+int32_t main() { int32_t v = 1; const int32_t* const p = &v; std::println("{}", f(p)); }
+//> true
+
+//--- call-ref-keeps-const.kn
+import std;
+template<typename T> bool f(T&) { return std::is_same_v<T, const int32_t>; }
+int32_t main() { const int32_t c = 1; int32_t v = 1; std::println("{} {}", f(c), f(v)); }
+//> true false
+
+//--- call-ref-rvalue.kn
+import std;
+template<typename T> int32_t f(T& x) { return x; }
+int32_t main() { return f(1); } // expect-error: cannot bind a reference of type 'int32_t&' to a temporary
+
+//--- call-ref-const-rvalue.kn
+import std;
+struct S { int32_t v = 3; }; const S make() { return S{}; }
+template<typename T> int32_t f(T& x) { return x.v; }
+int32_t main() { return f(make()); } // expect-error: cannot bind a reference of type 'S&' to a temporary value;
+// differs: §6 the 'const' of a returned value says nothing
+
+//--- call-forwarding.kn
+import std;
+template<typename T> int32_t f(T&&) { return std::is_same_v<T, int32_t&> ? 1 : std::is_same_v<T, const int32_t&> ? 2 : std::is_same_v<T, int32_t> ? 3 : 4; }
+int32_t main() { int32_t v = 1; const int32_t c = 1; std::println("{} {} {} {}", f(v), f(c), f(1), f(std::move(c))); }
+//> 1 2 3 4
+
+//--- call-const-rref-not-forwarding.kn
+import std;
+template<typename T> int32_t f(const T&&) { return 1; }
+int32_t main() { int32_t v = 1; return f(v); } // expect-error: cannot bind a reference of type 'const int32_t&&' to an
+
+//--- call-class-param-not-forwarding.kn
+import std;
+template<typename T> struct S { int32_t f(T&&) { return 1; } template<typename U> int32_t g(T&&, U&&) { return 2; } };
+int32_t main() { int32_t v = 1; std::println("{}", S<int32_t>{}.g(1, v)); return S<int32_t>{}.f(v); } // expect-error: cannot bind a reference of type 'int32_t&&' to an object
+
+//--- call-more-const.kn
+import std;
+template<typename T> bool f(const T&) { return std::is_same_v<T, int32_t>; } template<typename T> bool g(const T*) { return std::is_same_v<T, int32_t>; }
+int32_t main() { int32_t v = 1; std::println("{} {}", f(v), g(&v)); }
+//> true true
+
+//--- call-derived-to-base.kn
+import std;
+template<typename T> struct B { int32_t v = 1; }; struct D : B<char> {};
+template<typename T> size_t f(const B<T>&) { return sizeof(T); } template<typename T> size_t g(B<T>*) { return sizeof(T); }
+int32_t main() { D d; std::println("{} {}", f(d), g(&d)); }
+//> 1 1
+
+//--- call-derived-exact-first.kn
+import std;
+template<typename T> struct B { int32_t v = 1; }; template<typename T> struct D : B<char> {}; template<> struct B<double> : B<int32_t> {};
+template<typename T> size_t f(const B<T>&) { return sizeof(T); }
+int32_t main() { std::println("{}", f(B<double>{})); }
+//> 8
+
+//--- call-derived-ambiguous.kn
+import std;
+template<typename T> struct B { int32_t v = 1; }; struct D : B<char>, B<int32_t> {};
+template<typename T> size_t f(const B<T>&) { return sizeof(T); }
+int32_t main() { return int32_t(f(D{})); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- call-derived-nearest.kn
+import std;
+template<typename T> struct B { }; struct D : B<char> { }; template<typename T> struct E : B<int32_t> { }; template<typename T> int32_t f(const B<T>&) { return 1; } template<typename T> int32_t f(const E<T>&) { return 2; }
+int32_t main() { std::println("{} {}", f(D{}), f(E<char>{})); }
+//> 1 2
+
+//--- call-derived-private.kn
+import std;
+template<typename T> struct B { }; class D : B<char> {}; // expect-error: in a 'class' the base is private unless it says otherwise,
+template<typename T> size_t f(const B<T>&) { return sizeof(T); }
+int32_t main() { return int32_t(f(D{})); }
+
+//--- call-no-conversion.kn
+import std;
+template<typename T> T max2(T a, T b) { return a > b ? a : b; }
+int32_t main() { return max2(1, 'a'); } // expect-error: template parameter 'T' of 'max2' would be 'int32_t' for an
+
+//--- call-conflict-const-ok.kn
+import std;
+template<typename T> bool f(T a, T b) { return std::is_same_v<T, int32_t>; }
+int32_t main() { const int32_t c = 1; int32_t v = 2; std::println("{}", f(c, v)); }
+//> true
+
+//--- call-conflict-ref.kn
+import std;
+template<typename T> int32_t f(T& a, T& b) { return 1; }
+int32_t main() { const int32_t c = 1; int32_t v = 2; return f(c, v); } // expect-error: template parameter 'T' of 'f' would be 'const int32_t' for
+
+//--- call-nondeduced-param-converts.kn
+import std;
+template<typename T> T f(T a, int64_t b) { return T(a + T(b)); }
+int32_t main() { std::println("{}", f(1, int32_t(3))); }
+//> 4
+
+//--- call-init-list.kn
+import std;
+template<typename T> size_t f(std::initializer_list<T> l) { return l.size() * sizeof(T); }
+int32_t main() { std::println("{}", f({1, 2, 3})); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-init-list-mixed.kn
+import std;
+template<typename T> size_t f(std::initializer_list<T> l) { return l.size(); }
+int32_t main() { return int32_t(f({1, 'a'})); } // expect-error: a '{...}' here needs its type written in front of it:
+
+//--- call-init-list-empty.kn
+import std;
+template<typename T> size_t f(std::initializer_list<T> l) { return l.size(); }
+int32_t main() { return int32_t(f({})); } // expect-error: a '{...}' here needs its type written in front of it:
+
+//--- call-init-list-plain.kn
+import std;
+template<typename T> int32_t f(T x) { return 1; }
+int32_t main() { return f({1, 2}); } // expect-error: a '{...}' here needs its type written in front of it:
+
+//--- call-init-list-nested.kn
+import std;
+template<typename T> size_t f(std::initializer_list<std::initializer_list<T>> l) { return l.size() * sizeof(T); }
+int32_t main() { std::println("{}", f({{1, 2}, {3}})); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-init-list-of-pair.kn
+import std;
+template<typename T> size_t f(std::initializer_list<std::pair<T, T>> l) { return l.size() * sizeof(T); }
+int32_t main() { return int32_t(f({{1, 2}, {3, 4}})); } // expect-error: a '{...}' here needs its type written in front of it:
+
+//--- call-init-list-other-arg.kn
+import std;
+template<typename T> size_t f(std::vector<T> v, T x) { return v.size() * sizeof(T); }
+int32_t main() { std::println("{}", f({1, 2, 3}, 4)); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-init-list-explicit.kn
+import std;
+template<typename T> int32_t f(T x) { return x.a + x.b; } struct P { int32_t a; int32_t b; };
+int32_t main() { std::println("{}", f<P>({1, 2})); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-init-list-pack.kn
+import std;
+template<typename... T> size_t f(std::initializer_list<T>... l) { return (l.size() + ... + 0); }
+int32_t main() { std::println("{}", f({1, 2}, {'a'})); } // expect-error: a '{...}' here needs its type written in front of it:
+// expect-error@-1: expected an expression
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-init-list-twice.kn
+import std;
+template<typename T> size_t f(std::initializer_list<T> a, T b) { return a.size() * sizeof(T); }
+int32_t main() { std::println("{}", f({1, 2}, 3)); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-init-list-conflict.kn
+import std;
+template<typename T> size_t f(std::initializer_list<T> a, T b) { return a.size(); }
+int32_t main() { return int32_t(f({1, 2}, 'a')); } // expect-error: a '{...}' here needs its type written in front of it:
+
+//--- call-init-list-const-ref.kn
+import std;
+template<typename T> size_t f(const std::initializer_list<T>& l) { return l.size() * sizeof(T); }
+int32_t main() { std::println("{}", f({1.5, 2.5})); } // expect-error: a '{...}' here needs its type written in front of it:
+// differs: §3.2 an argument '{...}' has its type written in front
+
+//--- call-pack-deduce.kn
+import std;
+template<typename... T> size_t f(const T&... t) { return (sizeof(T) + ... + size_t(0)); }
+int32_t main() { std::println("{} {}", f(), f(1, 'a', 2.0)); }
+//> 0 13
+
+//--- call-pack-refs.kn
+import std;
+template<typename... T> int32_t f(T&&... t) { return ((std::is_same_v<T, int32_t&> ? 1 : 0) + ... + 0); }
+int32_t main() { int32_t v = 1; std::println("{}", f(v, 2, v)); }
+//> 2
+
+//--- call-pack-not-last.kn
+import std;
+template<typename... T> size_t f(T... t, int32_t last) { return sizeof...(T); }
+int32_t main() { std::println("{} {}", f(1), f<char, char>('a', 'b', 1)); }
+//> 0 2
+
+//--- call-pack-same.kn
+import std;
+template<typename... T> size_t f(std::tuple<T...>, std::tuple<T...>) { return sizeof...(T); }
+int32_t main() { std::println("{}", f(std::tuple<int32_t, char>{1, 'a'}, std::tuple<int32_t, char>{2, 'b'})); }
+//> 2
+
+//--- call-pack-different.kn
+import std;
+template<typename... T> size_t f(std::tuple<T...>, std::tuple<T...>) { return sizeof...(T); }
+int32_t main() { return int32_t(f(std::tuple<int32_t, char>{1, 'a'}, std::tuple<int32_t>{2})); } // expect-error: the parameter pack 'T' of 'f' would be <int32_t, char> for
+
+//--- call-pack-two.kn
+import std;
+template<typename... T, typename... U> size_t f(std::tuple<T...>, std::tuple<U...>) { return sizeof...(T) * 10 + sizeof...(U); }
+int32_t main() { std::println("{}", f(std::tuple<int32_t, char>{1, 'a'}, std::tuple<int32_t>{2})); }
+//> 21
+
+//--- call-pack-pairs.kn
+import std;
+template<typename... T, typename... U> size_t f(std::pair<T, U>... p) { return (sizeof(T) + ... + 0) * 100 + (sizeof(U) + ... + 0); }
+int32_t main() { std::println("{}", f(std::pair<int32_t, char>{1, 'a'}, std::pair<char, double>{'a', 1.0})); }
+//> 509
+
+//--- call-function-arg.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t h(char c) { return 1; }
+template<typename R, typename A> size_t f(Fn<R, A> p) { return sizeof(R) * 10 + sizeof(A); } template<typename T> bool g(T p) { return std::is_same_v<T, int32_t (*)(char)>; }
+int32_t main() { std::println("{} {} {}", f(h), f(&h), g(h)); }
+//> 41 41 true
+
+//--- call-overloaded-arg.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t h(char c) { return 1; } int32_t h(int32_t a, int32_t b) { return 2; }
+template<typename R, typename A> size_t f(Fn<R, A> p) { return sizeof(R) * 10 + sizeof(A); }
+int32_t main() { std::println("{}", f(&h)); }
+//> 41
+
+//--- call-overloaded-arg-two.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t h(char c) { return 1; } int32_t h(int32_t a) { return 2; }
+template<typename R, typename A> size_t f(Fn<R, A> p) { return sizeof(R) * 10 + sizeof(A); }
+int32_t main() { return int32_t(f(&h)); } // expect-error: template parameter 'R' of 'f' cannot be worked out from the
+
+//--- call-overloaded-arg-other-decides.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t h(char c) { return 1; } int32_t h(int32_t a) { return 2; }
+template<typename A> int32_t f(Fn<int32_t, A> p, A a) { return p(a); }
+int32_t main() { std::println("{} {}", f(&h, 'a'), f(&h, 1)); }
+//> 1 2
+
+//--- call-template-arg.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); template<typename T> int32_t h(T c) { return 1; }
+template<typename A> int32_t f(Fn<int32_t, A> p) { return 1; }
+int32_t main() { return f(&h); } // expect-error: template parameter 'A' of 'f' cannot be worked out from the
+
+//--- call-template-arg-explicit.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); template<typename T> int32_t h(T c) { return int32_t(sizeof(T)); }
+template<typename A> int32_t f(Fn<int32_t, A> p, A a) { return p(a); }
+int32_t main() { std::println("{} {}", f(&h<char>, 'a'), f(h<double>, 1.0)); }
+//> 1 8
+
+//--- call-pointer-from-class.kn
+import std;
+struct S { implicit operator int32_t*() const { return nullptr; } };
+template<typename T> int32_t f(T* p) { return 1; }
+int32_t main() { return f(S{}); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- call-nullptr.kn
+import std;
+template<typename T> int32_t f(T* p) { return 1; }
+int32_t main() { return f(nullptr); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- call-nullptr-plain.kn
+import std;
+template<typename T> bool f(T p) { return std::is_same_v<T, nullptr_t>; }
+int32_t main() { std::println("{}", f(nullptr)); }
+//> true
+
+//--- call-default-arg-not-deduced.kn
+import std;
+template<typename T> int32_t f(T x = 5) { return x; }
+int32_t main() { std::println("{}", f<int32_t>()); return f(); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- call-auto-param.kn
+import std;
+size_t f(auto a, const auto& b, auto&&... c) { return sizeof(a) + sizeof(b) + sizeof...(c); }
+int32_t main() { std::println("{}", f('a', 1.0, 1, 2, 3)); }
+//> 12
+
+//--- call-string-literal.kn
+import std;
+template<typename T> size_t f(const T& s) { return sizeof(T); }
+int32_t main() { std::println("{}", f("ab") == sizeof(std::string_view)); }
+//> true
+// differs: §1 a string literal is a std::string_view
+
+//--- call-class-member-of-param.kn
+import std;
+template<typename T> int32_t f(std::vector<T>& v, const T& x) { v.push_back(x); return int32_t(v.size()); }
+int32_t main() { std::vector<std::string> v; std::println("{}", f(v, std::string{"a"})); }
+//> 1
+
+//--- fa-return-type.kn
+import std;
+template<typename T> T zero(int32_t) { return T(0); } using F = double (*)(int32_t);
+int32_t main() { F f = zero; F g = &zero; std::println("{} {}", f(1), g(2)); }
+//> 0 0
+
+//--- fa-param.kn
+import std;
+template<typename T> int32_t f(T* x) { return int32_t(sizeof(T)); } using F = int32_t (*)(double*);
+int32_t main() { F g = f; std::println("{}", g(nullptr)); }
+//> 8
+
+//--- fa-no-match.kn
+import std;
+template<typename T> int32_t f(T* x) { return 1; } using F = int32_t (*)(double);
+int32_t main() { F g = f; return 0; } // expect-error: the template 'f' makes no function of type 'int32_t(double)'
+
+//--- fa-const-param-type.kn
+import std;
+template<typename T> int32_t f(const T x) { return int32_t(sizeof(T)); } using F = int32_t (*)(double);
+int32_t main() { F g = f; std::println("{}", g(1.0)); }
+//> 8
+
+//--- fa-auto-return.kn
+import std;
+template<typename T> auto f(T x) { return x; } using F = int32_t (*)(int32_t); 
+int32_t main() { F g = f; std::println("{}", g(3)); }
+//> 3
+
+//--- fa-auto-return-other.kn
+import std;
+template<typename T> auto f(T x) { return x; } using F = int64_t (*)(int32_t); 
+int32_t main() { F g = f; return 0; } // expect-error: the template 'f' makes no function of type
+
+//--- fa-pack.kn
+import std;
+template<typename... T> size_t f(T... x) { return sizeof...(T); } using F = size_t (*)(int32_t, char);
+int32_t main() { F g = f; std::println("{}", g(3, 'a')); }
+//> 2
+
+//--- fa-more-special.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template<typename T> int32_t f(T*) { return 2; } using F = int32_t (*)(char*);
+int32_t main() { F g = f; std::println("{}", g(nullptr)); }
+//> 2
+
+//--- fa-constrained.kn
+import std;
+template<typename T> requires (sizeof(T) == 1) int32_t f(T) { return 1; } template<typename T> int32_t f(T) { return 2; } using F = int32_t (*)(char); using G = int32_t (*)(double);
+int32_t main() { F a = f; G b = f; std::println("{} {}", a('a'), b(1.0)); }
+//> 1 2
+
+//--- fa-explicit-one.kn
+import std;
+template<typename T> int32_t f(T) { return int32_t(sizeof(T)); }
+int32_t main() { auto g = f<double>; auto h = &f<char>; std::println("{} {}", g(1.0), h('a')); }
+//> 8 1
+
+//--- fa-explicit-partial.kn
+import std;
+template<typename T, typename U> int32_t f(U) { return int32_t(sizeof(T) * 10 + sizeof(U)); } using F = int32_t (*)(char);
+int32_t main() { F g = f<double>; std::println("{}", g('a')); }
+//> 81
+
+//--- fa-static-cast.kn
+import std;
+template<typename T> int32_t f(T) { return int32_t(sizeof(T)); } using F = int32_t (*)(double);
+int32_t main() { std::println("{}", static_cast<F>(f)(1.0)); }
+//> 8
+
+//--- fa-static-member.kn
+import std;
+struct S { template<typename T> static int32_t f(T) { return int32_t(sizeof(T)); } }; using F = int32_t (*)(double);
+int32_t main() { F g = &S::f; F h = S::f<double>; std::println("{} {}", g(1.0), h(1.0)); }
+//> 8 8
+
+//--- fa-return-statement.kn
+import std;
+template<typename T> int32_t f(T) { return int32_t(sizeof(T)); } using F = int32_t (*)(double);
+F get() { return f; }
+int32_t main() { std::println("{}", get()(1.0)); }
+//> 8
+
+//--- fa-argument.kn
+import std;
+template<typename T> int32_t f(T) { return int32_t(sizeof(T)); } using F = int32_t (*)(double);
+int32_t call(F g) { return g(2.0); }
+int32_t main() { std::println("{}", call(f)); }
+//> 8
+
+//--- fa-generic-lambda.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { F f = [](auto x) { return x * 2; }; std::println("{}", f(4)); }
+//> 8
+
+//--- fa-generic-lambda-return.kn
+import std;
+using F = double (*)(int32_t); using G = int32_t (*)(int32_t);
+int32_t main() { auto l = [](auto x) { return x * 2; }; F f = l; return 0; } // expect-error: cannot initialize a variable of type 'double(*)(int32_t)'
+
+//--- fa-generic-lambda-explicit-return.kn
+import std;
+using F = int64_t (*)(int32_t); using G = int32_t (*)(char);
+int32_t main() { auto l = []<typename T>(T x) -> int64_t { return int64_t(sizeof(T)); }; F f = l; std::println("{}", f(3)); }
+//> 4
+
+//--- fa-generic-lambda-argument.kn
+import std;
+using F = int32_t (*)(int32_t); int32_t call(F f, int32_t x) { return f(x); }
+int32_t main() { std::println("{}", call([](auto x) { return x + 1; }, 4)); }
+//> 5
+
+//--- fa-generic-lambda-capture.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { int32_t k = 1; F f = [k](auto x) { return x + k; }; return 0; } // expect-error: cannot initialize a variable of type 'int32_t(*)(int32_t)'
+
+//--- fa-generic-lambda-constrained.kn
+import std;
+using F = int32_t (*)(char); using G = int32_t (*)(double); template<typename T> concept Small = sizeof(T) == 1;
+int32_t main() { auto l = [](Small auto x) { return 1; }; F f = l; std::println("{} {} {}", f('a'), std::convertible_to<decltype(l), F>, std::convertible_to<decltype(l), G>); }
+//> 1 true false
+
+//--- fa-generic-lambda-pack.kn
+import std;
+using F = size_t (*)(int32_t, char);
+int32_t main() { F f = [](auto... x) { return sizeof...(x); }; std::println("{}", f(1, 'a')); }
+//> 2
+
+//--- fa-generic-lambda-static-cast.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { auto f = static_cast<F>([](auto x) { return x; }); std::println("{}", f(9)); }
+//> 9
+
+//--- fa-generic-lambda-static.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { F f = [](auto x) static { return x; }; std::println("{}", f(9)); }
+//> 9
+
+//--- fa-generic-lambda-ref.kn
+import std;
+using F = void (*)(int32_t&);
+int32_t main() { F f = [](auto& x) { x += 1; }; int32_t v = 1; f(v); F g = [](auto&& x) { x += 5; }; g(v); std::println("{}", v); }
+//> 7
+// clang-differs: [temp.deduct.type]/10 makes 'auto&&' match 'int32_t&'
+
+//--- fa-generic-lambda-choice.kn
+import std;
+using F = int32_t (*)(int32_t); using G = int32_t (*)(double); int32_t call(F f) { return 1; } int32_t call(int32_t x) { return 2; }
+int32_t main() { std::println("{}", call([](auto x) { return x; })); }
+//> 1
+
+//--- fa-generic-lambda-ambiguous.kn
+import std;
+using F = void (*)(int32_t); using G = void (*)(double); int32_t call(F f) { return 1; } int32_t call(G x) { return 2; }
+int32_t main() { return call([](auto x) { }); } // expect-error: this call to 'call' is ambiguous: more than one overload
+
+//--- fa-generic-lambda-constexpr.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { constexpr F f = [](auto x) { return x * 2; }; static_assert(f(4) == 8); std::println("{}", f(4)); }
+//> 8
+
+//--- fa-generic-lambda-unevaluated.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { std::println("{}", std::convertible_to<decltype([](auto x) { return x; }), F>); }
+//> true
+
+//--- fa-lambda-call-through.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { auto l = [](auto x) { return x; }; F a = l; F b = l; std::println("{} {}", a == b, (*a)(3)); }
+//> true 3
+
+//--- fa-generic-lambda-deduce-param.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); template<typename R> R run(Fn<R, int32_t> f) { return f(3); }
+int32_t main() { return run([](auto x) { return x; }); } // expect-error: template parameter 'R' of 'run' cannot be worked out from
+
+//--- fa-generic-lambda-explicit-param.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); template<typename R> R run(Fn<R, int32_t> f) { return f(3); }
+int32_t main() { std::println("{}", run<int32_t>([](auto x) { return x; })); }
+//> 3
+
+//--- conv-value.kn
+import std;
+struct S { template<typename T> implicit operator T() const { return T(7); } };
+int32_t main() { int32_t a = S{}; double b = S{}; const char c = S{}; std::println("{} {} {}", a, b, int32_t(c)); }
+//> 7 7 7
+
+//--- conv-const-ref-target.kn
+import std;
+struct S { template<typename T> implicit operator T() const { return T(7); } };
+int32_t f(const int32_t& x) { return x; }
+int32_t main() { std::println("{}", f(S{})); }
+//> 7
+
+//--- conv-pointer.kn
+import std;
+struct S { template<typename T> implicit operator T*() const { return nullptr; } };
+int32_t main() { int32_t* a = S{}; const int32_t* b = S{}; std::println("{} {}", a == nullptr, b == nullptr); }
+//> true true
+
+//--- conv-pointer-to-const.kn
+import std;
+struct S { template<typename T> implicit operator const T*() const { return nullptr; } };
+int32_t main() { const int32_t* b = S{}; std::println("{}", b == nullptr); }
+//> true
+
+//--- conv-ref.kn
+import std;
+template<typename T> constinit T v = T(1); struct S { template<typename T> implicit operator T&() const { return v<T>; } };
+int32_t main() { int32_t& a = S{}; a = 5; int32_t b = S{}; std::println("{} {}", a, b); }
+//> 5 5
+
+//--- conv-class.kn
+import std;
+struct S { template<typename T> implicit operator std::vector<T>() const { return std::vector<T>(3); } };
+int32_t main() { std::vector<char> v = S{}; std::println("{}", v.size()); }
+//> 3
+
+//--- conv-no-match.kn
+import std;
+struct S { template<typename T> implicit operator std::vector<T>() const { return {}; } }; // expect-error: a '{...}' here needs its type written in front of it:
+int32_t main() { int32_t v = S{}; return v; } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+
+//--- conv-more-special.kn
+import std;
+template<typename T> constinit T v = T(1); struct S { template<typename T> implicit operator T() const { return T(); } template<typename T> implicit operator T*() const { return &v<T>; } };
+int32_t main() { int32_t* p = S{}; std::println("{}", p != nullptr); }
+//> true
+
+//--- conv-function-pointer.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); template<typename T> T id(T x) { return x; }
+struct S { template<typename T> implicit operator Fn<T, T>() const { return &id<T>; } };
+int32_t main() { Fn<int32_t, int32_t> f = S{}; std::println("{}", f(3)); }
+//> 3
+
+//--- conv-value-param.kn
+import std;
+template<size_t N> struct Ar { size_t n = N; }; struct S { template<size_t N> implicit operator Ar<N>() const { return Ar<N>{}; } };
+int32_t main() { Ar<4> a = S{}; std::println("{}", a.n); }
+//> 4
+
+//--- conv-explicit-template.kn
+import std;
+struct S { template<typename T> /*explicit*/ operator T() const { return T(7); } };
+int32_t main() { std::println("{}", static_cast<int32_t>(S{})); int32_t a = S{}; return a; } // expect-error: cannot initialize a variable of type 'int32_t' with a value
+
+//--- conv-constrained.kn
+import std;
+struct S { template<typename T> requires (sizeof(T) == 4) implicit operator T() const { return T(7); } };
+int32_t main() { int32_t a = S{}; std::println("{} {}", a, std::convertible_to<S, char>); }
+//> 7 false
+
+//--- conv-bool-condition.kn
+import std;
+struct S { template<typename T> implicit operator T() const { return T(1); } };
+int32_t main() { if (S{}) { std::println("yes"); } }
+//> yes
+
+//--- po-pointer.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template<typename T> int32_t f(T*) { return 2; } template<typename T> int32_t f(const T*) { return 3; }
+int32_t main() { const int32_t c = 1; int32_t v = 1; std::println("{} {} {}", f(v), f(&v), f(&c)); }
+//> 1 2 3
+
+//--- po-ref-const.kn
+import std;
+template<typename T> int32_t f(T&) { return 1; } template<typename T> int32_t f(const T&) { return 2; }
+int32_t main() { const int32_t c = 1; int32_t v = 1; std::println("{} {} {}", f(v), f(c), f(3)); }
+//> 1 2 2
+
+//--- po-lvalue-vs-forward.kn
+import std;
+template<typename T> int32_t f(T&) { return 1; } template<typename T> int32_t f(T&&) { return 2; }
+int32_t main() { const int32_t c = 1; int32_t v = 1; std::println("{} {} {}", f(v), f(c), f(3)); }
+//> 1 1 2
+
+//--- po-pack-vs-none.kn
+import std;
+template<typename... T> int32_t f(T...) { return 1; } template<typename T> int32_t f(T) { return 2; } template<typename T, typename... U> int32_t f(T, U...) { return 3; }
+int32_t main() { std::println("{} {} {}", f(), f(1), f(1, 2)); }
+//> 1 2 3
+
+//--- po-pack-types.kn
+import std;
+template<typename T, typename... U> int32_t f(T, U*...) { return 1; } template<typename T> int32_t f(T) { return 2; } template<typename... T> int32_t f(T*...) { return 3; }
+int32_t main() { int32_t v = 1; std::println("{} {} {}", f(v), f(v, &v), f()); }
+//> 2 1 3
+
+//--- po-default-arg.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template<typename T> int32_t f(T*, int32_t = 1) { return 2; }
+int32_t main() { int32_t v = 1; std::println("{}", f(&v)); }
+//> 2
+
+//--- po-explicit-value.kn
+import std;
+template<typename T> int32_t g(T = T()) { return 1; } template<typename T> T h(int32_t) { return T(4); } template<typename T, typename U> T h(U) { return T(5); }
+int32_t main() { std::println("{} {}", g<int32_t>(), h<int32_t>(1)); }
+//> 1 4
+
+//--- po-used-for-return.kn
+import std;
+template<typename T> T f(int32_t) { return T(1); } template<typename T, typename U> T f(U) { return T(2); }
+int32_t main() { std::println("{}", f<int32_t>(1)); }
+//> 1
+
+//--- po-class-template.kn
+import std;
+template<typename T> struct A { }; template<typename T> int32_t f(T) { return 1; } template<typename T> int32_t f(A<T>) { return 2; } template<typename T> int32_t f(A<A<T>>) { return 3; }
+int32_t main() { std::println("{} {} {}", f(1), f(A<char>{}), f(A<A<char>>{})); }
+//> 1 2 3
+
+//--- po-value-vs-value.kn
+import std;
+template<typename T, size_t N> int32_t f(const std::array<T, N>&) { return 1; } template<typename T> int32_t f(const std::array<T, 3>&) { return 2; } template<size_t N> int32_t f(const std::array<char, N>&) { return 3; }
+int32_t main() { std::println("{} {} {}", f(std::array<int32_t, 2>{}), f(std::array<int32_t, 3>{}), f(std::array<char, 2>{})); }
+//> 1 2 3
+
+//--- po-value-vs-value-ambiguous.kn
+import std;
+template<typename T> int32_t f(const std::array<T, 3>&) { return 2; } template<size_t N> int32_t f(const std::array<char, N>&) { return 3; }
+int32_t main() { return f(std::array<char, 3>{}); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- po-two-params-cross.kn
+import std;
+template<typename T> int32_t f(T, T*) { return 1; } template<typename T> int32_t f(T, int32_t*) { return 2; }
+int32_t main() { int32_t v = 1; return f(v, &v); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- po-by-value-and-ref.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template<typename T> int32_t f(const T&) { return 2; }
+int32_t main() { const int32_t c = 1; return f(c); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- po-forward-vs-value-const-ref.kn
+import std;
+template<typename T> int32_t f(const T&) { return 1; } template<typename T> int32_t f(T&&) { return 2; }
+int32_t main() { const int32_t c = 1; std::println("{} {}", f(c), f(std::move(c))); }
+//> 1 2
+
+//--- po-nontemplate-first.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } int32_t f(int32_t) { return 2; } int32_t f(double) { return 3; }
+int32_t main() { std::println("{} {} {}", f(1), f('a'), f(1.0)); }
+//> 2 1 3
+
+//--- po-nontemplate-conversion.kn
+import std;
+template<typename T> int32_t f(T, T) { return 1; } int32_t f(int64_t, int64_t) { return 2; }
+int32_t main() { std::println("{} {}", f(1, 2), f(int32_t(1), int64_t(2))); }
+//> 1 2
+
+//--- po-tuple-pack.kn
+import std;
+template<typename... T> int32_t f(std::tuple<T...>) { return 1; } template<typename T, typename... U> int32_t f(std::tuple<T, U...>) { return 2; } template<typename T> int32_t f(std::tuple<T>) { return 3; }
+int32_t main() { std::println("{} {} {}", f(std::tuple<>{}), f(std::tuple<int32_t>{1}), f(std::tuple<int32_t, char>{1, 'a'})); }
+//> 1 3 2
+
+//--- po-function-type.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template<typename R, typename A> using Fn = R (*)(A); template<typename R, typename A> int32_t f(Fn<R, A>) { return 2; } template<typename A> int32_t f(Fn<int32_t, A>) { return 3; } int32_t a(char) { return 1; } bool b(char) { return true; }
+int32_t main() { std::println("{} {}", f(&a), f(&b)); }
+//> 3 2
+
+//--- ty-cv.kn
+import std;
+template<typename T> struct W { }; template<typename T> size_t f(W<const T>) { return sizeof(T); } template<typename T> bool g(W<T>) { return std::is_same_v<T, const char>; }
+int32_t main() { std::println("{} {}", f(W<const char>{}), g(W<const char>{})); }
+//> 1 true
+
+//--- ty-cv-mismatch.kn
+import std;
+template<typename T> struct W { }; template<typename T> size_t f(W<const T>) { return sizeof(T); }
+int32_t main() { return int32_t(f(W<char>{})); } // expect-error: cannot pass a value of type 'W<char>' to a parameter of
+
+//--- ty-ref-args.kn
+import std;
+template<typename T> struct W { }; template<typename T> int32_t f(W<T&>) { return 1; } template<typename T> int32_t f(W<T&&>) { return 2; } template<typename T> int32_t f(W<T>) { return 3; }
+int32_t main() { std::println("{} {} {}", f(W<char&>{}), f(W<char&&>{}), f(W<char>{})); }
+//> 1 2 3
+
+//--- ty-function-type.kn
+import std;
+template<typename T> struct W { }; template<typename R, typename... A> size_t f(W<R(A...)>) { return sizeof(R) * 10 + sizeof...(A); }
+int32_t main() { std::println("{}", f(W<int32_t(char, double)>{})); }
+//> 42
+
+//--- ty-std-function.kn
+import std;
+template<typename R, typename A> R f(const std::function<R(A)>& g, A a) { return g(a); }
+int32_t main() { std::function<int32_t(char)> g = [](char c) { return 5; }; std::println("{}", f(g, 'a')); }
+//> 5
+
+//--- ty-std-function-lambda.kn
+import std;
+template<typename R, typename A> R f(const std::function<R(A)>& g, A a) { return g(a); }
+int32_t main() { return f([](char c) { return 5; }, 'a'); } // expect-error: 'f' takes a 'function<...>' here, and 'lambda' is not one
+
+//--- ty-template-template.kn
+import std;
+template<template<typename> typename C, typename T> size_t f(C<T>) { return sizeof(T); } template<typename T> struct W { }; // expect-error: Kern has no template parameters that are templates; take
+int32_t main() { std::println("{}", f(W<double>{})); } // expect-error: use of undeclared name 'f'
+// differs: §8.2 no template parameters that are templates
+
+//--- ty-template-template-pack.kn
+import std;
+template<template<typename...> typename C, typename... T> size_t f(const C<T...>&) { return sizeof...(T); } // expect-error: Kern has no template parameters that are templates; take
+int32_t main() { std::println("{} {}", f(std::tuple<char, bool, double>{'a', true, 1.0}), f(std::pair<char, char>{'a', 'b'})); } // expect-error: use of undeclared name 'f'
+// differs: §8.2 no template parameters that are templates
+
+//--- ty-value-type-must-match.kn
+import std;
+template<int32_t N> struct W { }; template<int64_t N> int32_t f(W<N>) { return 1; }
+int32_t main() { return f(W<3>{}); } // expect-error: template parameter 'N' of 'f' cannot be worked out from the
+
+//--- ty-value-auto.kn
+import std;
+template<auto N> struct W { }; template<auto N> auto f(W<N>) { return N; }
+int32_t main() { std::println("{} {}", f(W<3>{}), f(W<'c'>{})); }
+//> 3 c
+
+//--- ty-value-type-deduced.kn
+import std;
+template<typename T, T N> struct W { }; template<typename T, T N> bool f(W<T, N>) { return std::is_same_v<T, char>; }
+int32_t main() { std::println("{}", f(W<char, 'c'>{})); }
+//> true
+
+//--- ty-value-type-from-value.kn
+import std;
+template<int64_t N> struct W { }; template<typename T, T N> size_t f(W<N>) { return sizeof(T); }
+int32_t main() { std::println("{}", f(W<3>{})); }
+//> 8
+
+//--- ty-value-expr.kn
+import std;
+template<size_t N> struct W { }; template<size_t N> size_t f(W<N + 1>) { return N; }
+int32_t main() { return int32_t(f(W<3>{})); } // expect-error: template parameter 'N' of 'f' cannot be worked out from the
+
+//--- ty-value-expr-other.kn
+import std;
+template<size_t N> struct W { }; template<size_t N> size_t f(W<N>, W<N + 1>) { return N; }
+int32_t main() { std::println("{}", f(W<3>{}, W<4>{})); return int32_t(f(W<3>{}, W<5>{})); } // expect-error: cannot pass a value of type 'W<5>' to a parameter of type
+
+//--- ty-array-size.kn
+import std;
+template<typename T, size_t N> size_t f(const std::array<T, N>& a) { return N * sizeof(T); }
+int32_t main() { std::println("{}", f(std::array{1, 2, 3})); }
+//> 12
+
+//--- ty-nondeduced-nested.kn
+import std;
+template<typename T> struct W { using type = T; struct I { }; }; template<typename T> int32_t f(typename W<T>::I) { return 1; }
+int32_t main() { return f(W<char>::I{}); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- ty-nondeduced-and-deduced.kn
+import std;
+template<typename T> struct W { using type = T; }; template<typename T> size_t f(typename W<T>::type a, T b) { return sizeof(T); }
+int32_t main() { std::println("{}", f(3, int64_t(4))); }
+//> 8
+
+//--- ty-decltype-nondeduced.kn
+import std;
+template<typename T> size_t f(T a, decltype(a) b) { return sizeof(b); }
+int32_t main() { std::println("{}", f(int64_t(3), int32_t(4))); }
+//> 8
+
+//--- ty-nested-pack.kn
+import std;
+template<typename... T> struct L { }; template<typename... A, typename... B> size_t f(L<L<A...>, L<B...>>) { return sizeof...(A) * 10 + sizeof...(B); }
+int32_t main() { std::println("{}", f(L<L<int32_t, char>, L<bool>>{})); }
+//> 21
+
+//--- ty-pack-not-last.kn
+import std;
+template<typename... T> struct L { }; template<typename... A> size_t f(L<A..., int32_t>) { return sizeof...(A); }
+int32_t main() { return int32_t(f(L<char, int32_t>{})); } // expect-error: cannot pass a value of type 'L<char, int32_t>' to a
+
+//--- ty-pack-pattern.kn
+import std;
+template<typename... T> struct L { }; template<typename... A> size_t f(L<A*...>) { return (sizeof(A) + ... + size_t(0)); }
+int32_t main() { std::println("{}", f(L<char*, int32_t*>{})); }
+//> 5
+
+//--- ty-pack-pattern-mismatch.kn
+import std;
+template<typename... T> struct L { }; template<typename... A> size_t f(L<A*...>) { return 0; }
+int32_t main() { return int32_t(f(L<char*, int32_t>{})); } // expect-error: cannot pass a value of type 'L<char*, int32_t>' to a
+
+//--- ty-pack-values.kn
+import std;
+template<int32_t... N> struct L { }; template<int32_t F, int32_t... N> int32_t f(L<F, N...>) { return F * 100 + (N + ... + 0); }
+int32_t main() { std::println("{}", f(L<4, 5, 6>{})); }
+//> 411
+
+//--- ty-pack-fixed-explicit.kn
+import std;
+template<typename... T> int32_t f(std::tuple<T...>) { return int32_t(sizeof...(T)); }
+int32_t main() { std::println("{}", f<int32_t>(std::tuple<int32_t, char>{1, 'a'})); return f<char>(std::tuple<int32_t, char>{1, 'a'}); } // expect-error: the parameter pack 'T' of 'f' starts with <char> as
+
+//--- ty-explicit-object.kn
+import std;
+struct S { template<typename Self> int32_t f(this Self&& s) { return std::is_same_v<Self, S&> ? 1 : std::is_same_v<Self, const S&> ? 2 : 3; } };
+int32_t main() { S s; const S c; std::println("{} {} {}", s.f(), c.f(), S{}.f()); }
+//> 1 2 3
+
+//--- ty-alias-arg.kn
+import std;
+template<typename T> using P = std::pair<T, T>; template<typename T> size_t f(P<T>) { return sizeof(T); }
+int32_t main() { std::println("{}", f(std::pair<char, char>{'a', 'b'})); return int32_t(f(std::pair<char, bool>{'a', true})); } // expect-error: template parameter 'T' of 'f' would be 'char' for an
+
+//--- ty-deduce-through-derived-pack.kn
+import std;
+template<typename... T> struct L { }; struct D : L<int32_t, char> { }; template<typename... T> size_t f(const L<T...>&) { return sizeof...(T); }
+int32_t main() { std::println("{}", f(D{})); }
+//> 2
+
+//--- ov-args-each-template.kn
+import std;
+template<typename T> T mx(T a, T b) { return a > b ? a : b; } int32_t mx(int32_t a, char b) { return 7; }
+int32_t main() { std::println("{} {} {}", mx(1, 2), mx('a', 'b'), mx(1, 'b')); }
+//> 2 b 7
+
+//--- ov-template-only-if-deduced.kn
+import std;
+template<typename T> struct B { }; template<typename T> struct D : B<T> { }; template<typename T> int32_t f(B<T>&) { return 1; } int32_t g(B<int32_t>& b, D<int32_t>& d) { return f(b) + f(d); }
+int32_t main() { B<int32_t> b; D<int32_t> d; std::println("{}", g(b, d)); }
+//> 2
+
+//--- ov-declared-not-defined.kn
+import std;
+template<typename T> int32_t f(T); int32_t main() { return f(1); } // expect-error: 'f' is used but never defined; a function is defined in the
+
+//--- ov-signature-made-for-all.kn
+import std;
+template<typename T> struct Bad { static_assert(sizeof(T) > 100); using type = T; }; template<typename T> typename Bad<T>::type f(T*) { return 1; } template<typename T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{}", f(3)); }
+//> 2
+
+//--- rq-sfinae-in-concept.kn
+import std;
+struct M { using type = int32_t; }; template<typename T> typename T::type f(T) { return 1; } template<typename T> concept C = requires(T t) { f(t); }; // expect-error: 'int32_t' is not a class, so it has no member 'type'
+int32_t main() { std::println("{} {}", C<M>, C<int32_t>); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- rq-explicit-in-concept.kn
+import std;
+template<typename T> int32_t f(T* p) { return 1; } template<typename T> concept C = requires { f<T>(nullptr); }; // expect-error: there are no pointers to references: 'int32_t&' is not an
+int32_t main() { std::println("{} {}", C<int32_t>, C<int32_t&>); }
+// differs: §8.2 a signature that cannot be made is an error; a constraint takes a template out
+
+//--- rq-constraint-before-signature.kn
+import std;
+template<typename T> requires (sizeof(T) == 1) typename T::type f(T) { return 1; } template<typename T> int32_t f(T) { return 2; }
+int32_t main() { std::println("{}", f(3)); }
+//> 2
+
+//--- op-explicit.kn
+import std;
+struct A { template<typename T> size_t operator()(T x) const { return sizeof(T); } template<typename T> T operator+(int32_t x) const { return T(x); } };
+int32_t main() { A a; const A* p = &a; auto l = []<typename T>(T x) { return sizeof(T); }; std::println("{} {} {} {} {}", A{}.operator()<int64_t>(1), p->operator()<char>('a'), a.template operator()<int64_t>(1), l.operator()<int64_t>(1), a.operator+<double>(3)); }
+//> 8 1 8 8 3
+
+//--- op-explicit-base.kn
+import std;
+struct A { template<typename T> size_t operator()(T x) const { return sizeof(T); } }; struct B : A { };
+int32_t main() { B b; std::println("{}", b.A::operator()<int64_t>(1)); }
+//> 8
+
+//--- op-explicit-this.kn
+import std;
+struct A { template<typename T> size_t operator()() const { return sizeof(T); } size_t g() const { return this->operator()<double>() + (*this).operator()<char>(); } };
+int32_t main() { std::println("{}", A{}.g()); }
+//> 9
+
+//--- op-explicit-no-params.kn
+import std;
+int32_t main() { auto l = []<size_t N>() { return N; }; std::println("{}", l.operator()<4>()); auto m = []<typename... T>() { return sizeof...(T); }; std::println("{}", m.template operator()<int32_t, char>()); }
+//> 4
+//> 2
+
+//--- op-explicit-in-template.kn
+import std;
+template<typename F> size_t call(F f) { return f.template operator()<double>() + f.template operator()<char>(); }
+int32_t main() { std::println("{}", call([]<typename T>() { return sizeof(T); })); }
+//> 9
+
+//--- op-free-explicit.kn
+import std;
+struct A { int32_t v; }; template<typename T> int32_t operator+(A a, T b) { return a.v + int32_t(sizeof(T)); }
+int32_t main() { std::println("{}", operator+<int64_t>(A{1}, 2)); }
+//> 9
+
+//--- po-args-given.kn
+import std;
+template<typename T> int32_t f(T, int32_t = 1) { return 1; } template<typename T> int32_t f(T*, double = 1.0) { return 2; }
+int32_t main() { int32_t v = 1; std::println("{} {}", f(&v), f(v)); }
+//> 2 1
+
+//--- po-args-given-pack.kn
+import std;
+template<typename T> int32_t f(T, int32_t = 1) { return 1; } template<typename T, typename... U> int32_t f(T*, U...) { return 2; }
+int32_t main() { int32_t v = 1; std::println("{} {}", f(&v), f(v)); }
+//> 2 1
+
+//--- po-args-given-same.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template<typename T> int32_t f(T, int32_t = 1) { return 2; }
+int32_t main() { return f(1); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- po-args-given-pack-tie.kn
+import std;
+template<typename T> int32_t f(T, int32_t = 1) { return 1; } template<typename T, typename... U> int32_t f(T, U...) { return 2; }
+int32_t main() { std::println("{} {}", f(1), f(1, 2)); } // expect-error: this call to 'f' is ambiguous: more than one overload fits
+
+//--- po-args-given-member.kn
+import std;
+struct S { template<typename T> int32_t f(T) const { return 1; } template<typename T> int32_t f(T*, int32_t = 1) const { return 2; } template<typename T> static int32_t g(T) { return 1; } template<typename T> static int32_t g(T*, int32_t = 1) { return 2; } int32_t h(int32_t* p) const { return f(p) * 10 + g(p); } };
+int32_t main() { int32_t v = 1; std::println("{} {} {} {}", S{}.f(&v), S::g(&v), S{}.g(&v), S{}.h(&v)); }
+//> 2 2 2 22
+
+//--- po-args-given-ctor.kn
+import std;
+struct S { int32_t k; template<typename T> S(T) : k(1) { } template<typename T> S(T*, int32_t = 1) : k(2) { } };
+int32_t main() { int32_t v = 1; std::println("{} {}", S{&v}.k, S{v}.k); }
+//> 2 1
+
+//--- po-args-given-nondeduced.kn
+import std;
+template<typename T> struct I { using type = T; }; template<typename T> int32_t f(T*, typename I<T>::type = T()) { return 1; } template<typename T> int32_t f(T) { return 2; }
+int32_t main() { int32_t v = 1; std::println("{} {}", f(&v), f(v)); }
+//> 1 2
+
+//--- vt-conflict.kn
+import std;
+template<int64_t N> struct W { }; template<typename T, T N> size_t f(W<N>, T) { return sizeof(T); }
+int32_t main() { std::println("{}", f(W<3>{}, int64_t(1))); return int32_t(f(W<3>{}, 1)); } // expect-error: template parameter 'T' of 'f' would be 'int64_t' for an
+
+//--- vt-pack.kn
+import std;
+template<int64_t... N> struct W { }; template<typename T, T... N> size_t f(W<N...>) { return sizeof(T) * 10 + sizeof...(N); }
+int32_t main() { std::println("{}", f(W<3, 4, 5>{})); }
+//> 83
+
+//--- vt-partial.kn
+import std;
+template<char N> struct W { }; template<typename T> struct P { static constexpr int32_t k = 1; }; template<typename T, T N> struct P<W<N>> { static constexpr int32_t k = int32_t(sizeof(T)) + 10; };
+int32_t main() { std::println("{} {}", P<W<'a'>>::k, P<int32_t>::k); }
+//> 11 1
+
+//--- vt-array.kn
+import std;
+template<typename T, typename U, U N> size_t f(const std::array<T, N>& a) { return sizeof(U) * 10 + N; }
+int32_t main() { std::println("{}", f(std::array{1, 2, 3})); }
+//> 83
+
+//--- gl-immediate.kn
+import std;
+consteval int32_t sq(int32_t x) { return x * x; } using F = int32_t (*)(int32_t);
+int32_t main() { F f = [](auto x) { return sq(x); }; return f(2); } // expect-error: this conversion by the lambda's 'operator fn', an immediate
+
+//--- gl-immediate-constant.kn
+import std;
+consteval int32_t sq(int32_t x) { return x * x; } using F = int32_t (*)(int32_t);
+consteval int32_t g() { F f = [](auto x) { return sq(x); }; return f(3); }
+int32_t main() { std::println("{}", g()); }
+//> 9
+
+//--- gl-consteval.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { F f = [](auto x) consteval { return x; }; return f(2); } // expect-error: this conversion by consteval the lambda's 'operator fn'
+// clang-differs: [expr.const]/13 the address of an immediate function is no constant
+
+//--- gl-mutable.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { F f = [](auto x) mutable { x += 1; return x; }; std::println("{}", f(2)); }
+//> 3
+
+//--- gl-derived.kn
+import std;
+using F = int32_t (*)(int32_t); template<typename... T> struct Ov : T... { using T::operator()...; };
+int32_t main() { auto a = [](auto x) { return x * 2; }; Ov<decltype(a)> o{a}; F f = o; std::println("{}", f(2)); }
+//> 4
+
+//--- gl-derived-two.kn
+import std;
+using F = int32_t (*)(int32_t); struct X { }; template<typename... T> struct Ov : T... { using T::operator()...; };
+int32_t main() { auto a = [](auto x) requires (sizeof(x) == 4) { return x * 2; }; auto b = [](char x) { return 1; }; Ov<decltype(a), decltype(b)> o{a, b}; F f = o; std::println("{}", f(2)); }
+//> 4
+
+//--- gl-in-template.kn
+import std;
+template<typename T> using F = T (*)(T); template<typename T> F<T> make() { return [](auto x) { return T(x + T(1)); }; }
+int32_t main() { std::println("{} {}", make<int32_t>()(2), make<double>()(2.5)); }
+//> 3 3.5
+
+//--- gl-static-local.kn
+import std;
+using F = int32_t (*)(int32_t);
+template<typename T> constinit int32_t n = 0;
+int32_t main() { auto l = [](auto x) { n<decltype(x)> += 1; return n<decltype(x)> * 10 + int32_t(sizeof(x)); }; F f = l; int32_t a = f(1); int32_t b = l(1); int32_t c = l('a'); std::println("{} {} {}", a, b, c); }
+//> 14 24 11
+
+//--- gl-explicit-this.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { F f = [](this auto self, auto x) { return x; }; return f(1); } // expect-error: cannot initialize a variable of type 'int32_t(*)(int32_t)'
+
+//--- gl-auto-param-param.kn
+import std;
+using F = int32_t (*)(int32_t); int32_t apply(F f) { return f(4); }
+int32_t main() { auto l = [](auto x) -> decltype(x) { return x; }; std::println("{} {}", apply(l), l(3.5)); bool b = static_cast<F>(l) == static_cast<F>(l); std::println("{}", b); }
+//> 4 3.5
+//> true
+
+//--- gl-two-types.kn
+import std;
+using F = int32_t (*)(int32_t); using G = double (*)(double);
+int32_t main() { auto l = [](auto x) { return x + x; }; F f = l; G g = l; std::println("{} {}", f(2), g(1.5)); }
+//> 4 3
+
+//--- gl-bad-body.kn
+import std;
+using F = int32_t (*)(int32_t*);
+int32_t main() { F f = [](auto x) { return x.y; }; return 0; } // expect-error: type 'int32_t*' has no members
+// expect-error@-1: cannot initialize a variable of type 'int32_t(*)(int32_t*)'
+
+//--- gl-global.kn
+import std;
+using F = int32_t (*)(int32_t); constexpr auto l = [](auto x) { return x * 3; }; constexpr F table = l;
+int32_t main() { static_assert(table(2) == 6); std::println("{}", table(3)); }
+//> 9
+
+//--- gl-named.kn
+import std;
+int32_t main() { auto l = [](auto x) { return x * 3; }; std::println("{}", l.operator()<int32_t>(4)); }
+//> 12
+
+//--- gl-assign.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { F f = nullptr; f = [](auto x) { return x * 3; }; std::println("{} {}", f(3), f != nullptr); }
+//> 9 true
+
+//--- gl-ternary.kn
+import std;
+using F = int32_t (*)(int32_t);
+int32_t main() { bool b = true; F f = b ? F([](auto x) { return x; }) : F([](auto x) { return x * 2; }); std::println("{}", f(3)); }
+//> 3
+
+//--- gl-function-ptr-overload.kn
+import std;
+using F = int32_t (*)(int32_t); using G = int32_t (*)(int32_t, int32_t); int32_t g(F f) { return f(1); } int32_t g(G f) { return f(1, 2); }
+int32_t main() { std::println("{} {}", g([](auto x) { return x; }), g([](auto x, auto y) { return x + y; })); }
+//> 1 3
+
+//--- al-function-pointer.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t id(int32_t x) { return x; } template<typename T> T f(Fn<T, T> g, T x) { return g(x); } template<typename U> size_t h(Fn<int32_t, U> g) { return sizeof(U); }
+int32_t main() { std::println("{} {}", f(&id, 3), h(&id)); }
+//> 3 4
+
+//--- al-function-pointer-pack.kn
+import std;
+template<typename R, typename... A> using Fn = R (*)(A...); int32_t id(int32_t x, char c) { return x; } template<typename T, typename... U> size_t f(Fn<T, U...> g) { return sizeof(T) * 10 + sizeof...(U); } template<typename T, typename... U> size_t h(Fn<T, U*...> g) { return sizeof...(U); } void z(char* a, bool* b) { }
+int32_t main() { std::println("{} {}", f(&id), h(&z)); }
+//> 42 2
+
+//--- al-function-pointer-pack-fixed.kn
+import std;
+template<typename R, typename... A> using Fn = R (*)(A...); int32_t id(int32_t x, char c) { return x; } template<typename T> size_t f(Fn<T, T, char> g) { return sizeof(T); }
+int32_t main() { std::println("{}", f(&id)); }
+//> 4
+
+//--- al-function-type.kn
+import std;
+template<typename R, typename... A> using Sig = R(A...); template<typename T> int32_t f(const std::function<Sig<T, T>>& g) { return g(4); }
+int32_t main() { std::function<int32_t(int32_t)> g = [](int32_t x) { return x + 1; }; std::println("{}", f(g)); }
+//> 5
+
+//--- al-function-conflict.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t id(char x) { return 1; } template<typename T> T f(Fn<T, T> g) { return T(); }
+int32_t main() { return f(&id); } // expect-error: template parameter 'T' of 'f' would be 'int32_t' for an
+
+//--- al-function-nondeduced.kn
+import std;
+template<typename T> struct I { using type = T; }; template<typename R, typename A> using Fn = R (*)(typename I<A>::type); int32_t id(int32_t x) { return x; } template<typename T, typename U> T f(Fn<T, U> g, U x) { return g(x); }
+int32_t main() { std::println("{}", f(&id, 3)); }
+//> 3
+
+//--- al-function-order.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t id(int32_t x) { return x; } template<typename T> int32_t f(T) { return 1; } template<typename T, typename U> int32_t f(Fn<T, U>) { return 2; } template<typename U> int32_t f(Fn<U, U>) { return 3; } int32_t g(char) { return 1; }
+int32_t main() { std::println("{} {} {}", f(1), f(&id), f(&g)); }
+//> 1 3 2
+
+//--- al-function-decltype.kn
+import std;
+template<typename A> using Fn = decltype(A()) (*)(A); int32_t id(int32_t x) { return x; } template<typename T> int32_t f(Fn<T> g, T x) { return g(x); }
+int32_t main() { std::println("{}", f(&id, 3)); }
+//> 3
+
+//--- al-function-same-name.kn
+import std;
+template<typename U, typename T> using Fn = T (*)(U); int32_t id(char x) { return 7; } template<typename T, typename U> size_t f(Fn<T, U> g) { return sizeof(T) * 10 + sizeof(U); }
+int32_t main() { std::println("{}", f(&id)); }
+//> 14
+
+//--- op-qualified-explicit.kn
+import std;
+struct A { template<typename T> static size_t operator()(T x) { return sizeof(T); } }; using F = size_t (*)(char);
+int32_t main() { F f = &A::operator()<char>; std::println("{} {}", A::operator()<double>(1.0), f('a')); }
+//> 8 1
+
+//--- op-explicit-in-template-short.kn
+import std;
+template<typename F> size_t call(F f) { return f.operator()<char>(); }
+int32_t main() { std::println("{}", call([]<typename T>() { return sizeof(T); })); }
+//> 1
+// differs: §4.6 'template' is optional before the name of a member template
+
+//--- op-template-without-args.kn
+import std;
+struct A { template<typename T> size_t operator()(T x) const { return sizeof(T); } };
+int32_t main() { return int32_t(A{}.template operator()(1)); } // expect-error: expected template arguments after 'template operator()'
+// clang-differs: [temp.names]/6 asks for template arguments after 'template'
+
+//--- cr-xvalue.kn
+import std;
+struct S { int32_t v = 3; }; template<typename T> int32_t f(T& x) { return std::is_same_v<T, const S> ? 1 : 2; }
+int32_t main() { const S s; std::println("{}", f(std::move(s))); }
+//> 1
+
+//--- cr-decltype.kn
+import std;
+struct S { int32_t v = 3; }; const S make() { return S{}; } template<typename T> bool f(T&& x) { return std::is_same_v<T, const S>; }
+int32_t main() { std::println("{} {}", std::is_same_v<decltype(make()), const S>, f(make())); }
+//> false false
+// differs: §6 the 'const' of a returned value says nothing
+
+//--- cr-member.kn
+import std;
+struct S { int32_t v = 3; int32_t g() { return 1; } int32_t g() const { return 2; } }; const S make() { return S{}; }
+int32_t main() { std::println("{}", make().g()); }
+//> 1
+// differs: §6 the 'const' of a returned value says nothing
+
+//--- cr-ref.kn
+import std;
+struct S { int32_t v = 3; }; const S make() { return S{}; } template<typename T> int32_t f(T& x) { return std::is_same_v<T, const S> ? 1 : 2; }
+int32_t main() { std::println("{}", f(make())); } // expect-error: cannot bind a reference of type 'S&' to a temporary value;
+// differs: §6 the 'const' of a returned value says nothing
+
+//--- vt-partial-two.kn
+import std;
+template<int32_t N> struct W { }; template<typename T> struct P { static constexpr int32_t k = 1; }; template<typename T, T N> struct P<W<N>> { static constexpr int32_t k = 2; }; template<int32_t N> struct P<std::pair<W<N>, W<N>>> { static constexpr int32_t k = 3; }; template<typename T, T N, typename U> struct P<std::pair<W<N>, U>> { static constexpr int32_t k = 4; };
+int32_t main() { std::println("{} {} {}", P<W<1>>::k, P<std::pair<W<1>, W<1>>>::k, P<std::pair<W<1>, W<2>>>::k); }
+//> 2 3 4
+
+//--- cr-int-ref.kn
+import std;
+const int32_t make() { return 3; } template<typename T> int32_t f(T& x) { return x; }
+int32_t main() { return f(make()); } // expect-error: cannot bind a reference of type 'int32_t&' to a temporary
+
+//--- cr-operator-assign.kn
+import std;
+struct S { int32_t v = 3; const S operator+(const S& o) const { return S{v + o.v}; } }; 
+int32_t main() { S a; S b; (a + b) = a; return 0; }
+// differs: §6 the 'const' of a returned value says nothing
+
+//--- cr-assign-move.kn
+import std;
+struct S { int32_t v = 3; };
+int32_t main() { const S s; S t; std::move(s) = t; return 0; } // expect-error: cannot assign to a const object
+
+//--- cr-assign-temp.kn
+import std;
+struct S { int32_t v = 3; }; S make() { return S{}; }
+int32_t main() { S t; make() = t; S{} = t; std::println("{}", t.v); }
+//> 3
+
+//--- call-derived-by-value.kn
+import std;
+template<typename T> struct B { int32_t v = 1; }; struct D : B<char> {}; template<typename T> size_t h(B<T>) { return sizeof(T); }
+int32_t main() { D d; std::println("{}", h(d)); } // expect-error: a 'D' is not converted to its base class 'B<char>'
+// differs: §5.7 an object is not copied to its base without saying so
+
+//--- call-init-list-written.kn
+import std;
+template<typename T> size_t f(std::initializer_list<T> l) { return l.size() * sizeof(T); } template<typename T> size_t g(std::vector<T> v, T x) { return v.size() * sizeof(T); } struct P { int32_t a; int32_t b; }; template<typename T> int32_t h(T x) { return x.a + x.b; }
+int32_t main() { std::initializer_list<int32_t> l = {1, 2, 3}; std::println("{} {} {}", f(l), g(std::vector<char>{{'a', 'b'}}, 'c'), h(P{1, 2})); }
+//> 12 2 3
+
+//--- call-overloaded-arg-other-first.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); int32_t h(char c) { return 1; } int32_t h(int32_t a) { return 2; }
+template<typename A> int32_t f(A a, Fn<int32_t, A> p) { return p(a); }
+int32_t main() { std::println("{} {}", f('a', &h), f(1, h)); }
+//> 1 2
+
+//--- call-template-arg-other-decides.kn
+import std;
+template<typename R, typename A> using Fn = R (*)(A); template<typename T> int32_t h(T c) { return int32_t(sizeof(T)); }
+template<typename A> int32_t f(Fn<int32_t, A> p, A a) { return p(a); }
+int32_t main() { std::println("{} {}", f(&h, 'a'), f(h, 1.0)); }
+//> 1 8
+
+//--- call-const-pointer.kn
+import std;
+template<typename T> int32_t f(const T* p) { return std::is_same_v<T, int32_t> ? 1 : 2; } template<typename T> int32_t g(T* const p) { return std::is_same_v<T, const int32_t> ? 1 : 2; } template<typename T> int32_t h(const T* const& p) { return 3; }
+int32_t main() { int32_t v = 1; const int32_t* c = &v; std::println("{} {} {} {} {}", f(&v), f(c), g(&v), g(c), h(&v)); }
+//> 1 1 2 1 3
+
+//--- call-pointer-to-pointer.kn
+import std;
+template<typename T> int32_t f(T** p) { return std::is_same_v<T, const char> ? 1 : 2; }
+int32_t main() { const char* c = nullptr; char* d = nullptr; std::println("{} {}", f(&c), f(&d)); }
+//> 1 2
+
+//--- call-volatile.kn
+import std;
+template<typename T> int32_t f(const T** p) { return 1; }
+int32_t main() { int32_t v = 1; int32_t* p = &v; return f(&p); } // expect-error: cannot pass a value of type 'int32_t**' to a parameter of
+
+//--- call-derived-pointer-const.kn
+import std;
+template<typename T> struct B { }; struct D : B<char> { }; template<typename T> size_t f(const B<T>* p) { return sizeof(T); }
+int32_t main() { const D d; D e; std::println("{} {}", f(&d), f(&e)); }
+//> 1 1
+
+//--- call-derived-two.kn
+import std;
+template<typename T> struct B { }; struct D : B<char>, B<int32_t> { }; template<typename T> size_t f(const B<T>& p) { return sizeof(T); }
+int32_t main() { return int32_t(f(D{})); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- call-conversion-not-tried.kn
+import std;
+struct S { implicit operator std::vector<int32_t>() const { return std::vector<int32_t>{}; } }; template<typename T> int32_t f(const std::vector<T>&) { return 1; }
+int32_t main() { return f(S{}); } // expect-error: 'f' takes a 'vector<...>' here, and 'S' is not one and has
+
+//--- call-conversion-explicit.kn
+import std;
+struct S { implicit operator std::vector<int32_t>() const { return std::vector<int32_t>{}; } }; template<typename T> int32_t f(const std::vector<T>&) { return 1; }
+int32_t main() { std::println("{}", f<int32_t>(S{})); }
+//> 1
+
+//--- call-conversion-nondeduced-param.kn
+import std;
+template<typename T> int32_t f(T a, int64_t b) { return int32_t(sizeof(T)) + int32_t(b); }
+int32_t main() { std::println("{}", f('a', int32_t(3))); }
+//> 4
+
+//--- call-default-not-deduced.kn
+import std;
+template<typename T> int32_t f(T a = 1) { return 1; }
+int32_t main() { return f(); } // expect-error: template parameter 'T' of 'f' cannot be worked out from the
+
+//--- call-default-template-arg.kn
+import std;
+template<typename T = char> size_t f(T a = 'a') { return sizeof(T); }
+int32_t main() { std::println("{} {} {}", f(), f(1), f<double>(2.0)); }
+//> 1 4 8
+
+//--- call-bitfield-enum.kn
+import std;
+enum class E : uint8_t { A }; template<typename T> size_t f(T x) { return sizeof(T); }
+int32_t main() { std::println("{}", f(E::A)); }
+//> 1
+
+//--- dc-friend-specialization.kn
+import std;
+template<typename T> class A; template<typename T> int32_t peek(const A<T>& a) { return a.v; } template<typename T> class A { int32_t v = 4; friend int32_t peek<>(const A<T>&); }; // expect-error: 'A' is declared twice; a template is written once, with its
+int32_t main() { std::println("{}", peek(A<int32_t>{})); } // expect-error: 'A<int32_t>' cannot be used: 'A' is declared without a
+// differs: §2 no forward declarations
+
+//--- dc-specialization.kn
+import std;
+template<typename T> int32_t f(T*) { return 1; } template<typename T> int32_t f(T) { return 2; } template<> int32_t f(int32_t*) { return 3; } template<> int32_t f<char>(char) { return 4; } // expect-error: expected the template arguments this specialization is for
+// expect-error@-1: only a class template or a variable template can be
+int32_t main() { int32_t v = 1; std::println("{} {} {}", f(&v), f('a'), f(2.0)); }
+// differs: §8.2 no specializations of function templates; an overload
+
+//--- dc-explicit-instantiation.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } template int32_t f(int32_t); template int32_t f<char>(char); // expect-error: Kern has no explicit instantiation: what a program uses of
+int32_t main() { std::println("{}", f(1)); }
+// differs: §8.6 no explicit instantiation
+
+//--- ov-over-mixed.kn
+import std;
+template<typename T> int32_t f(T, T) { return 1; } int32_t f(double, double) { return 2; }
+int32_t main() { std::println("{} {}", f(1.0, 2.0), f('a', 'b')); }
+//> 2 1
+
+//--- ov-template-args-only-templates.kn
+import std;
+template<typename T> int32_t f(T) { return 1; } int32_t f(int32_t) { return 2; }
+int32_t main() { std::println("{} {} {}", f(1), f<>(1), f<int32_t>(1)); }
+//> 2 1 1
+
+//--- ov-fail-explains.kn
+import std;
+template<typename T> requires (sizeof(T) == 1) int32_t f(T) { return 1; } template<typename T> int32_t f(T*, T) { return 2; }
+int32_t main() { return f(1); } // expect-error: no overload of 'f' accepts these arguments
+
+//--- alias-value-param.kn
+import std;
+template<typename T, size_t N> using Arr = std::array<T, N>; template<typename T, size_t N> using Twice = std::array<T, N * 2>; template<typename U, size_t M> size_t f(const Arr<U, M>&) { return M; }
+int32_t main() { std::println("{} {}", f(std::array<char, 5>{}), f(Twice<char, 3>{})); }
+//> 5 6
+
+//--- alias-value-expr.kn
+import std;
+template<typename T, size_t N> using Twice = std::array<T, N * 2>; template<typename U, size_t M> size_t f(const Twice<U, M>&) { return M; }
+int32_t main() { return int32_t(f(std::array<char, 4>{})); } // expect-error: template parameter 'U' of 'f' cannot be worked out from the
+
+//--- po-pack-types-ambiguous.kn
+import std;
+template<typename T, typename... U> int32_t f(T, U*...) { return 1; } template<typename... T> int32_t f(T*...) { return 3; }
+int32_t main() { int32_t v = 1; return f(&v, &v); } // expect-error: this call to 'f' is ambiguous: more than one overload fits

@@ -803,6 +803,9 @@ private:
   /// One of a list of values: an expression, with "..." behind it if it
   /// is expanded.
   Expr *parseArgument();
+  /// "operator()<int32_t>" after "f." or "f->".
+  MemberExpr *parseMemberOperator(Expr *Object, bool IsArrow, llvm::SMLoc Start,
+                                  bool SaysTemplate = false);
   /// "Key auto x" or "auto x" as a function parameter stands for a
   /// template parameter that has no name in the source (spec §8.7).
   struct InventedParam {

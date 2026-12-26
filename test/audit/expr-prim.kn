@@ -273,10 +273,10 @@ int32_t main() {
 import std;
 using Unary = int32_t (*)(int32_t);
 int32_t main() {
-    Unary f = [](auto x) { return x * 2; }; // expect-error: not convert
-    return 0;
+    Unary f = [](auto x) { return x * 2; };
+    std::println("{}", f(4));
 }
-// differs: §6.1 not yet: needs [temp.deduct.funcaddr], also for '&f<...>'
+//> 8
 
 //--- lambda-closure13-default-constructor-and-assignment.kn
 // [expr.prim.lambda.closure]/14: without captures there is a default

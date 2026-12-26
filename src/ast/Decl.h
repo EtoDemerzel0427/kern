@@ -576,8 +576,11 @@ public:
   /// "operator R(*)(Args...)() const" of a lambda that captures nothing:
   /// the compiler makes it, and its code, which gives the address of the
   /// static operator().
-  bool isClosureConversion() const { return IsClosureConversion; }
-  void setClosureConversion() { IsClosureConversion = true; }
+  bool isClosureConversion() const { return ClosureCall; }
+  /// That operator(). Of a generic lambda the conversion is a template,
+  /// whose pattern has the operator() that is one.
+  FunctionDecl *getClosureCall() const { return ClosureCall; }
+  void setClosureCall(FunctionDecl *F) { ClosureCall = F; }
   /// The operator() of a lambda's closure type, or an instance of it.
   bool isInClosure() const;
   /// Whether it is a member of a class made inside a function: a lambda's
@@ -881,7 +884,7 @@ private:
   bool IsFriend = false;
   bool NamesInstance = false;
   llvm::ArrayRef<TypeRepr *> InstanceArgs;
-  bool IsClosureConversion = false;
+  FunctionDecl *ClosureCall = nullptr;
   AccessSpecifier Access = AccessSpecifier::Public;
 };
 

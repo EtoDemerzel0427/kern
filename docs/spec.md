@@ -534,7 +534,7 @@ qsort(v.data(), v.size(), 4, [](const void* a, const void* b) { ... });
 - **没有捕获的 lambda 能隐式转成函数指针**（§6.1）。转换走的是 lambda 的转换运算符，和 C++ 一样算一次用户定义转换（§5.2）。
 - 函数指针类型可以导出、做模板实参、放进 `std::vector` 和 `std::optional`。指向没有导出的函数的指针可以交给别的模块调用。
 - **函数指针可以做常量**（§3.3、§10）：`constexpr Unary P = square;`、`constinit Unary F = square;`、类的成员（`constexpr Entry E{c"sq", square};`），也可以是编译期调用函数算出来的、lambda 转成的。指向不是 `constexpr` 的函数也行，只是编译期不能经由它调用。别的模块用到一个常量时拿的是它的值的一份拷贝（§3.3），所以常量指向的函数即使没有导出也保留外部符号；指向模板实例或 lambda 的 `operator()` 时，那个函数在拷贝所在的模块生成，和模板代码一样。别的模块的常量能直接调用：`ops::table(3)`（`test/modules/constexpr-lambda.kn`）。
-- **还没有**：成员函数当值用（静态的和有显式对象参数的除外，它们是普通函数指针；C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型，`int32_t S::* p` 这样的声明报一条错；报错提示改用 `[this](...) { return f(...); }`）；泛型 lambda 转成函数指针。
+- **还没有**：成员函数当值用（静态的和有显式对象参数的除外，它们是普通函数指针；C++ 的 `&C::f` 和指向成员的指针，Kern 没有这类类型，`int32_t S::* p` 这样的声明报一条错；报错提示改用 `[this](...) { return f(...); }`）。
 
 实现上，函数名当值是一条 KIR 指令 `function`（被指函数的地址），经过指针的调用是 `call.indirect`，带上函数类型；调用约定和按名字调用完全相同（§15 的类类型调用约定），所以两边的参数属性（窄整数的符号扩展等）也一样。测试：`test/codegen/run-function-pointer.kn`、`test/sema/function-pointer.kn`、`test/kir/function-pointer.kn`，跨模块和增量：`test/modules/function-pointer.kn`。
 
@@ -1514,7 +1514,7 @@ public:
   - 不能按名字调用（C++ 的 `a.operator int()`），写 `int32_t(a)`。
 - **语言自己要 `bool` 的地方**（`if`、`while`、`for`、`?:` 的条件，`!`、`&&`、`||` 的操作数），有 `operator bool` 的类对象直接能用，不需要标 `implicit`。C++ 把这叫 contextual conversion，规则相同。只认 `operator bool` 本身：能转成整数的类不能当条件用。
 - 写出来的转换 `bool(x)`、`int32_t{x}`、`static_cast<T>(x)` 可以用没标 `implicit` 的转换运算符。
-- **引用**：`T& r = o;`（实参也是）可以用 `o` 的 `implicit operator T&()`，绑定到它给出的对象，`std::reference_wrapper` 那样的类就靠这个。`T&& r = o;` 不能绑定到这样给出的对象，它还在用。运算符给出的是派生类时，绑到它里面的基类，和 C++ 一样：`implicit operator Square()` 的对象可以传给 `const Shape&`，返回 `Square&` 的可以传给 `Shape&`；按值不行，那会只拷贝基类的那部分（§5.7）。和 C++ 不同：返回类型 `const T` 里的 `const` 不起作用，得到的临时对象可以绑定 `T&&`。
+- **引用**：`T& r = o;`（实参也是）可以用 `o` 的 `implicit operator T&()`，绑定到它给出的对象，`std::reference_wrapper` 那样的类就靠这个。`T&& r = o;` 不能绑定到这样给出的对象，它还在用。运算符给出的是派生类时，绑到它里面的基类，和 C++ 一样：`implicit operator Square()` 的对象可以传给 `const Shape&`，返回 `Square&` 的可以传给 `Shape&`；按值不行，那会只拷贝基类的那部分（§5.7）。和 C++ 不同：返回类型 `const T` 里的 `const` 不起作用，得到的临时对象可以绑定 `T&&`；普通函数也一样（§6）。
 - 类型不对的时候，如果目标类有一个没标 `implicit` 的构造函数、或者源类有一个没标 `implicit` 的转换运算符刚好能用，报错里会说出来。
 - 编译器里，转换不改语法树。它是带类型的树（§15）上的一个节点：调用构造函数或转换运算符，`--dump-typed-ast` 能看到。
 
@@ -1799,6 +1799,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   - 函数体是在别的时候才检查的（约束问到它的返回类型时，比如 `std::format` 的 `formattable` 问用户 `format` 的返回类型），这时用到的模板实例和编译器写的成员照常生成代码：以前它们被当成"只为返回类型检查"的那部分，不生成代码，又不会再检查一次，编译期调用它们时报"在自己的函数体里调用自己"。
   - 没导出的 `auto` 函数可以被导出模板的函数体调用；模板在别的模块里实例化时，在那里检查这个函数体以得到类型（不生成代码），推导出来的类型算进模块的接口哈希：改了函数体、类型跟着变了，用户会重编；类型没变就不重编（`test/modules/deduced-return.kn`）。
   - 推导返回类型的成员函数要在类里定义。
+- 按值返回时，返回类型最外层的 `const` 不起作用：`const S make()` 的结果就是一个 `S`，可以从它移动，可以调用不是 `const` 的成员函数。C++ 里结果是 `const S`，这只会让移动变成拷贝。转换运算符也一样（§5.2）。`&make` 的类型仍然是 `const S(*)()`。
 - 支持默认参数（见下面）和函数重载。
 - **`main`** 和 C++ 一样（[basic.start.main]）：写在根模块里，返回 `int32_t`，参数是 `()` 或 `(int32_t argc, char** argv)`（`argv` 可以是 `const char**`，后面还可以有 `char** envp`），别的参数报错（C++ 让实现决定，clang 也报错）。不能重载、`= delete`、`constexpr`、做模板、`extern "C"`；根模块里的变量不能叫 `main`；程序里不能调用它、取它的地址。调用 `main` 和 `extern "C" main` 标准都不允许，clang 和 gcc 却接受，最多在 `-pedantic` 下警告。走到末尾等于 `return 0;`。类的成员、别的模块里的函数可以叫 `main`。
 - **结束程序**：`main` 返回时先析构它的局部变量，再调用 `std::exit`。`std::exit(n)` 调用 `std::atexit` 登记的函数、析构静态对象（和构造的顺序相反，交错进行），但不析构还没返回的函数里的局部变量；`std::abort()` 什么都不做就结束。这三个是 C 库的函数，`import std;` 就有，和 C++ 的 `<cstdlib>` 一样。出错时用的 `std::panic` 见 §9。
@@ -1887,6 +1888,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - **捕获参数包**，和 C++20 一样：`[xs...]`（每个元素拷贝一份）、`[&xs...]`（引用）、`[...ys = std::move(xs)]`（每个元素各用一个表达式初始化，`ys` 在函数体里是包）；`[=]`、`[&]` 在函数体展开包时捕获整个包；包的展开里的 `[x]`（`([&total, xs] { total += xs; }(), ...)`）捕获当前那一个元素。函数体里只写 `sizeof...(xs)` 不算用到包，不用捕获，和 C++ 一样。类的成员包（§8.5 `Ts... elems;`）和别的成员一样通过 `this` 用。报错的情况：`[xs]` 不在展开里（提示写 `xs...`）、没捕获就展开、捕获类型的包（`[Ts...]`）、`[...ys...]`（`test/codegen/run-lambda-packs.kn`、`test/sema/lambda-packs.kn`）。
   - 实现：每个元素是闭包的一个成员，名字相同，合起来是闭包类的成员包，函数体里的 `xs` 就是这个成员包，和类模板里的 `Ts... elems;` 走同一套展开。
 - **什么都没捕获的 lambda 能隐式转成函数指针**（§4.3），类型由 `operator()` 的参数和返回类型决定：`using Unary = int32_t(*)(int32_t);` 之后可以写 `Unary f = [](int32_t x) { return x + 1; };`。捕获了东西的、参数类型对不上的，报错时说明原因。编译期也能转（§10）。
+  - **泛型 lambda 也能转**，和 C++ 一样：模板实参按要转换到的函数指针类型推导，返回类型也要对上。`Unary f = [](auto x) { return x * 2; };` 用的是 `operator()<int32_t>`；同一个 lambda 可以转成几种指针，约束不成立的实例不算。几个重载的参数都是函数指针时，看哪个能转来选。它不参与推导别的模板的参数（`template<typename R> f(Fn<R, int32_t>)` 不能从 lambda 推出 `R`），C++ 也是。实现：闭包类有一个转换运算符模板，每个 `operator()` 的实例配一个转换函数（`Sema::closureConversionTo`）。测试：`test/codegen/run-deduce-forms.kn`。
 - **函数之外的 lambda**：可以写在命名空间作用域和类的 `static` 成员的 `constexpr`、`constinit` 变量的声明里（`constexpr auto twice = [](int32_t x) { return x * 2; };`、`constexpr Unary P = [](int32_t x) { ... };`），以及命名空间作用域和类里的 `static_assert` 里、枚举的值里（§4.6），和 C++ 一样。周围没有局部变量，所以不能有默认捕获 `[=]`、`[&]`，不能捕获 `this`（C++ 也报错），常量不用捕获；初始化捕获 `[k = 5]` 可以，闭包对象就是一个有成员的类的常量。类模板的 `static` 成员里的，每个实例化各有一个闭包类型（`test/codegen/run-constexpr-lambda.kn`、`test/sema/lambda-outside-functions.kn`）。
 
 - 捕获和参数不能同名（`[x](int32_t x)`），和 C++ 一样报错。
@@ -2292,7 +2294,10 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - 值参数也能从实参推导：`template<typename T, size_t N> size_t bytes(const Ring<T, N>& r)`。和 C++ 一样，只有直接写参数名（`N`）的位置参与推导，`N + 1` 不参与；参数的类型要和被匹配的那个值的类型相同。
 - 实例化的嵌套深度上限是 512。超过时报错，通常是模板用不断变化的实参实例化自己（C++ 编译器也有这个上限，默认 900 到 1024）。嵌套很深时（每层都经过别名模板、成员函数），编译器自己的栈可能先用完：剩下不到 1 MB 时，实例化换到一块新的 8 MB 栈上接着做（`llvm::runOnNewStack`，常量求值器已经这样做），所以 512 层到得了，不会崩溃（`test/sema/instantiation-depth.kn`）。clang 的做法相同。
 - 显式实参 `max<int32_t>(1, 2)`、`Box<Point>`、`vector<vector<int32_t>>`（`>>` 会被拆成两个 `>`）。
-- 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
+- 函数模板的实参推导：从 `T`、`const T&`、`T&&`、`T*`、`Box<T>`、`R(*)(A...)`、`Box<R(A...)>` 这些形状的参数类型推出 `T`。同一个 `T` 推出两个不同的类型时报错。可以只写前几个实参，剩下的推导。
+  - 参数类型写成别名模板时，从它代表的类型推导，函数指针也是：`template<typename R, typename... A> using Fn = R(*)(A...);` 之后 `template<typename T> T apply(Fn<T, T> f, T x)` 可以用 `apply(&half, 8)` 调用。Kern 没有 `R (*f)(A)` 这种声明符（§3.1），函数指针参数都这样写。别名的参数出现在 `decltype` 或者 `N * 2` 这样的表达式里时推不出来。
+  - 值参数的类型是另一个参数时，值说出它的类型，和 C++ 一样（[temp.deduct.type]/13）：`template<typename T, T N> f(W<N>)`、`template<typename T, T N> struct Kind<W<N>>`，`W` 的参数是 `int64_t` 时 `T` 就是 `int64_t`。
+  - 运算符函数的实参也可以写出来：`o.operator()<int32_t>(1)`、`lambda.operator()<4>()`、`operator+<int64_t>(a, b)`、`S::operator()<char>(c)`。`<` 前面不用写 `template`。
   - 参数类型是类模板的实例（`const Box<T>&`）、实参是从一个 `Box` 派生的类时，从那个基类推导，和 C++ 一样（[temp.deduct.call]/4.3）。有两个不同的 `Box` 基类时推不出来，和 C++ 一样。
   - 写出来的实参不合适时，这个模板不算候选，和 C++ 一样（[temp.arg.explicit]/3）：参数个数不对、该是类型却给了值，或者值不能转换成参数的类型。`f<'c'>()` 有 `template<int32_t N>` 和 `template<char C>` 两个时选后者。用到没有声明的名字仍然是错误。
   - 实参是一个类，它和它的基类都不是 `Box` 的实例时，推导失败，这个模板不算候选，和 C++ 一样：`get<0>(pair)` 不会去试 `get(tuple<Ts...>&)`，那个模板的返回类型也不会被生成出来。只有这一个候选时报 "'unbox' takes a 'Box<...>' here, and 'Other<int32_t>' is not one and has no base class that is one"。参数里用到的模板参数都是写出来的（`unbox<int32_t>(x)`）时不推导，实参照常转换，也和 C++ 一样。写出来的包元素只是包的开头，推导接着往后加，和 C++ 一样（[temp.arg.explicit]/9）：`template<typename... Ts> size_t n(list<Ts...>)` 调用 `n<int32_t>(list<int32_t, char>{})` 时 Ts 是 `<int32_t, char>`；实参和写出来的开头对不上（`n<int64_t>(...)`）时报 "the parameter pack 'Ts' of 'n' starts with <int64_t> as written, and this argument makes it <int32_t, char>"。
@@ -2302,6 +2307,7 @@ C++ 的 `std::tuple` 靠偏特化加递归继承实现（`tuple<T, Ts...>` 继�
 - **函数模板可以重载**：一个名字可以同时有几个函数模板和几个普通函数，调用时在它们中间选。
   - 每个模板先按实参推导；推导不出来的不算候选。推导出来的，用它的实例和普通函数一起按 §6 的规则比较。
   - 实参对两个候选一样合适时，再比两条，和 C++ 一样：普通函数优先于模板的实例；两个都是模板的实例时，选**更特殊**的那个模板。模板 A 比 B 更特殊，是指能传给 A 的实参都能传给 B，反过来不行：`f(T*)` 比 `f(const T&)` 特殊，`f(const vector<T>&)` 比 `f(const T&)` 特殊，`f(T, T)` 比 `f(T, U)` 特殊，`f(const T&)` 比 `f(T&)` 特殊。分不出来就报二义。
+    - 只比这次调用给了实参的那些参数（[temp.func.order]/3）：`f(T*, int32_t = 1)` 和 `f(T)` 用 `f(p)` 调用时比第一个参数，选前者。这样比还一样时，结尾多一个参数包的那个让步。
     - 参数类型里推不出模板参数的部分（`typename I<T>::type`、`Arr<T, N + 1>` 里的 `N + 1`）不影响比较，只要那个参数从别处推得出来（[temp.deduct.partial]/11）：`f(T, T)` 比 `f(T, typename I<T>::type)` 特殊。
     - 运算符有成员和非成员两种写法，比较时成员函数的对象算第一个参数（[temp.func.order]/3）：成员 `operator+(T) const` 和 `operator+(const S&, T*)` 都合适时选后者。
   - 整数字面量在推导时按它自己的类型算（`f(5)` 推出 `T = int32_t`），传给普通函数时仍然取参数的类型（§6）：`g(size_t)` 和 `g(T*)` 并存时 `g(5)` 调用前者。
