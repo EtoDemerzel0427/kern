@@ -5,6 +5,8 @@
 #include "sema/TypedChecker.h"
 
 #include "ast/ASTContext.h"
+#include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/Triple.h"
 
 using namespace kern;
 using hir::Category;
@@ -231,6 +233,8 @@ Usage usageOf(BuiltinFn Fn) {
   case BuiltinFn::IsWithinLifetime:
     return {1, 1, "std::is_within_lifetime(pointer)"};
   case BuiltinFn::SourceLocation:
+  case BuiltinFn::TargetOS:
+  case BuiltinFn::TargetArch:
     return {0, 0, Name + "()"};
   case BuiltinFn::BitCast:
     return {1, 1, "std::bit_cast<To>(from)"};
@@ -238,6 +242,7 @@ Usage usageOf(BuiltinFn Fn) {
   case BuiltinFn::CountLeadingZeros:
   case BuiltinFn::CountTrailingZeros:
   case BuiltinFn::ByteSwap:
+  case BuiltinFn::ArgumentText:
     return {1, 1, Name + "(x)"};
   case BuiltinFn::MulHigh:
     return {2, 2, Name + "(a, b)"};
@@ -294,6 +299,28 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
     const RecordDecl *R = S.sourceLocationClass(E);
     return R ? Gives(Ctx.getPointerType(R->getType().withConst()), {}, {})
              : Operand();
+  }
+  if (Fn == BuiltinFn::TargetOS || Fn == BuiltinFn::TargetArch) {
+    // The numbers of std::os and std::arch.
+    static const llvm::Triple Target(llvm::sys::getDefaultTargetTriple());
+    unsigned Which = Fn == BuiltinFn::TargetOS ? (Target.isMacOSX()    ? 1
+                                                  : Target.isOSLinux() ? 2
+                                                                       : 0)
+                     : Target.isAArch64()      ? 1
+                     : Target.getArch() == llvm::Triple::x86_64 ? 2
+                                                                : 0;
+    return typed(make<hir::Int>(Which, Ctx.getInt32Type(), E->getLoc()), E);
+  }
+  if (Fn == BuiltinFn::ArgumentText) {
+    // A call gives it the text (passArgumentTexts). It is only empty where
+    // the argument it is about is left out too.
+    if (!isa<DeclRefExpr>(Args[0]))
+      return Wrong(0, "'" + Name + "' takes the name of a parameter");
+    return typed(
+        make<hir::String>(hir::Kind::String, "",
+                          Ctx.getPointerType(Ctx.getCharType().withConst()),
+                          E->getLoc()),
+        E);
   }
 
   hir::Expr *First = adapt(check(Args[0]), {});
@@ -366,6 +393,9 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   case BuiltinFn::Allocate:
   case BuiltinFn::SourceLocation:
   case BuiltinFn::BitCast:
+  case BuiltinFn::ArgumentText:
+  case BuiltinFn::TargetOS:
+  case BuiltinFn::TargetArch:
     break;
   }
   llvm_unreachable("unknown builtin");
@@ -486,7 +516,9 @@ Operand TypedChecker::attempt(TryExpr *E) {
   S.Body->HasTry = true;
   return typed(make<hir::Try>(place(Object), Ctx.create<TryInfo>(Calls),
                               Calls.ValueTy,
-                              Calls.Moves ? Category::Given : Category::Place,
+                              Calls.ValueTy->isVoid() ? Category::Value
+                              : Calls.Moves           ? Category::Given
+                                                      : Category::Place,
                               E->getLoc()),
                E);
 }

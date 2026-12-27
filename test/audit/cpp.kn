@@ -1,0 +1,159 @@
+// Audit of N4950 clause 15 [cpp]: Kern has no preprocessor; what is said about
+// a directive, and what does the work of the macros (spec §2.5);
+// docs/audit/cpp.md. test/audit/Inputs/cpp.cpp has the same programs in C++.
+// RUN: %audit %s
+
+//--- pre1-directives.kn
+// [cpp.pre]/1: one error for a directive, however long it is.
+#pragma once // expect-error: a file is never read twice
+%:define A 1 // expect-error: write a 'constexpr' variable for a value
+  # undef A // expect-error: Kern has no preprocessor
+# // expect-error: Kern has no preprocessor
+#define MAX(a, b) \
+    ((a) > (b) ? (a) : (b))
+// expect-error@-2: write a function or a template
+int32_t main() { return 0; }
+// differs: §2.5 no preprocessor
+
+//--- include.kn
+// [cpp.include]: import, or a declaration.
+#include <vector> // expect-error: write 'import std;' for the standard library
+#include <unistd.h> // expect-error: declare the C functions you call
+int32_t main() { return 0; }
+// differs: §2.5 no preprocessor
+
+//--- include-c-function.kn
+// What is written instead of a C header.
+import std;
+extern "C" int32_t abs(int32_t n);
+extern "C" size_t strlen(const char* s);
+int32_t main() {
+    std::println("{} {}", abs(-3), strlen(c"four"));
+    return 0;
+}
+//> 3 4
+
+//--- cond.kn
+// [cpp.cond]: one error from '#if' to '#endif'.
+#if defined(__APPLE__) && __has_include(<vector>) // expect-error: 'if constexpr' chooses while compiling
+int32_t a = 1; // expect-error: write 'constinit'
+#elif 0
+#else
+#endif
+#ifndef GUARD // expect-error: 'if constexpr' chooses while compiling
+#ifdef X // expect-error: 'if constexpr' chooses while compiling
+#endif
+#endif
+#endif // expect-error: '#endif' is not valid here
+int32_t main() { return 0; }
+// differs: §2.5 no preprocessor
+
+//--- cond-target.kn
+// [cpp.cond], [cpp.predefined]: the system and the processor. The branch not
+// taken may call a function that is nowhere.
+import std;
+extern "C" int32_t only_elsewhere();
+int32_t main() {
+    if constexpr (std::target::os == std::os::other) {
+        return only_elsewhere();
+    } else if constexpr (std::target::os == std::os::macos || std::target::os == std::os::linux) {
+        std::println("known");
+    }
+    static_assert(std::target::arch != std::arch::other);
+    constexpr bool both = std::target::arch == std::arch::aarch64 && std::target::arch == std::arch::x86_64;
+    std::println("{}", both);
+    return 0;
+}
+//> known
+//> false
+
+//--- replace-value.kn
+// [cpp.replace]: a macro for a value, for a function, and for a type.
+import std;
+constexpr size_t N = 4;
+template <typename T> constexpr T max_of(T a, T b) { return a > b ? a : b; }
+template <typename T> using Row = std::array<T, N>;
+int32_t main() {
+    int32_t i = 1;
+    Row<int32_t> r{1, 2, 3, 4};
+    std::println("{} {} {}", max_of(i++, 0), i, r.size());
+    return 0;
+}
+//> 1 2 4
+
+//--- error.kn
+// [cpp.error], [cpp.line], [cpp.pragma.op].
+import std;
+#line 5 "x" // expect-error: Kern has no preprocessor
+#warning "don't" // expect-error: 'static_assert' stops the compiler with a message
+int32_t main() {
+    _Pragma("once"); // expect-error: Kern has no preprocessor
+    return 0;
+}
+// differs: §2.5 no preprocessor
+
+//--- error-static-assert.kn
+// [cpp.error]: what is written instead.
+static_assert(sizeof(size_t) == 4, "only for 32 bits"); // expect-error: only for 32 bits
+int32_t main() { return 0; }
+
+//--- predefined.kn
+// [cpp.predefined]: the names, and what says the same.
+import std;
+int32_t main() {
+    std::println("{}", __FILE__); // expect-error: 'std::source_location::current().file_name()'
+    std::println("{}", __LINE__); // expect-error: 'std::source_location::current().line()'
+    std::println("{}", __func__); // expect-error: 'std::source_location::current().function_name()'
+    std::println("{}", __DATE__); // expect-error: a program cannot say when it was compiled
+    std::println("{}", __TIME__); // expect-error: a program cannot say when it was compiled
+    std::println("{}", __cplusplus); // expect-error: use of undeclared name '__cplusplus'
+    return 0;
+}
+// differs: §2.5 no preprocessor
+
+//--- assert-holds.kn
+// [cassert.syn]: the condition is computed once, and always.
+import std;
+int32_t main() {
+    int32_t n = 0;
+    std::assert(++n == 1);
+    std::println("{}", n);
+    return 0;
+}
+//> 1
+
+//--- assert-fails.kn
+// [assertions.assert]: a false one ends the program.
+import std;
+int32_t main(int32_t argc, char** argv) {
+    std::println("before");
+    std::assert(argc > 5);
+    std::println("after");
+    return 0;
+}
+// exit-code: -6
+//> before
+
+//--- assert-bool.kn
+// [assertions.assert]/2: what converts to bool; in Kern a condition is a bool.
+import std;
+int32_t main() {
+    int32_t n = 1;
+    int32_t* p = &n;
+    std::assert(p); // expect-error: cannot pass a value of type 'int32_t*' to a parameter of type 'bool'
+    assert(n == 1); // expect-error: Kern's is 'std::assert'
+    std::assert(p != nullptr, c"p has to point to something");
+    return 0;
+}
+// differs: §7.1, §2.5 'assert' is a function
+
+//--- assert-constant.kn
+// [assertions.assert]/2: in a constant expression.
+import std;
+constexpr int32_t half(int32_t n) {
+    std::assert(n % 2 == 0);
+    return n / 2;
+}
+constexpr int32_t a = half(4);
+constexpr int32_t b = half(5); // expect-error: computing it fails the assertion: n % 2 == 0
+int32_t main() { return 0; }

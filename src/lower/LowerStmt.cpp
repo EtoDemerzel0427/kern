@@ -266,13 +266,14 @@ void Lowerer::Impl::declareStatic(const hir::Declare *D) {
   B.setInsertPoint(Init);
   Value Addr = B.staticAddr(S);
   if (!S.Init) {
-    FullExpr Scope(*this);
-    if (!D->Init)
+    Cleanups.emplace_back().Static = &S;
+    if (FullExpr Scope(*this); !D->Init)
       B.zero(Addr, S.Ty);
     else if (S.Ty->isReference() && S.Object) // the temporary it keeps alive
       init(cast<hir::Temp>(hir::wholeObject(D->Init))->Init, Addr, S.Object);
     else
       init(D->Init, Addr, S.Ty);
+    Cleanups.pop_back();
   }
   // Registered once the object exists, so objects are destroyed in the
   // reverse order of their construction, as in C++.

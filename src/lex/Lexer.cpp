@@ -109,6 +109,11 @@ Token Lexer::lex() {
     if (C == '\'')
       return lexCharLiteral(Start);
 
+    if (isDirective(Cur)) {
+      diagnoseDirective();
+      continue;
+    }
+
     // C++'s digraphs ([lex.digraph]): reported, then taken as the token they
     // spell. "<::" is "<" "::", as in C++ ([lex.pptoken]/3.2).
     if (const char *Primary = digraphFor(Cur)) {
@@ -197,8 +202,83 @@ void Lexer::skipBlockComment() {
   }
 }
 
+// Whether the '#' or "%:" at P begins a line, as a preprocessing directive
+// does ([cpp.pre]/1).
+bool Lexer::isDirective(const char *P) const {
+  if (*P != '#' && !(P[0] == '%' && P[1] == ':'))
+    return false;
+  while (P != BufStart && (P[-1] == ' ' || P[-1] == '\t'))
+    --P;
+  return P == BufStart || P[-1] == '\n' || P[-1] == '\r';
+}
+
+// Called with Cur at the '#': says what Kern has instead, and skips the
+// directive, so that nothing in it is reported again.
+void Lexer::diagnoseDirective() {
+  const char *Loc = Cur;
+  Cur += *Cur == '#' ? 1 : 2;
+  while (*Cur == ' ' || *Cur == '\t')
+    ++Cur;
+  const char *NameStart = Cur;
+  while (isIdentContinue(*Cur))
+    ++Cur;
+  llvm::StringRef Name(NameStart, Cur - NameStart);
+  const char *RestStart = Cur;
+  // It ends with the line, unless a '\' or a comment takes it further.
+  while (!atEnd() && *Cur != '\n') {
+    if (*Cur == '\\' && isLineSplice(Cur)) {
+      while (!atEnd() && *Cur != '\n')
+        ++Cur;
+      if (!atEnd())
+        ++Cur;
+    } else if (Cur[0] == '/' && Cur[1] == '*') {
+      skipBlockComment();
+    } else if (*Cur == '"') {
+      ++Cur;
+      while (!atEnd() && *Cur != '"' && *Cur != '\n')
+        Cur += *Cur == '\\' && Cur[1] != '\n' && Cur + 1 != BufEnd ? 2 : 1;
+      if (*Cur == '"')
+        ++Cur;
+    } else {
+      ++Cur;
+    }
+  }
+  llvm::StringRef Rest = llvm::StringRef(RestStart, Cur - RestStart).trim();
+  llvm::StringRef Word =
+      Rest.take_until([](char C) { return llvm::isSpace(C); });
+  // One error for "#if" to "#endif".
+  if (Name.starts_with("if"))
+    ++OpenConditionals;
+  else if (OpenConditionals != 0 &&
+           (Name.starts_with("el") || Name == "endif")) {
+    OpenConditionals -= Name == "endif";
+    return;
+  }
+
+  const char *Instead = "";
+  if (Name == "include" && Rest.starts_with("<"))
+    Instead = Rest.take_until([](char C) { return C == '>'; }).ends_with(".h")
+                  ? "; declare the C functions you call, as in "
+                    "'extern \"C\" int32_t getpid();'"
+                  : "; write 'import std;' for the standard library";
+  else if (Name == "include")
+    Instead = "; write 'import' and the name of the module";
+  else if (Name == "define")
+    Instead = Word.contains('(') ? "; write a function or a template"
+                                 : "; write a 'constexpr' variable for a value";
+  else if (Name.starts_with("if"))
+    Instead = "; inside a function, 'if constexpr' chooses while compiling, "
+              "and 'std::target' says what for";
+  else if (Name == "error" || Name == "warning")
+    Instead = "; 'static_assert' stops the compiler with a message";
+  else if (Name == "pragma" && Word == "once")
+    Instead = "; a file is never read twice, so remove it";
+  error(Loc, "'#" + Name + "' is not valid here; Kern has no preprocessor" +
+                 Instead);
+}
+
 // The primary token of the digraph at P ("<%" is "{"), or nullptr. "%:",
-// C++'s "#", is left to be reported as a '#'.
+// C++'s "#", only counts at the beginning of a line (isDirective).
 const char *Lexer::digraphFor(const char *P) {
   if (P[0] == '<' && P[1] == '%')
     return "{";

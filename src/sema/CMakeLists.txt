@@ -20,4 +20,4 @@ add_library(kernSema
   TypedUses.cpp
   TypedDiagnostics.cpp)
 target_link_libraries(kernSema PUBLIC kernAST kernHIR kernLex)
-kern_link_llvm(kernSema support)
+kern_link_llvm(kernSema support targetparser)

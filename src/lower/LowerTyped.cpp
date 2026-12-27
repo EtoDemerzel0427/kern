@@ -226,6 +226,10 @@ Value Lowerer::Impl::value(const hir::Expr *E) {
     evaluate(Last);
     return {};
   }
+  case Kind::Try: {
+    const auto *T = cast<hir::Try>(E); // of an expected<void, E>
+    return emitTry(place(T->Object), *T->Calls);
+  }
   case Kind::Builtin:
     return builtin(cast<hir::Builtin>(E));
   case Kind::Cast: {
@@ -287,6 +291,9 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
     return B.binary(Op::MulHigh, First, value(E->Args[1]), T);
   case BuiltinFn::SourceLocation:
   case BuiltinFn::BitCast:
+  case BuiltinFn::ArgumentText:
+  case BuiltinFn::TargetOS:
+  case BuiltinFn::TargetArch:
     break;
   }
   llvm_unreachable("unknown builtin");

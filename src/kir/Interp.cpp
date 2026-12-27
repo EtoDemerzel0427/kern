@@ -2171,7 +2171,8 @@ bool Interp::begin(const Pointer &At, QualType T) {
                      /*Creating=*/true);
   if (!C)
     return false;
-  if (C->Ty.withoutConst() != T.withoutConst())
+  // T is what KIR has for the type: of an enum, its integers.
+  if (repr(C->Ty).withoutConst() != repr(T).withoutConst())
     return fail("creates " + describeType(T) + " in " + describe(At) +
                 ", which is storage for " + describeType(C->Ty));
   // In the storage of a const variable, a new object is undefined (C++
@@ -2303,7 +2304,8 @@ bool Interp::libraryStop(const FunctionDecl *Callee,
   const ModuleDecl *M = Callee->getModule();
   if (!M || M->getNamespace() != "std" || Callee->getParent())
     return true;
-  bool Panic = Callee->getName() == "panic";
+  bool Assert = Callee->getName() == "fail_assert";
+  bool Panic = Assert || Callee->getName() == "panic";
   if (!Panic && Callee->getName() != "fail")
     return true;
   if (Args.empty() || Args[0].K != RValue::Ptr)
@@ -2322,7 +2324,9 @@ bool Interp::libraryStop(const FunctionDecl *Callee,
   // "panics: the queue is full", "stops the program: std::vector: index 5
   // is out of range, the size is 3".
   LibraryStopping = true;
-  return fail((Panic ? "panics: " : "stops the program: ") +
+  return fail((Assert  ? "fails the assertion: "
+               : Panic ? "panics: "
+                       : "stops the program: ") +
               llvm::StringRef(Text).rtrim("\n"));
 }
 
@@ -2980,7 +2984,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return fail("gets to code that control never gets to (a bug in the "
                 "compiler)");
   case Op::Trap:
-    return fail("gets to code that stops the program");
+    return fail("finds no value for this 'try'");
   }
   return fail("runs an instruction the interpreter does not know");
 }

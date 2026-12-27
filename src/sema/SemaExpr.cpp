@@ -427,7 +427,9 @@ bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
   if (Broken)
     return false;
   QualType ValueRef = Info.Deref->getReturnType();
-  if (!ValueRef->isReference() ||
+  // An expected<void, E> has nothing to give but the error.
+  bool Nothing = ValueRef->isVoid();
+  if ((!ValueRef->isReference() && !Nothing) ||
       (IsExpected && !Info.Error->getReturnType()->isReference())) {
     error(E->getTryLoc(), "'try' needs 'operator*()' and 'error()' of '" +
                               toString(Ty.withoutConst()) +
@@ -447,6 +449,10 @@ bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
     else if (CurFunction->isConstructor() || CurFunction->isDestructor())
       Msg += "it cannot be used in a constructor or destructor, which "
              "returns nothing";
+    else if (Result && hasPlaceholder(Result))
+      Msg +=
+          "the return type cannot be left to be worked out: write " + Needed +
+          (CurFunction->isInClosure() ? " after '->'" : " instead of 'auto'");
     else
       Msg += "the function has to return " + Needed + "; '" +
              CurFunction->getName().str() + "' returns '" +
@@ -496,7 +502,7 @@ bool Sema::findTry(TryExpr *E, QualType Ty, bool InUse, TryInfo &Info) {
   if (Broken)
     return false;
   Info.ResultTy = Result;
-  Info.ValueTy = ValueRef->getReferent();
+  Info.ValueTy = Nothing ? ValueRef : ValueRef->getReferent();
   Info.Moves = Move;
   return true;
 }

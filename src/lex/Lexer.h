@@ -52,6 +52,8 @@ private:
   void lexEscape();
   bool isLineSplice(const char *P) const;
   static const char *digraphFor(const char *P);
+  bool isDirective(const char *P) const;
+  void diagnoseDirective();
   bool diagnoseLiteralPrefix(llvm::StringRef Prefix);
   Token lexRawStringLiteral(const char *Start);
   void diagnoseLiteralSuffix();
@@ -68,6 +70,8 @@ private:
   const char *BufStart;
   const char *BufEnd;
   const char *Cur;
+  /// How many "#if" are open, which were reported.
+  unsigned OpenConditionals = 0;
 };
 
 } // namespace kern

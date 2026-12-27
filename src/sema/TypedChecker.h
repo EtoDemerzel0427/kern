@@ -352,6 +352,9 @@ private:
   /// why. In steps: which could be meant, which fits best, and whether that
   /// one may be used.
   Choice resolve(Candidates &C, Operands &Args);
+  /// Adds the arguments the call leaves out, after the first Given, whose
+  /// default is __builtin_argument_text; how many those are.
+  size_t passArgumentTexts(Choice &Chosen, size_t Given);
   Stage judge(const Candidate &F, const Candidates &C, const Operands &Args);
   void compare(const Candidates &C, Operands &Args, Choice &Result);
   bool mayUse(const Candidates &C, const FunctionDecl *F);

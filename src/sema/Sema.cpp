@@ -582,6 +582,30 @@ const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
   return Templates.empty() ? nullptr : Templates[0];
 }
 
+/// What Kern has for Name, a macro of C++ ([cpp.predefined], <cassert>) or
+/// __func__.
+static llvm::StringRef insteadOfMacro(llvm::StringRef Name) {
+  return llvm::StringSwitch<llvm::StringRef>(Name)
+      .Cases({"__func__", "__FUNCTION__", "__PRETTY_FUNCTION__"},
+             "; the name of the function is "
+             "'std::source_location::current().function_name()'")
+      .Case("__FILE__",
+            "; the file is 'std::source_location::current().file_name()'")
+      .Case("__LINE__",
+            "; the line is 'std::source_location::current().line()'")
+      .Cases({"__DATE__", "__TIME__"},
+             "; a program cannot say when it was compiled: compiling the same "
+             "code gives the same program")
+      .Cases({"__APPLE__", "__linux__", "_WIN32"},
+             "; the system is 'std::target::os'")
+      .Cases({"__aarch64__", "__arm64__", "__x86_64__"},
+             "; the processor is 'std::target::arch'")
+      .Case("NDEBUG", "; 'std::assert' always checks")
+      .Case("_Pragma", "; Kern has no preprocessor")
+      .Case("assert", "; Kern's is 'std::assert', of 'import std;'")
+      .Default("");
+}
+
 void Sema::reportUndeclared(llvm::StringRef Name, llvm::SMRange Range) {
   // What is wrong with the signature of a function is reported there.
   if (FunctionsByName.count(Name))
@@ -590,15 +614,8 @@ void Sema::reportUndeclared(llvm::StringRef Name, llvm::SMRange Range) {
     Trap->Undeclared = true;
   if (Lexer::isRemovedKeyword(Name))
     return; // "typeid", which the lexer reported
-  bool FuncName = Name == "__func__" || Name == "__FUNCTION__" ||
-                  Name == "__PRETTY_FUNCTION__";
   error(Range.Start,
-        "use of undeclared name '" + Name + "'" +
-            (FuncName ? "; the name of the function is "
-                        "'std::source_location::current()"
-                        ".function_name()'"
-                      : ""),
-        Range);
+        "use of undeclared name '" + Name + "'" + insteadOfMacro(Name), Range);
   noteOuterMember(Name);
 }
 
@@ -1845,7 +1862,11 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
         IsClass ? "'" + Name + "' is a class, not a function"
                 : (Mod->isRoot() ? "the root module"
                                  : "module '" + Mod->getName() + "'") +
-                      " has no function named '" + Name + "'",
+                      " has no function named '" + Name + "'" +
+                      (Name == "terminate" && Mod->getNamespace() == "std"
+                           ? "; Kern has no exceptions, 'std::abort' stops "
+                             "the program"
+                           : ""),
         Range);
   return false;
 }

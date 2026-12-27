@@ -198,10 +198,19 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 | `#include`、include guard | `import` |
 | `#define N 16` | `constexpr size_t N = 16;` |
 | 函数式宏 | 函数模板，由编译器决定是否内联 |
-| `#ifdef _WIN32` | 函数体里写 `if constexpr (std::target::os == std::os::macos)`。v0 不支持按平台切换整个声明 |
+| `#ifdef __APPLE__`、`__linux__`、`__aarch64__` | 函数体里写 `if constexpr (std::target::os == std::os::macos)`。v0 不支持按平台切换整个声明 |
 | `__FILE__`、`__LINE__`、`__func__` | `std::source_location`（C++20），作为默认实参或默认成员初始值时是使用处的位置（§10） |
-| `assert` 宏 | 内建的 `assert(cond)`，自动带上源码位置 |
+| `assert` 宏 | `std::assert(cond)`，报出位置和条件的原文 |
+| `#error` | `static_assert(cond, "...")` |
+| `#pragma once` | 不用写，一个文件只读一次 |
+| `__DATE__`、`__TIME__` | 没有：同样的代码编译出同样的程序 |
 | X-macro | 等以后有了反射再说 |
+
+- **`std::assert(cond)`** 是标准库里的普通函数，要 `import std;`。`cond` 必须是 `bool`。不成立时打印 `main.kn:12:16: assertion failed: n > 0`，前面是调用的位置，后面是条件的原文（去掉注释，空白合成一个空格，和宏的 `#` 一样），然后 `abort()`。第二个参数可以换成自己的说明：`std::assert(p != nullptr, c"p 没有指向任何东西")`，代替 C++ 的 `assert(p && "...")`。编译期执行时不成立是错误："computing it fails the assertion: n > 0"。
+  - **总是检查**，没有 `NDEBUG` 那样的开关，和 `[]` 的边界检查一样（§4.5）。C++ 里定义了 `NDEBUG`，条件就根本不求值，写在里面的副作用跟着消失。代价是发布版也付检查的时间；太贵的检查自己写 `if`。
+  - 实现：第二个参数的默认值是 `__builtin_argument_text(ok)`，编译器在调用处把它换成实参 `ok` 的原文，和 `source_location` 的位置一样是调用方的。只给标准库用。
+- **`std::target`**：`std::target::os` 是 `std::os::macos`、`linux`、`other` 之一，`std::target::arch` 是 `std::arch::aarch64`、`x86_64`、`other` 之一，都是 `constexpr`。现在只能编译给自己所在的机器，所以就是编译器运行的平台。没选中的分支不生成代码，里面调用的 `extern "C"` 函数不存在也能链接；名字和类型还是要对（和 C++ 的 `if constexpr` 一样，不是 `#ifdef`）。
+- 写了预处理指令，每条报一个错，说出 Kern 的写法，整条跳过；从 `#if` 到 `#endif` 只报一次，中间的代码照常检查。用了 `__FILE__`、`__LINE__`、`__APPLE__`、`assert` 这些名字，报错里也说出对应的写法。
 
 ### 2.6 目前实现到哪里（M3a、M3b、M3c、M4a）
 
@@ -398,7 +407,7 @@ const Config& config() {
 - lambda 用外层函数的 `static` 变量不用捕获，和 C++ 一样；写进捕获列表报错。返回它的引用不报错，因为函数返回后它还在；`return x;` 是拷贝，不会被当成 `std::move(x)`。
 - `for (static int32_t i = 0; ...)` 可以写，和 C++ 一样；范围 for 的变量不能是 `static`。
 - 实现：对象和守卫变量都是全局变量。守卫是一个指针宽度的整数：0 是还没初始化，1 是初始化好了，别的值是正在初始化它的线程。符号名是函数的符号、变量在函数里的序号和名字（`_KZ4mainE0_4temp`，守卫是后面加 `.guard`）。只有本模块调用得到的函数（§2.7），它们是内部链接；函数模板的实例、lambda 和别的模块调用得到的函数里的是 `linkonce_odr`，每个用到的模块放一份，链接器留一份，几个模块用的是同一个对象（`test/modules/static-locals.kn`）。
-- 慢路径不用 C++ 运行库的 `__cxa_guard_acquire`，因为 Kern 程序不链接 C++ 运行库。每个目标文件里放一份 `linkonce_odr` 的 `__kern_static_begin` 和 `__kern_static_done`，用整个程序共用的一个 pthread 互斥量和一个条件变量，做法和 libc++abi 一样；锁只在初始化期间用。在 KIR 里是 `static`、`static.begin`、`static.done`、`atexit` 四条指令，析构放在函数附带的"退出函数"里（`test/kir/static-locals.kn`）。
+- 慢路径不用 C++ 运行库的 `__cxa_guard_acquire`，因为 Kern 程序不链接 C++ 运行库。每个目标文件里放一份 `linkonce_odr` 的 `__kern_static_begin` 和 `__kern_static_done`（初始值里的 `try` 失败时也调用后者，把状态改回"没有初始化"），用整个程序共用的一个 pthread 互斥量和一个条件变量，做法和 libc++abi 一样；锁只在初始化期间用。在 KIR 里是 `static`、`static.begin`、`static.done`、`atexit` 四条指令，析构放在函数附带的"退出函数"里（`test/kir/static-locals.kn`）。
 - 还没有：`static std::initializer_list`（元素在函数的栈上，活不到程序结束，报错）。不写 `constexpr`、`constinit` 的引用总是在第一次执行到时绑定，哪怕它绑定的是全局对象；C++ 编译器会把这种情况做成静态初始化，Kern 这里多一次守卫检查。
 
 ### 3.4 解析方式
@@ -2653,13 +2662,13 @@ private:
 };
 ```
 
-- **没有异常**：没有 `throw`、`catch`、`noexcept`，也没有 function-try-block。
+- **没有异常**：没有 `throw`、`catch`、`noexcept`，也没有 function-try-block。C++ 写的函数（`extern "C"`）抛出的异常不能穿过 Kern 的函数：碰到它程序就停止（C++ 运行库的 `std::terminate`），和 C++ 的 `noexcept` 函数一样。
 - **`try` 的含义变了**：`try e` 是一个前缀表达式，`e` 必须是 `std::expected<T, E>` 或 `std::optional<T>`。
   - 如果有值，结果就是那个值。
   - 如果是错误，从当前函数返回 `std::unexpected(e.error())`；如果是 `optional`，返回 `std::nullopt`。当前函数的返回类型必须是错误类型完全相同的 `expected`，或者是 `optional`。
   - 和 `return` 一样，提前返回时会正常析构局部变量。
 - `std::expected` 和 `std::optional` 的接口和 C++23 一样，而且**自带 `[[nodiscard]]`**。从 `T` 构造它们的构造函数标了 `implicit`，所以可以直接 `return x + y;`。
-- **不可恢复的错误调用 `std::panic(msg)`**：打印消息后 `abort()`，不展开栈，也不运行析构函数。越界访问、除以零、内存分配失败、`assert` 失败都走这条路。
+- **不可恢复的错误调用 `std::panic(msg)`**：打印消息后 `abort()`，不展开栈，也不运行析构函数。越界访问、除以零、内存分配失败、`std::assert` 不成立（§2.5）都走这条路。
 
 代码生成：所有函数都标 LLVM 的 `nounwind`，没有 landing pad，也没有 unwind 表。
 
@@ -2679,8 +2688,11 @@ private:
 
 - 是前缀运算符，优先级和别的一元运算符一样：`try f() + 1` 是 `(try f()) + 1`。
 - 操作数是 `expected<T, E>` 时，当前函数必须返回 `expected<U, E>`，`E` 完全相同，`U` 随意。操作数是 `optional<T>` 时，当前函数必须返回某个 `optional<U>`。两种不能混：`optional` 没有错误可以交给 `expected`，`expected` 的错误也不会被悄悄丢掉变成空的 `optional`。构造函数、析构函数和成员的默认值里不能用。
-- 结果是操作数里面的那个值本身，不是拷贝。操作数是临时对象时（最常见的 `try f()`），结果是右值，`T x = try f();` 发生一次移动；操作数是有名字的对象时，结果是左值，取值是拷贝，错误也是拷贝出去的，对象本身不变。想从有名字的对象里拿走就写 `try std::move(e)`。
-- 没有值时，先构造返回值（`expected` 的情况是 `std::unexpected<E>(e.error())` 再转成返回类型，错误在临时对象里时用移动），然后按建立的相反顺序析构：这条表达式里已经建好的临时对象、已经求值的按值实参、还没建完的聚合对象里已经建好的成员（`Pair{try a(), try b()}` 里 `b()` 失败时的第一个成员），最后是局部变量。
+- 结果是操作数里面的那个值本身，不是拷贝。操作数是临时对象时（最常见的 `try f()`），结果是右值，`T x = try f();` 发生一次移动；操作数是 `expected<void, E>` 时没有结果，`try save(p);` 单独成一条语句；操作数是有名字的对象时，结果是左值，取值是拷贝，错误也是拷贝出去的，对象本身不变。想从有名字的对象里拿走就写 `try std::move(e)`。
+- 没有值时，先构造返回值（`expected` 的情况是 `std::unexpected<E>(e.error())` 再转成返回类型，错误在临时对象里时用移动），然后按建立的相反顺序析构：这条表达式里已经建好的临时对象、已经求值的按值实参、还没建完的聚合对象里已经建好的成员（`Pair{try a(), try b()}` 里 `b()` 失败时的第一个成员），最后是局部变量。顺序和 C++ 抛出异常时一样（`test/audit/except.kn` 逐个和 `throw` 对照）。
+- `static` 局部变量的初始值里 `try` 失败时，这个变量还没有初始化，下次执行到它时重新开始，和 C++ 里初始化抛出异常一样。
+- 返回类型写 `auto` 的函数、没写 `->` 的 lambda 里不能用：`try` 要知道往哪种类型里放错误。
+- 编译期算一个值时（`constexpr int32_t x = try f();`、`static_assert`），没有函数可以返回，所以没有值就是错误。
 - 值的类型是引用到操作数里面的，所以 `const T& r = try f();` 和 C++ 的 `const T& r = *f();` 一样是悬垂引用。写 `T r = try f();`。
 
 标准库是用 Kern 写的普通模块，源码在编译器仓库的 `lib/std/`。编译器在自己所在目录旁边的 `lib/kern/std` 找它，`--std-dir` 可以指到别处。它和程序的其他模块一样编译、一样缓存（`std.o`）。
@@ -2695,6 +2707,8 @@ private:
 | `unexpected(E&&)`、`unexpected(const E&)` | 把错误包起来 |
 | `expected(unexpected<E>&&)` | 失败时的返回值 |
 | `optional()` | 失败时的返回值（空） |
+
+**`expected<void, E>`**：可能失败、成功时没有东西可返回的函数用它。`std::expected<void, E>{}` 是成功（`return` 里的 `{}` 要写出类型，§3.2，常用的话给它起个别名），`std::unexpected<E>` 转成失败。有 `has_value`、`operator bool`、`*`（什么也不做）、`value()`（出错就停止程序）、`error()`、`emplace()`、`==` 和下面的组合操作，`f` 不带参数调用。`expected<T, E>` 的 `transform` 给一个什么也不返回的 `f`，结果也是 `expected<void, E>`。测试：`test/codegen/run-expected-void.kn`。
 
 **组合操作（M7）**，和 C++23 一样：
 
@@ -2714,7 +2728,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 和 C++23 的差别，都是因为语言还缺东西：
 
 - 从能转换成 `T` 的值构造（`return "abc";` 返回 `optional<string>`）由一个构造函数模板 `template<typename U> requires std::convertible_to<U, T> implicit optional(U&&)` 负责，和 C++ 一样只有一次转换；`expected` 也有。和 C++ 的差别：C++ 的这个构造函数在 `U` 不能隐式转成 `T` 时仍然存在，只是变成 `explicit`；Kern 没有条件 `explicit`，所以这时没有它，要写 `optional<T>{T{u}}`。
-- 没有 `expected<void, E>`（需要偏特化，M7 有了，还没写）、和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected` 没有 `emplace`。
+- 没有和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected<T, E>` 没有 `emplace`。
 - `constexpr std::optional<int32_t> x;` 这样的常量写不出来（§3.3：有构造函数的类不能做常量）。
 - `T` 可平凡拷贝时 `optional<T>` 也可平凡拷贝，这一点和 C++ 一样（§8.7 末尾）；但 C++ 还分别看拷贝构造、移动构造、赋值各自是否平凡，Kern 的库只用了"整体可平凡拷贝"和"可平凡析构"两个条件。
 

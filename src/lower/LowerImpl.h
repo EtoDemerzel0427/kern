@@ -189,6 +189,10 @@ private:
     /// For a variable: where it is declared, which is where a message
     /// about destroying it at the end of its scope points.
     llvm::SMLoc Loc = llvm::SMLoc();
+    /// Not null while the initial value of this static local variable is
+    /// computed, and then nothing else is set: a "try" that leaves it has
+    /// to say so, for the next time control gets there.
+    const StaticLocalRef *Static = nullptr;
   };
   static bool needsDestruction(QualType T) {
     T = getBaseElementType(T);

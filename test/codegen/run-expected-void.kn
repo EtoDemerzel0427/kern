@@ -1,0 +1,64 @@
+// std::expected<void, E> (spec §9): a function that can fail and has nothing
+// to return, 'try' in front of a call of it, and the operations it has.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines --strict-whitespace
+// RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=STOP
+//      CHECK:  ~1
+// CHECK-NEXT:  all 2
+// CHECK-NEXT:  ~11
+// CHECK-NEXT:true
+// CHECK-NEXT:  ~-1
+// CHECK-NEXT:  ~9
+// CHECK-NEXT:false
+// CHECK-NEXT:true false true a long enough message to allocate
+// CHECK-NEXT:a long enough message to allocate
+// CHECK-NEXT:3
+// CHECK-NEXT:true
+// CHECK-NEXT:  ~3
+// CHECK-NEXT:got 6
+// CHECK-NEXT:true
+// CHECK-NEXT:4
+// CHECK-NEXT:33
+// CHECK-NEXT:a long enough message to allocate
+// CHECK-NEXT:true
+import std;
+enum class Err { Empty, Bad };
+struct Loud { int32_t v; Loud(int32_t v) : v{v} {} ~Loud() { std::println("  ~{}", v); } };
+constexpr std::expected<void, Err> check(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return std::expected<void, Err>{};
+}
+std::expected<int32_t, Err> twice(int32_t n) {
+    Loud l{n};
+    try check(n);
+    return n * 2;
+}
+std::expected<void, Err> all(int32_t n) {
+    Loud l{n + 10};
+    int32_t t = try twice(n);
+    std::println("  all {}", t);
+    return check(n);
+}
+int32_t main(int32_t argc, char** argv) {
+    std::println("{}", all(1).has_value());
+    std::println("{}", all(-1).has_value());
+    std::expected<void, std::string> e{};
+    std::expected<void, std::string> f{std::unexpected<std::string>{std::string{"a long enough message to allocate"}}};
+    std::println("{} {} {} {}", e == e, e == f, bool(e), f.error());
+    e = f;
+    std::println("{}", e.error());
+    e.emplace();
+    e.value(); *e;
+    std::println("{}", *e.transform([] { return 3; }));
+    std::println("{}", e.transform([] {}).has_value());
+    std::println("{}", twice(3).transform([](int32_t x) { std::println("got {}", x); }).has_value());
+    std::println("{}", *e.and_then([] { return std::expected<int32_t, std::string>{4}; }));
+    std::println("{}", f.transform_error([](const std::string& s) { return s.size(); }).error());
+    std::println("{}", std::move(f).or_else([](std::string s) { std::println("{}", s); return std::expected<void, int32_t>{}; }).has_value());
+    static_assert(check(1).has_value() && !check(-1).has_value());
+    static_assert(sizeof(std::expected<void, Err>) == sizeof(std::expected<int32_t, Err>));
+    check(1).value();
+    // STOP: run-expected-void.kn:[[@LINE+1]]:30: std::expected: value() of an expected that holds an error
+    if (argc == 2) check(-2).value();
+    return 0;
+}

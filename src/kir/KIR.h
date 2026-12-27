@@ -292,6 +292,8 @@ enum class Op : uint8_t {
   /// there again in the thread that is initializing it stops the program.
   StaticBegin,
   /// Static local variable A is initialized: threads waiting for it go on.
+  /// With StaticGivenUp it is not: its initialization was left by a "try",
+  /// and the next time control gets to it starts again.
   StaticDone,
   /// When the program exits, static local variable A is destroyed by its
   /// exit function (Function::getExitFunctions), before those registered
@@ -313,7 +315,8 @@ enum class Op : uint8_t {
   /// Control never gets here.
   Unreachable,
   /// Stops the program: control got somewhere the language rules out, and
-  /// going on would mean working with a value that makes no sense.
+  /// going on would mean working with a value that makes no sense. In a
+  /// value computed while compiling: a 'try' found no value.
   Trap,
 };
 
@@ -327,6 +330,8 @@ enum : uint8_t {
 };
 /// Inst::Flags of a Call: which function runs.
 enum : uint8_t { CallDirect = 0, CallVirtual = 1, CallBaseVariant = 2 };
+/// Inst::Flags of a StaticDone.
+enum : uint8_t { StaticGivenUp = 1 };
 /// Inst::Flags of an Alive.
 enum : uint8_t { AliveOrNotMade = 1 };
 /// Inst::Flags of a Field or an Outer of a base at offset 0: a pointer
@@ -636,7 +641,7 @@ public:
   void alive(Value Addr, QualType T, bool OrNotMade = false);
   void activate(Value Union, QualType T, unsigned Index);
   Value staticBegin(const StaticLocalRef &S);
-  void staticDone(const StaticLocalRef &S);
+  void staticDone(const StaticLocalRef &S, bool GivenUp = false);
   void atExit(const StaticLocalRef &S);
 
   void jump(Block Target);

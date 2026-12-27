@@ -59,6 +59,12 @@ const char *getBuiltinName(BuiltinFn Fn) {
   case BuiltinFn::CountTrailingZeros: return "__builtin_ctzg";
   case BuiltinFn::ByteSwap: return "__builtin_bswapg";
   case BuiltinFn::MulHigh: return "__builtin_mul_high";
+  case BuiltinFn::ArgumentText:
+    return "__builtin_argument_text";
+  case BuiltinFn::TargetOS:
+    return "__builtin_target_os";
+  case BuiltinFn::TargetArch:
+    return "__builtin_target_arch";
   }
   llvm_unreachable("unknown builtin");
 }

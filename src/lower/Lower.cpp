@@ -468,6 +468,8 @@ void Lowerer::Impl::forEachElement(Value First, QualType Elem, uint64_t Count,
 
 void Lowerer::Impl::emitCleanup(const Cleanup &C) {
   AtLoc Here(B, C.Loc);
+  if (C.Static)
+    return B.staticDone(*C.Static, /*GivenUp=*/true);
   auto Destroy = [&] { emitDestroy(C.Addr, C.Ty, C.VTT); };
   if (!C.Ty || !needsDestruction(C.Ty)) {
     // Nothing to destroy.
@@ -610,6 +612,11 @@ Value Lowerer::Impl::emitTry(Value Object, const TryInfo &T) {
   // result is built, out of the operand; then everything that is alive
   // goes, as for a return statement.
   B.setInsertPoint(Fail);
+  if (ConstantMode) { // there is no function to return from
+    B.trap();
+    B.setInsertPoint(HasValue);
+    return emitCallTo(T.Deref, {Object});
+  }
   beginResult();
   if (T.Error) {
     // return std::unexpected<E>(e.error());

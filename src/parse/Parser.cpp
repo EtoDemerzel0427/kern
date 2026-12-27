@@ -3541,9 +3541,10 @@ bool Parser::isFunctionPointer(const TypeRepr *T) {
 
 void Parser::dropNoexcept() {
   // The lexer has said that Kern has no 'noexcept'.
-  // Nor 'volatile', in "int32_t f() volatile {".
+  // Nor "throw()", nor 'volatile', in "int32_t f() volatile {".
   while (cur().is(tok::identifier) &&
-         (cur().getText() == "noexcept" || cur().getText() == "volatile")) {
+         (cur().getText() == "noexcept" || cur().getText() == "volatile" ||
+          (cur().getText() == "throw" && peek().is(tok::l_paren)))) {
     consume();
     if (cur().is(tok::l_paren))
       skipBalanced();

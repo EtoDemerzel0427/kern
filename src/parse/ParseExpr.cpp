@@ -1361,8 +1361,7 @@ Expr *Parser::parsePrimary() {
     return nullptr;
   }
   case tok::identifier: {
-    // What std::source_location::current() is made with.
-    // What <bit> is made with: one integer argument.
+    // What the library is made with.
     if (peek().is(tok::l_paren)) {
       llvm::StringRef Text = cur().getText();
       std::optional<BuiltinFn> Fn;
@@ -1376,6 +1375,14 @@ Expr *Parser::parsePrimary() {
         Fn = BuiltinFn::ByteSwap;
       else if (Text == "__builtin_mul_high")
         Fn = BuiltinFn::MulHigh;
+      else if (Text == "__builtin_source_location")
+        Fn = BuiltinFn::SourceLocation;
+      else if (Text == "__builtin_argument_text")
+        Fn = BuiltinFn::ArgumentText;
+      else if (Text == "__builtin_target_os")
+        Fn = BuiltinFn::TargetOS;
+      else if (Text == "__builtin_target_arch")
+        Fn = BuiltinFn::TargetArch;
       if (Fn) {
         consume();
         consume();
@@ -1385,17 +1392,6 @@ Expr *Parser::parsePrimary() {
         return Ctx.create<BuiltinCallExpr>(
             *Fn, nullptr, Ctx.copyArray<Expr *>(Args), rangeFrom(Start));
       }
-    }
-    if (cur().getText() == "__builtin_source_location" &&
-        peek().is(tok::l_paren)) {
-      consume();
-      consume();
-      if (!expect(tok::r_paren, "after '__builtin_source_location(': it "
-                                "takes no arguments"))
-        return nullptr;
-      return Ctx.create<BuiltinCallExpr>(BuiltinFn::SourceLocation, nullptr,
-                                         llvm::ArrayRef<Expr *>(),
-                                         rangeFrom(Start));
     }
     // A data member x hides a class template x in "x < y".
     bool IsMember = !peek().isOneOf(tok::l_brace, tok::coloncolon) &&

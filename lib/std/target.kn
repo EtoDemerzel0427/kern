@@ -1,0 +1,16 @@
+// std::target: what the program is compiled for. It takes the place of the
+// macros that C++ code asks with "#ifdef" (spec §2.5):
+//
+//     if constexpr (std::target::os == std::os::macos) { ... }
+//
+// The compiler makes programs for the machine it runs on, so these are the
+// systems and processors it runs on. The numbers are the compiler's
+// (BuiltinFn::TargetOS, TargetArch).
+
+export enum class os { other = 0, macos = 1, linux = 2 };
+export enum class arch { other = 0, aarch64 = 1, x86_64 = 2 };
+
+export struct target {
+    static constexpr std::os os = std::os(__builtin_target_os());
+    static constexpr std::arch arch = std::arch(__builtin_target_arch());
+};

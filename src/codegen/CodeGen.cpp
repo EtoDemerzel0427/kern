@@ -1367,7 +1367,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::StaticBegin:
     return emitStaticBegin(F.getStatic(I.A));
   case Op::StaticDone:
-    B.CreateCall(getStaticDone(), {getStaticGuard(F.getStatic(I.A))});
+    B.CreateCall(getStaticDone(), {getStaticGuard(F.getStatic(I.A)),
+                                   B.getInt1(!(I.Flags & kir::StaticGivenUp))});
     return nullptr;
   case Op::AtExit:
     // In the C library: run at exit, the last registered first.
@@ -2056,16 +2057,19 @@ llvm::Function *CodeGen::getStaticDone() {
   llvm::Type *I32 = B.getInt32Ty();
   llvm::Type *Word = M->getDataLayout().getIntPtrType(Context);
   auto *Fn = llvm::Function::Create(
-      llvm::FunctionType::get(B.getVoidTy(), {Ptr}, /*isVarArg=*/false),
+      llvm::FunctionType::get(B.getVoidTy(), {Ptr, B.getInt1Ty()},
+                              /*isVarArg=*/false),
       llvm::GlobalValue::LinkOnceODRLinkage, "__kern_static_done", M.get());
   Fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
   Fn->addFnAttr(llvm::Attribute::NoInline);
   Fn->getArg(0)->setName("guard");
+  Fn->getArg(1)->setName("initialized");
   auto [Mutex, Cond] = getStaticLock();
   llvm::IRBuilder<> RB(llvm::BasicBlock::Create(Context, "entry", Fn));
   RB.CreateCall(getLibC("pthread_mutex_lock", I32, {Ptr}), {Mutex});
+  // 1, or 0 again if its initialization was given up.
   // Release: a thread that sees the 1 without the lock sees the object.
-  RB.CreateAlignedStore(llvm::ConstantInt::get(Word, 1), Fn->getArg(0),
+  RB.CreateAlignedStore(RB.CreateZExt(Fn->getArg(1), Word), Fn->getArg(0),
                         M->getDataLayout().getPointerABIAlignment(0))
       ->setAtomic(llvm::AtomicOrdering::Release);
   RB.CreateCall(getLibC("pthread_cond_broadcast", I32, {Ptr}), {Cond});

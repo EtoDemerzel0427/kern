@@ -765,6 +765,14 @@ enum class BuiltinFn : uint8_t {
   /// uint64_t, the top 64 bits of the 128-bit product. Kern has no 128-bit
   /// integer type; std::to_chars is made with this.
   MulHigh,
+  /// __builtin_argument_text(p), the default argument of a parameter: how
+  /// the argument for p, a parameter before it, is written in the call, as
+  /// the '#' of C++'s macros gives it. What std::assert is made with.
+  ArgumentText,
+  /// __builtin_target_os(), __builtin_target_arch(): what the program is
+  /// compiled for, an int32_t. What std::target is made with.
+  TargetOS,
+  TargetArch,
 };
 
 /// The name of builtin Fn as it is written: "std::bit_cast",

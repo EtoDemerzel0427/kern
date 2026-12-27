@@ -1,0 +1,31 @@
+// std::assert (spec §2.5): what stops the program is said with the place of
+// the call and the condition as it is written there, without its comments and
+// on one line, or with the message that is given. It checks at -O2 too.
+// RUN: %kernc %s -o %t && %t
+// RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=ONE
+// RUN: not --crash %t 1 2 2>&1 | FileCheck %s --check-prefix=TWO
+// RUN: not --crash %t 1 2 3 2>&1 | FileCheck %s --check-prefix=THREE
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt
+// RUN: not --crash %t.opt 1 2>&1 | FileCheck %s --check-prefix=ONE
+import std;
+
+template <typename T> void positive(T value) {
+    std::assert(value > T(0) /* not /* even */ 0 */ &&
+                value != T(7)); // the end
+}
+void small(int32_t n, std::source_location at = std::source_location::current()) {
+    std::assert(n < 10, c"it has to be small", at);
+}
+
+int32_t main(int32_t argc, char** argv) {
+    std::string_view s = "a, \"b";
+    std::assert(s == "a, \"b" && 1'000 > 5 && '\'' != ',');
+    positive(1);
+    // ONE: run-assert.kn:13:5: assertion failed: value > T(0) && value != T(7){{$}}
+    if (argc == 2) positive(-1.5);
+    // TWO: run-assert.kn:[[@LINE+1]]:20: assertion failed: s == "x  /* y" || argc==0{{$}}
+    if (argc == 3) std::assert(s == "x  /* y"   || argc==0);
+    // THREE: run-assert.kn:[[@LINE+1]]:20: assertion failed: it has to be small{{$}}
+    if (argc == 4) small(10);
+    return 0;
+}

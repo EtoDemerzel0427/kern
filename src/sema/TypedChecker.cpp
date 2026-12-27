@@ -1157,6 +1157,73 @@ bool TypedChecker::mayUse(const Candidates &C, const FunctionDecl *F) {
                              C.ObjectClass, Named.Via);
 }
 
+/// What was written in Range, on one line and without the comments: what
+/// '#' makes of a macro's argument ([cpp.stringize]/2).
+static std::string textOf(llvm::SMRange Range) {
+  llvm::StringRef Rest(Range.Start.getPointer(),
+                       Range.End.getPointer() - Range.Start.getPointer());
+  std::string Text;
+  bool Space = false;
+  while (!Rest.empty()) {
+    size_t Length = 1;
+    if (Rest.starts_with("//") || Rest.starts_with("/*")) {
+      bool Line = Rest[1] == '/';
+      if (Line)
+        Rest = Rest.substr(Rest.find('\n'));
+      // The other kind nests.
+      for (size_t Depth = 0; !Line && !Rest.empty();) {
+        bool Opens = Rest.starts_with("/*"), Closes = Rest.starts_with("*/");
+        Depth += size_t(Opens) - size_t(Closes);
+        Rest = Rest.drop_front(Opens || Closes ? 2 : 1);
+        if (Depth == 0)
+          break;
+      }
+      Space = true;
+      continue;
+    }
+    if (llvm::isSpace(Rest[0])) {
+      Rest = Rest.drop_front();
+      Space = true;
+      continue;
+    }
+    if (Rest[0] == '"' ||
+        (Rest[0] == '\'' && !llvm::isAlnum(Text.empty() ? ' ' : Text.back()))) {
+      while (Length < Rest.size() && Rest[Length] != Rest[0])
+        Length += Rest[Length] == '\\' ? 2 : 1;
+      ++Length;
+    }
+    if (Space && !Text.empty())
+      Text += ' ';
+    Space = false;
+    Text += Rest.take_front(Length);
+    Rest = Rest.drop_front(std::min(Length, Rest.size()));
+  }
+  return Text;
+}
+
+size_t TypedChecker::passArgumentTexts(Choice &Chosen, size_t Given) {
+  const FunctionDecl *F = Chosen.F;
+  size_t Added = 0;
+  for (size_t I = Given; I < F->getParams().size(); ++I, ++Added) {
+    auto *Default = llvm::dyn_cast_if_present<BuiltinCallExpr>(
+        F->getDefaultParam(I)->getDefaultArg());
+    if (!Default || Default->getFn() != BuiltinFn::ArgumentText ||
+        Default->getArgs().size() != 1)
+      break;
+    auto *Of = dyn_cast<DeclRefExpr>(Default->getArgs()[0]);
+    const hir::Expr *Arg = nullptr;
+    for (size_t J = 0; Of && J != std::min(Given, Chosen.Args.size()); ++J)
+      if (F->getDefaultParam(J)->getName() == Of->getName())
+        Arg = Chosen.Args[J];
+    if (!Arg || !Arg->Written)
+      break;
+    Chosen.Args.push_back(make<hir::String>(
+        hir::Kind::String, Out.text(textOf(Arg->Written->getRange())),
+        F->getParams()[I]->getType(), Default->getLoc()));
+  }
+  return Added;
+}
+
 TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
   Choice Result;
   if (C.SeveralBases)
@@ -1191,6 +1258,7 @@ TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
   // The parameters after the arguments take their defaults.
   size_t Given =
       std::min(Args.size() - First + C.Markers, Result.F->getParams().size());
+  Given += passArgumentTexts(Result, Given);
   if (Broken || llvm::is_contained(Result.Args, nullptr) ||
       !mayUse(C, Result.F) ||
       !S.checkDefaultArgs(Result.F, Given, placesOf(C).Loc))

@@ -38,6 +38,19 @@ concept expected_with_error_ = requires(const R& r, const E* e) { has_error_(r, 
 template <typename R, typename T>
 concept expected_with_value_ = requires(const R& r, const T* v) { has_value_(r, v); };
 
+/// What transform gives when there is a value: f(value) as the value of an
+/// expected, or an expected<void, E> if f returns nothing.
+template <typename E, typename F, typename... Vs>
+constexpr auto expected_from_(F&& f, Vs&&... value) {
+    using U = decltype(f(std::forward<Vs>(value)...));
+    if constexpr (std::same_as<U, void>) {
+        std::forward<F>(f)(std::forward<Vs>(value)...);
+        return expected<void, E>{};
+    } else {
+        return expected<U, E>{std::forward<F>(f)(std::forward<Vs>(value)...)};
+    }
+}
+
 export template <typename T, typename E>
 class [[nodiscard]] expected {
 public:
@@ -171,7 +184,7 @@ public:
         }
     constexpr auto transform(F&& f) & {
         if (has_) {
-            return expected<decltype(f(data_.value)), E>{std::forward<F>(f)(data_.value)};
+            return expected_from_<E>(std::forward<F>(f), data_.value);
         }
         return expected<decltype(f(data_.value)), E>{unexpected<E>{data_.error}};
     }
@@ -182,7 +195,7 @@ public:
         }
     constexpr auto transform(F&& f) const& {
         if (has_) {
-            return expected<decltype(f(data_.value)), E>{std::forward<F>(f)(data_.value)};
+            return expected_from_<E>(std::forward<F>(f), data_.value);
         }
         return expected<decltype(f(data_.value)), E>{unexpected<E>{data_.error}};
     }
@@ -193,7 +206,7 @@ public:
         }
     constexpr auto transform(F&& f) && {
         if (has_) {
-            return expected<decltype(f(std::move(data_.value))), E>{std::forward<F>(f)(std::move(data_.value))};
+            return expected_from_<E>(std::forward<F>(f), std::move(data_.value));
         }
         return expected<decltype(f(std::move(data_.value))), E>{unexpected<E>{std::move(data_.error)}};
     }
@@ -298,4 +311,144 @@ private:
 
     expected_storage<T, E> data_;
     bool has_;
+};
+
+/// What an expected<void, E> has inside where another has its value.
+struct no_value_ {
+    constexpr bool operator==(const no_value_&) const = default;
+};
+
+/// What a function returns that can fail and otherwise has nothing to say:
+///
+///     std::expected<void, IoError> save(std::string_view path);
+///
+/// "try save(p);" goes on if it worked. It is made without a value,
+/// "expected<void, E>{}", or from an unexpected.
+template <typename E>
+class [[nodiscard]] expected<void, E> {
+public:
+    using value_type = void;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+    constexpr expected() : all_{no_value_{}} {}
+    implicit constexpr expected(const unexpected<E>& failure) : all_{failure} {}
+    implicit constexpr expected(unexpected<E>&& failure) : all_{std::move(failure)} {}
+
+    constexpr bool has_value() const { return all_.has_value(); }
+    constexpr operator bool() const { return all_.has_value(); }
+    constexpr void operator*() const {}
+    constexpr E& error() { return all_.error(); }
+    constexpr const E& error() const { return all_.error(); }
+    /// Stops the program if there is an error.
+    constexpr void value(source_location at = source_location::current()) const {
+        void(all_.value(at));
+    }
+    /// Forgets the error, if there is one.
+    constexpr void emplace() { all_ = expected<no_value_, E>{no_value_{}}; }
+
+    constexpr bool operator==(const expected& other) const { return all_ == other.all_; }
+
+    // As in the other expected; the function is called without an argument
+    // where that one gives it the value.
+    template <typename F>
+        requires requires(F& f) {
+            f();
+            requires !reference_<decltype(f())>;
+        }
+    constexpr auto transform(F&& f) const& {
+        if (has_value()) {
+            return expected_from_<E>(std::forward<F>(f));
+        }
+        return expected<decltype(f()), E>{unexpected<E>{error()}};
+    }
+    template <typename F>
+        requires requires(F& f) {
+            f();
+            requires !reference_<decltype(f())>;
+        }
+    constexpr auto transform(F&& f) && {
+        if (has_value()) {
+            return expected_from_<E>(std::forward<F>(f));
+        }
+        return expected<decltype(f()), E>{unexpected<E>{std::move(error())}};
+    }
+    template <typename F>
+        requires requires(F& f) { { f() } -> expected_with_error_<E>; }
+    constexpr auto and_then(F&& f) const& {
+        if (has_value()) {
+            return std::forward<F>(f)();
+        }
+        return std::remove_cvref_t<decltype(f())>{unexpected<E>{error()}};
+    }
+    template <typename F>
+        requires requires(F& f) { { f() } -> expected_with_error_<E>; }
+    constexpr auto and_then(F&& f) && {
+        if (has_value()) {
+            return std::forward<F>(f)();
+        }
+        return std::remove_cvref_t<decltype(f())>{unexpected<E>{std::move(error())}};
+    }
+    template <typename F>
+        requires requires(F& f, E& e) {
+            f(e);
+            requires !reference_<decltype(f(e))>;
+        }
+    constexpr auto transform_error(F&& f) & {
+        if (has_value()) {
+            return expected<void, decltype(f(error()))>{};
+        }
+        return expected<void, decltype(f(error()))>{
+            unexpected<decltype(f(error()))>{std::forward<F>(f)(error())}};
+    }
+    template <typename F>
+        requires requires(F& f, const E& e) {
+            f(e);
+            requires !reference_<decltype(f(e))>;
+        }
+    constexpr auto transform_error(F&& f) const& {
+        if (has_value()) {
+            return expected<void, decltype(f(error()))>{};
+        }
+        return expected<void, decltype(f(error()))>{
+            unexpected<decltype(f(error()))>{std::forward<F>(f)(error())}};
+    }
+    template <typename F>
+        requires requires(F& f, E&& e) {
+            f(std::move(e));
+            requires !reference_<decltype(f(std::move(e)))>;
+        }
+    constexpr auto transform_error(F&& f) && {
+        if (has_value()) {
+            return expected<void, decltype(f(std::move(error())))>{};
+        }
+        return expected<void, decltype(f(std::move(error())))>{
+            unexpected<decltype(f(std::move(error())))>{std::forward<F>(f)(std::move(error()))}};
+    }
+    template <typename F>
+        requires requires(F& f, E& e) { { f(e) } -> expected_with_value_<void>; }
+    constexpr auto or_else(F&& f) & {
+        if (!has_value()) {
+            return std::forward<F>(f)(error());
+        }
+        return std::remove_cvref_t<decltype(f(error()))>{};
+    }
+    template <typename F>
+        requires requires(F& f, const E& e) { { f(e) } -> expected_with_value_<void>; }
+    constexpr auto or_else(F&& f) const& {
+        if (!has_value()) {
+            return std::forward<F>(f)(error());
+        }
+        return std::remove_cvref_t<decltype(f(error()))>{};
+    }
+    template <typename F>
+        requires requires(F& f, E&& e) { { f(std::move(e)) } -> expected_with_value_<void>; }
+    constexpr auto or_else(F&& f) && {
+        if (!has_value()) {
+            return std::forward<F>(f)(std::move(error()));
+        }
+        return std::remove_cvref_t<decltype(f(std::move(error())))>{};
+    }
+
+private:
+    expected<no_value_, E> all_;
 };

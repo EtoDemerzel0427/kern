@@ -166,3 +166,24 @@ export [[noreturn]] constexpr void panic(
     write(2, c"\n", 1);
     abort();
 }
+
+/// Stops the program unless ok: what has to be true here for the code to be
+/// right. "std::assert(n > 0);" prints "main.kn:12:16: assertion failed:
+/// n > 0", with the condition as it is written in the call, or the message
+/// that is given after it. C++'s is a macro that NDEBUG turns off; this one
+/// always checks, as '[]' does. While compiling, a false one is an error.
+export constexpr void assert(bool ok, const char* text = __builtin_argument_text(ok),
+                             source_location at = source_location::current()) {
+    if (!ok) {
+        fail_assert(text, at);
+    }
+}
+
+[[noreturn]] constexpr void fail_assert(const char* text, source_location at) {
+    flush_before_stop_();
+    write_place(at);
+    write(2, c"assertion failed: ", 18);
+    write(2, text, length_of(text));
+    write(2, c"\n", 1);
+    abort();
+}

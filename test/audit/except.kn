@@ -1,0 +1,943 @@
+// Audit of N4950 clause 14 [except]: what Kern has instead of exceptions,
+// std::expected and 'try'; docs/audit/except.md. The C++ twins in
+// test/audit/Inputs/except.cpp throw where these return an error: what is
+// destroyed on the way, and in which order, has to be the same.
+// RUN: %audit %s
+
+//--- ctor2-locals.kn
+// [except.ctor]/2: the local variables, the last one first.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f() {
+    R a{1};
+    { R gone{2}; }
+    R b{3};
+    int32_t n = try fail(-1);
+    R never{4};
+    return n;
+}
+int32_t main() {
+    show(f());
+    return 0;
+}
+//> make 1
+//> make 2
+//> drop 2
+//> make 3
+//> drop 3
+//> drop 1
+//> failed
+
+//--- ctor2-nested-blocks.kn
+// [except.ctor]/2: every block that is left, and every function on the way.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I inner(int32_t n) {
+    for (int32_t i = 1; i < 3; ++i) {
+        R r{i};
+        if (i == 2) { R q{9}; try fail(n); }
+    }
+    return 5;
+}
+I outer(int32_t n) {
+    R o{7};
+    return try inner(n) + 1;
+}
+int32_t main() {
+    show(outer(-1));
+    show(outer(1));
+    return 0;
+}
+//> make 7
+//> make 1
+//> drop 1
+//> make 2
+//> make 9
+//> drop 9
+//> drop 2
+//> drop 7
+//> failed
+//> make 7
+//> make 1
+//> drop 1
+//> make 2
+//> make 9
+//> drop 9
+//> drop 2
+//> drop 7
+//> = 6
+
+//--- ctor3-members-made.kn
+// [except.ctor]/3: the members that are complete.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+struct Pair { R a; R b; };
+I f(int32_t n) {
+    Pair p{R{1}, R{try fail(n)}};
+    return p.a.v + p.b.v;
+}
+int32_t main() {
+    show(f(-1));
+    show(f(2));
+    return 0;
+}
+//> make 1
+//> drop 1
+//> failed
+//> make 1
+//> make 2
+//> drop 2
+//> drop 1
+//> = 3
+
+//--- ctor3-array-elements.kn
+// [except.ctor]/3: the elements of an array.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f(int32_t n) {
+    std::array<R, 3> a{R{1}, R{2}, R{try fail(n)}};
+    return a[2].v;
+}
+int32_t main() {
+    show(f(-1));
+    show(f(3));
+    return 0;
+}
+//> make 1
+//> make 2
+//> drop 2
+//> drop 1
+//> failed
+//> make 1
+//> make 2
+//> make 3
+//> drop 3
+//> drop 2
+//> drop 1
+//> = 3
+
+//--- ctor3-constructor.kn
+// [except.ctor]/3, 4: a constructor cannot fail in Kern; a function that
+// makes the object can, before it does.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+struct Owner {
+    R r;
+    int32_t n;
+    Owner(int32_t n) : r{1}, n{try fail(n)} {} // expect-error: it cannot be used in a constructor or destructor, which returns nothing
+    ~Owner() { try fail(1); } // expect-error: it cannot be used in a constructor or destructor, which returns nothing
+};
+int32_t main() { return 0; }
+// differs: §9 no exceptions: a constructor has no result to say it with
+
+//--- ctor3-factory.kn
+// What is written instead: the parts that can fail are made first.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+class Owner {
+public:
+    static std::expected<Owner, Err> make(int32_t n) {
+        R r{1};
+        int32_t m = try fail(n);
+        return Owner{std::move(r), m};
+    }
+    int32_t sum() const { return r.v + n; }
+private:
+    Owner(R r, int32_t n) : r{std::move(r)}, n{n} {}
+    R r;
+    int32_t n;
+};
+I f(int32_t n) { return (try Owner::make(n)).sum(); }
+int32_t main() {
+    show(f(-1));
+    show(f(4));
+    return 0;
+}
+//> make 1
+//> drop 1
+//> failed
+//> make 1
+//> drop 1
+//> = 5
+
+//--- ctor2-temporaries.kn
+// [except.ctor]/2, [class.temporary]: the temporaries made so far.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f(int32_t n) { return use(R{1}, try fail(n)); }
+I g(int32_t n) { return R{1}.v + use(R{2}, 1) + try fail(n); }
+int32_t main() {
+    show(f(-1));
+    show(f(1));
+    show(g(-1));
+    show(g(1));
+    return 0;
+}
+//> make 1
+//> drop 1
+//> failed
+//> make 1
+//> drop 1
+//> = 2
+//> make 1
+//> make 2
+//> drop 2
+//> drop 1
+//> failed
+//> make 1
+//> make 2
+//> drop 2
+//> drop 1
+//> = 5
+
+//--- ctor2-only-one-side.kn
+// [except.ctor]/2: only those that were made: '?:' and '&&'.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f(int32_t n) { return n > 0 ? R{1}.v : use(R{2}, try fail(n)); }
+I g(int32_t n) {
+    bool b = n != 0 && R{3}.v == 3 && (try fail(n)) == 1;
+    return b ? 1 : 0;
+}
+int32_t main() {
+    show(f(-1));
+    show(f(1));
+    show(g(-1));
+    show(g(0));
+    show(g(1));
+    return 0;
+}
+//> make 2
+//> drop 2
+//> failed
+//> make 1
+//> drop 1
+//> = 1
+//> make 3
+//> drop 3
+//> failed
+//> = 0
+//> make 3
+//> drop 3
+//> = 1
+
+//--- ctor2-list.kn
+// [except.ctor]/2: the list a container is made from.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f(int32_t n) {
+    std::initializer_list<R> l = {R{1}, R{2}, R{try fail(n)}};
+    return int32_t(l.size());
+}
+int32_t main() {
+    show(f(-1));
+    show(f(3));
+    return 0;
+}
+//> make 1
+//> make 2
+//> drop 2
+//> drop 1
+//> failed
+//> make 1
+//> make 2
+//> make 3
+//> drop 3
+//> drop 2
+//> drop 1
+//> = 3
+
+//--- ctor2-heap.kn
+// [except.ctor]/5: memory from the heap.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f(int32_t n) {
+    std::unique_ptr<R> p = std::make_unique<R>(3);
+    std::unique_ptr<R> q = std::make_unique<R>(try fail(n));
+    return p->v + q->v;
+}
+int32_t main() {
+    show(f(-1));
+    show(f(1));
+    return 0;
+}
+//> make 3
+//> drop 3
+//> failed
+//> make 3
+//> make 1
+//> drop 1
+//> drop 3
+//> = 4
+
+//--- ctor2-conditions.kn
+// [except.ctor]/2: out of the conditions of statements.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I in_while(int32_t n) {
+    while (try fail(n) >= 0) { R r{n + 1}; n -= 1; }
+    return 1;
+}
+I in_do(int32_t n) {
+    do { R r{n + 5}; n -= 1; } while (try fail(n) >= 0);
+    return 1;
+}
+I in_for(int32_t n) {
+    for (R r{7}; try fail(n) >= 0; n -= 1) { R q{n + 1}; }
+    return 1;
+}
+I in_switch(int32_t n) {
+    R r{5};
+    switch (try fail(n)) {
+    case 1: return 10;
+    default: break;
+    }
+    return 0;
+}
+I in_if(int32_t n) {
+    if (int32_t k = try fail(n); k > 0) return k;
+    return 0;
+}
+int32_t main() {
+    show(in_while(1));
+    show(in_do(1));
+    show(in_for(1));
+    show(in_switch(-1));
+    show(in_switch(1));
+    show(in_if(-1));
+    show(in_if(2));
+    return 0;
+}
+//> make 2
+//> drop 2
+//> make 1
+//> drop 1
+//> failed
+//> make 6
+//> drop 6
+//> make 5
+//> drop 5
+//> failed
+//> make 7
+//> make 2
+//> drop 2
+//> make 1
+//> drop 1
+//> drop 7
+//> failed
+//> make 5
+//> drop 5
+//> failed
+//> make 5
+//> drop 5
+//> = 10
+//> failed
+//> = 2
+
+//--- ctor2-range-for.kn
+// [except.ctor]/2: the range of a loop, and what it is made of.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+std::expected<std::vector<int32_t>, Err> two(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    std::vector<int32_t> v = {1, n};
+    return v;
+}
+I f(int32_t n) {
+    int32_t sum = 0;
+    for (int32_t x : try two(n)) {
+        R r{x};
+        sum += try fail(3 - x);
+    }
+    return sum;
+}
+int32_t main() {
+    show(f(-1));
+    show(f(2));
+    show(f(4));
+    return 0;
+}
+//> failed
+//> make 1
+//> drop 1
+//> make 2
+//> drop 2
+//> = 3
+//> make 1
+//> drop 1
+//> make 4
+//> drop 4
+//> failed
+
+//--- ctor2-returned-variable.kn
+// [except.ctor]/2, [class.copy.elision]: the variable that would be returned.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+std::expected<std::unique_ptr<R>, Err> f(int32_t n) {
+    std::unique_ptr<R> r = std::make_unique<R>(4);
+    try fail(n);
+    return r;
+}
+I g(int32_t n) { return (try f(n))->v; }
+int32_t main() {
+    show(g(-1));
+    show(g(1));
+    return 0;
+}
+//> make 4
+//> drop 4
+//> failed
+//> make 4
+//> drop 4
+//> = 4
+
+//--- ctor2-lambda.kn
+// [except.ctor]: out of a lambda, and out of its caller.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I f(int32_t n) {
+    auto g = [](int32_t k) -> I {
+        R r{k + 2};
+        return try fail(k) + 1;
+    };
+    R q{8};
+    return try g(n);
+}
+int32_t main() {
+    show(f(-1));
+    show(f(1));
+    return 0;
+}
+//> make 8
+//> make 1
+//> drop 1
+//> drop 8
+//> failed
+//> make 8
+//> make 3
+//> drop 3
+//> drop 8
+//> = 2
+
+//--- dcl4-static-again.kn
+// [stmt.dcl]/3: a static local variable whose initialization is left is
+// initialized the next time.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+I number(int32_t n) {
+    static int32_t s = try fail(n);
+    return s;
+}
+I object(int32_t n) {
+    static R s{use(R{1}, try fail(n))};
+    return s.v;
+}
+int32_t main() {
+    show(number(-1));
+    show(number(-2));
+    show(number(3));
+    show(number(-1));
+    show(object(-1));
+    show(object(4));
+    show(object(-1));
+    return 0;
+}
+//> failed
+//> failed
+//> = 3
+//> = 3
+//> make 1
+//> drop 1
+//> failed
+//> make 1
+//> make 5
+//> drop 1
+//> = 5
+//> = 5
+//> drop 5
+
+//--- throw3-template.kn
+// [except.pre]: in a template, for each T.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+template <typename T> std::expected<T, Err> twice(T n) {
+    if (n < T(0)) return std::unexpected<Err>{Err::Bad};
+    return n + n;
+}
+template <typename T> I f(T n) { return int32_t(try twice(n)); }
+int32_t main() {
+    show(f(1));
+    show(f(int64_t(-1)));
+    show(f(2.5));
+    return 0;
+}
+//> = 2
+//> failed
+//> = 5
+
+//--- pre1-try-block.kn
+// [except.pre]/1: try, catch and throw.
+import std;
+int32_t f(int32_t n) {
+    if (n < 0) throw 1; // expect-error: Kern has no exceptions; return 'std::unexpected' or call 'std::panic'
+    return n;
+}
+int32_t main() {
+    try {
+        f(-1);
+    } catch (int32_t e) { // expect-error: Kern has no exceptions; use 'std::expected' and 'try'
+        std::println("{}", e);
+    } catch (...) { // expect-error: Kern has no exceptions; use 'std::expected' and 'try'
+        throw; // expect-error: Kern has no exceptions
+    }
+    return 0;
+}
+// differs: §9 no exceptions
+
+//--- pre1-function-try.kn
+// [except.pre]/4: a function-try-block.
+struct S {
+    int32_t v;
+    S(int32_t n) try : v{n} {} catch (...) {} // expect-error: Kern has no exceptions
+};
+void f() try {} catch (...) {} // expect-error: Kern has no exceptions
+int32_t main() { return 0; }
+// differs: §9 no exceptions
+
+//--- handle-by-kind.kn
+// [except.handle]: a handler is chosen by type; in Kern what can go wrong is
+// in the type of the function, and a switch or visit tells the errors apart.
+import std;
+enum class Io { Missing, Denied };
+struct Syntax { int32_t line; };
+using Error = std::variant<Io, Syntax>;
+std::expected<int32_t, Error> load(int32_t n) {
+    if (n == 0) return std::unexpected<Error>{Error{Io::Denied}};
+    if (n == 1) return std::unexpected<Error>{Error{Syntax{12}}};
+    return n;
+}
+int32_t main() {
+    for (int32_t i = 0; i < 3; ++i) {
+        std::expected<int32_t, Error> r = load(i);
+        if (r) std::println("{}", *r);
+        else if (const Syntax* s = std::get_if<Syntax>(&r.error()); s != nullptr) std::println("line {}", s->line);
+        else std::println("io");
+    }
+    return 0;
+}
+//> io
+//> line 12
+//> 2
+
+//--- handle-another-error.kn
+// [except.throw]: an exception goes through a function that knows nothing
+// about it; an error does not.
+import std;
+enum class A { Bad };
+enum class B { Worse };
+std::expected<int32_t, A> f() { return std::unexpected<A>{A::Bad}; }
+std::expected<int32_t, B> g() { return try f(); } // expect-error: the function has to return a 'std::expected' with the error type 'A'
+std::expected<int32_t, B> h() { return try f().transform_error([](A) { return B::Worse; }); }
+int32_t main() { return 0; }
+// differs: §9 errors are in the type
+
+//--- void-function.kn
+// A function that can fail and has nothing to return: expected<void, E>.
+import std;
+enum class Err { Bad };
+using Done = std::expected<void, Err>;
+Done check(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return Done{};
+}
+Done both(int32_t a, int32_t b) {
+    try check(a);
+    std::println("first");
+    try check(b);
+    std::println("second");
+    return Done{};
+}
+void report(const Done& d) { std::println("{}", d ? "done" : "failed"); }
+int32_t main() {
+    report(both(1, 2));
+    report(both(1, -2));
+    report(both(-1, 2));
+    return 0;
+}
+//> first
+//> second
+//> done
+//> first
+//> failed
+//> failed
+
+//--- terminate1-nobody-looks.kn
+// [except.terminate]/1: an exception nobody handles ends the program. value()
+// does for an error, and what is on the stack is not destroyed in either.
+import std;
+struct D {
+    int32_t v;
+    D(int32_t v) : v{v} {}
+    ~D() { std::println("dropped"); }
+};
+std::expected<int32_t, int32_t> f() { return std::unexpected<int32_t>{1}; }
+int32_t main() {
+    D d{1};
+    std::println("before");
+    return f().value();
+}
+// exit-code: -6
+//> before
+
+//--- terminate-function.kn
+// [exception.terminate]: std::terminate is std::abort here.
+import std;
+int32_t main() {
+    std::terminate(); // expect-error: Kern has no exceptions, 'std::abort' stops the program
+    return 0;
+}
+// differs: §9 no exceptions
+
+//--- spec1-noexcept.kn
+// [except.spec]: noexcept, on every kind of function and in a type.
+import std;
+void a() noexcept {} // expect-error: no function can throw; remove it
+void b() noexcept(true) {} // expect-error: no function can throw; remove it
+void c() throw() {} // expect-error: Kern has no exceptions
+struct S {
+    int32_t v = 0;
+    S() noexcept = default; // expect-error: no function can throw
+    ~S() noexcept(false) {} // expect-error: no function can throw
+    virtual int32_t f() const noexcept { return v; } // expect-error: no function can throw
+    bool operator==(const S&) const noexcept = default; // expect-error: no function can throw
+};
+using F = void(*)() noexcept; // expect-error: no function can throw
+int32_t main() {
+    auto l = []() noexcept { return 1; }; // expect-error: no function can throw
+    bool k = noexcept(l()); // expect-error: no function can throw
+    return 0;
+}
+// differs: §9 no function can throw
+
+//--- spec-move-on-growth.kn
+// [except.spec], std::move_if_noexcept: a vector that grows moves its elements
+// without asking whether that can throw.
+import std;
+struct R {
+    int32_t v;
+    implicit R(int32_t v) : v{v} {}
+    R(const R& o) : v{o.v} { std::println("copy"); }
+    R(R&& o) : v{o.v} { std::println("move"); }
+};
+int32_t main() {
+    std::vector<R> v{};
+    v.emplace_back(1);
+    v.emplace_back(2);
+    return 0;
+}
+//> move
+// differs: §4.5 nothing can throw
+
+//--- try-needs-a-function.kn
+// 'try' where there is no function to return from.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+struct R {
+    int32_t v;
+    R(int32_t v) : v{v} { std::println("make {}", v); }
+    R(R&& o) : v{o.v} { o.v = 0; }
+    ~R() { if (v != 0) std::println("drop {}", v); }
+};
+I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+int32_t use(const R& r, int32_t n) { return r.v + n; }
+void show(const I& e) {
+    if (e) std::println("= {}", *e);
+    else std::println("failed");
+}
+constinit int32_t global = try fail(1); // expect-error: it can only be used in a function that returns
+int32_t arg(int32_t n = try fail(1)) { return n; } // expect-error: it can only be used in a function that returns
+I lambda() {
+    auto l = [] { return try fail(1); }; // expect-error: the return type cannot be left to be worked out: write a 'std::expected' with the error type 'Err' after '->'
+    return l();
+}
+int32_t main() { return try fail(1); } // expect-error: 'main' returns 'int32_t'
+// kern-only: 'try' in front of an expression
+
+//--- try-while-compiling.kn
+// 'try' in a constant expression, and in a function that runs in one.
+import std;
+enum class Err { Bad };
+using I = std::expected<int32_t, Err>;
+constexpr I fail(int32_t n) {
+    if (n < 0) return std::unexpected<Err>{Err::Bad};
+    return n;
+}
+constexpr I next(int32_t n) { return try fail(n) + 1; }
+static_assert(*next(1) == 2 && !next(-1));
+I f() {
+    constexpr int32_t a = try fail(1);
+    constexpr int32_t b = try fail(-1); // expect-error: computing it finds no value for this 'try'
+    return a + b;
+}
+int32_t main() { return 0; }
+// kern-only: 'try' in front of an expression

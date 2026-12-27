@@ -305,8 +305,9 @@ Value Builder::staticBegin(const StaticLocalRef &S) {
   return append({Op::StaticBegin, 0, 0, internStatic(S), 0, 0});
 }
 
-void Builder::staticDone(const StaticLocalRef &S) {
-  append({Op::StaticDone, 0, 0, internStatic(S), 0, 0});
+void Builder::staticDone(const StaticLocalRef &S, bool GivenUp) {
+  append({Op::StaticDone, uint8_t(GivenUp ? StaticGivenUp : 0), 0,
+          internStatic(S), 0, 0});
 }
 
 void Builder::atExit(const StaticLocalRef &S) {
@@ -630,7 +631,10 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::StaticBegin:
       case Op::StaticDone:
       case Op::AtExit:
-        OS << ' ' << getSymbolName(Statics[I.A]);
+        OS << (I.Flags & StaticGivenUp && I.Opcode == Op::StaticDone
+                   ? " given_up "
+                   : " ")
+           << getSymbolName(Statics[I.A]);
         break;
       case Op::ConstObject:
         // Without a variable: the value of an immediate invocation.

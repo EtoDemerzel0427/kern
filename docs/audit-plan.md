@@ -102,3 +102,5 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [temp] 13.7（模板声明：成员模板、变参、友元、偏特化、重载） | `docs/audit/temp.decls.md` | `test/audit/temp-decls.kn`，C++ 的在 `test/audit/Inputs/temp-decls.cpp` | 2026-12-26 |
 | [temp] 13.8、13.9（模板里的名字、什么时候实例化、全特化） | `docs/audit/temp.res.md` | `test/audit/temp-res.kn`，C++ 的在 `test/audit/Inputs/temp-res.cpp` | 2026-12-26 |
 | [temp] 13.10（模板实参推导、函数模板的次序、重载） | `docs/audit/temp.deduct.md` | `test/audit/temp-deduct.kn`，C++ 的在 `test/audit/Inputs/temp-deduct.cpp` | 2026-12-26 |
+| [except] 第 14 章（异常；Kern 用 `std::expected` 和 `try` 代替） | `docs/audit/except.md` | `test/audit/except.kn`，C++ 的在 `test/audit/Inputs/except.cpp` | 2026-12-26 |
+| [cpp] 第 15 章（预处理；Kern 没有，审的是代替它的写法），核心语言到此审完 | `docs/audit/cpp.md` | `test/audit/cpp.kn`，C++ 的在 `test/audit/Inputs/cpp.cpp` | 2026-12-26 |
