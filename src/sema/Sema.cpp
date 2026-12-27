@@ -3,6 +3,7 @@
 #include "ast/ASTContext.h"
 #include "ast/Subobjects.h"
 #include "basic/Diagnostic.h"
+#include "basic/LibraryNames.h"
 #include "lex/Lexer.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
@@ -1877,10 +1878,8 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
                 : (Mod->isRoot() ? "the root module"
                                  : "module '" + Mod->getName() + "'") +
                       " has no function named '" + Name + "'" +
-                      (Name == "terminate" && Mod->getNamespace() == "std"
-                           ? "; Kern has no exceptions, 'std::abort' stops "
-                             "the program"
-                           : ""),
+                      (Mod->getNamespace() == "std" ? insteadOfStdName(Name)
+                                                    : std::string()),
         Range);
   return false;
 }

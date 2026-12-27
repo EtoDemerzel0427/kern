@@ -1,6 +1,6 @@
 // std::unique_ptr<T, D>: the one owner of an object on the heap. The
-// interface of C++, without unique_ptr<T[]> (a partial specialization,
-// not written yet).
+// interface of C++, without unique_ptr<T[]>: Kern has no arrays of a size
+// known only when the program runs, a std::vector is one.
 
 /// What a unique_ptr does with its object when no deleter is named: the
 /// reverse of std::make_unique.
@@ -20,24 +20,35 @@ struct default_delete {
             // elsewhere than at its start (an interface, spec §5.7): the
             // storage is given back from where the whole object starts,
             // which is known only until it is destroyed.
-            void* whole = dynamic_cast<void*>(p);
-            std::destroy_at(p);
+            void* whole = dynamic_cast<void*>(const_cast<remove_const_t<T>*>(p));
+            std::destroy_at(const_cast<remove_const_t<T>*>(p));
             std::deallocate(whole, 1);
         } else {
-            std::destroy_at(p);
-            std::deallocate(p, 1);
+            // A const object can be given back, only not changed.
+            remove_const_t<T>* object = const_cast<remove_const_t<T>*>(p);
+            std::destroy_at(object);
+            std::deallocate(object, 1);
         }
     }
 };
+
+/// A deleter that needs no value to be given: a class. A pointer to a
+/// function does, or the unique_ptr would call a null pointer.
+template <typename D>
+concept ready_deleter_ = default_initializable<D> && !is_pointer_v<D>;
 
 // A class that declares a move constructor has no copy constructor unless
 // it declares that as well (spec §5.4), so a unique_ptr cannot be copied.
 export template <typename T, typename D = default_delete<T>>
 class unique_ptr {
 public:
-    constexpr unique_ptr() {}
-    implicit constexpr unique_ptr(nullptr_t none) {}
-    constexpr unique_ptr(T* p) : ptr_{p} {}
+    /// The member types C++ code expects of it.
+    using pointer = T*;
+    using element_type = T;
+    using deleter_type = D;
+    constexpr unique_ptr() requires ready_deleter_<D> {}
+    implicit constexpr unique_ptr(nullptr_t none) requires ready_deleter_<D> {}
+    constexpr unique_ptr(T* p) requires ready_deleter_<D> : ptr_{p} {}
     constexpr unique_ptr(T* p, D deleter) : ptr_{p}, deleter_{std::move(deleter)} {}
     constexpr unique_ptr(unique_ptr&& other)
         : ptr_{other.release()}, deleter_{std::move(other.deleter_)} {}
@@ -64,7 +75,9 @@ public:
     }
 
     // As with a pointer, these do not check for null.
-    constexpr T& operator*() const { return *ptr_; }
+    // The type is worked out when it is used: a unique_ptr<void, D>, which
+    // has no '*', can be written.
+    constexpr decltype(auto) operator*() const { return (*ptr_); }
     constexpr T* operator->() const { return ptr_; }
 
     constexpr T* get() const { return ptr_; }
@@ -95,12 +108,22 @@ public:
 
     constexpr bool operator==(const unique_ptr& other) const { return ptr_ == other.ptr_; }
     constexpr bool operator==(nullptr_t none) const { return ptr_ == nullptr; }
+    /// By the address, as pointers compare.
+    constexpr strong_ordering operator<=>(const unique_ptr& other) const {
+        return ptr_ <=> other.ptr_;
+    }
 
 private:
     T* ptr_ = nullptr;
     // A deleter without data, like default_delete, takes no room: the
     // unique_ptr is the size of a pointer.
     [[no_unique_address]] D deleter_;
+};
+
+/// The hash of the pointer.
+template <typename T, typename D>
+struct hash<unique_ptr<T, D>> {
+    size_t operator()(const unique_ptr<T, D>& p) const { return hash<T*>{}(p.get()); }
 };
 
 /// A new T on the heap, made from the arguments, and its owner.

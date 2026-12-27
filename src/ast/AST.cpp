@@ -440,6 +440,14 @@ bool kern::RecordDecl::findBasePath(
   return false;
 }
 
+bool kern::FunctionDecl::isSpecialMember() const {
+  const RecordDecl *R = getParent();
+  return R &&
+         (this == R->getDestructor() || this == R->getCopyConstructor() ||
+          this == R->getMoveConstructor() || this == R->getCopyAssignment() ||
+          this == R->getMoveAssignment());
+}
+
 bool kern::FunctionDecl::isSynthesized() const {
   if (!isConstructor() || !getParent())
     return false;

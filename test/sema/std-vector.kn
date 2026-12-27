@@ -28,7 +28,7 @@ void copies(std::vector<Unique>& v) {
 }
 void fills(std::vector<Unique>& v) {
     v.resize(3);
-    // CHECK-DAG: :[[@LINE-1]]:5: error: 'resize' cannot be called: the constraint of none of its overloads is satisfied
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'resize' cannot be called: its constraint is not satisfied: 'Unique' does not satisfy 'default_initializable'
 }
 void pushes(std::vector<Unique>& v, Unique& u) {
     v.push_back(u);

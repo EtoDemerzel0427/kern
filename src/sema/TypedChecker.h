@@ -243,9 +243,10 @@ private:
   /// they are looked at. What a failed call says is about those that got
   /// furthest.
   enum class Stage : uint8_t {
-    Broken, // its declaration has an error
+    Broken,  // its declaration has an error
+    Count,   // of the arguments
+    Unasked, // an argument does not convert, so its constraint is not asked
     Constraint,
-    Count, // of the arguments
     NeedsObject,
     ConstObject,
     Qualifier, // "f() &&" on an object in use

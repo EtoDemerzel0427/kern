@@ -43,6 +43,7 @@ class function;
 template <typename R, typename... Args>
 class function<R(Args...)> {
 public:
+    using result_type = R;
     function() {}
     implicit function(nullptr_t none) {}
     function(const function& other) {

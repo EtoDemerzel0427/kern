@@ -40,7 +40,15 @@ concept reference_ = requires(reference_tag_<U> t) { t.is_reference; };
 template <typename T>
 concept optional_ = requires(const T& t) { is_optional_(t); };
 
+/// A T can be made from an optional<U> itself, so an optional<T> is made
+/// from one that way: "optional<optional<int32_t>>" from an
+/// "optional<int32_t>" has a value, which may be empty.
+template <typename T, typename U>
+concept takes_optional_ =
+    std::convertible_to<const optional<U>&, T> || std::convertible_to<optional<U>, T>;
+
 export template <typename T>
+    requires held_<T>
 class [[nodiscard]] optional {
 public:
     /// The member types C++ code expects of it.
@@ -65,7 +73,38 @@ public:
     implicit constexpr optional(U&& value) : has_{true} {
         std::construct_at(&data_.value, std::forward<U>(value));
     }
-    constexpr optional(const optional& other) requires (!std::is_trivially_copyable_v<T>)
+    // From a value T has a constructor for that is not implicit: neither
+    // is this.
+    template <typename U>
+        requires (!std::convertible_to<U, T>) && (!std::same_as<remove_cvref_t<U>, optional>) &&
+                 (!std::same_as<remove_cvref_t<U>, in_place_t>) && constructible_from<T, U>
+    constexpr optional(U&& value) : has_{true} {
+        std::construct_at(&data_.value, std::forward<U>(value));
+    }
+    /// The value made from args right where it stays.
+    template <typename... Args>
+        requires constructible_from<T, Args...>
+    constexpr optional(in_place_t tag, Args&&... args) : has_{true} {
+        std::construct_at(&data_.value, std::forward<Args>(args)...);
+    }
+    /// From an optional of a type that converts to T.
+    template <typename U>
+        requires (!std::same_as<U, T>) && std::convertible_to<const U&, T> &&
+                 (!takes_optional_<T, U>)
+    implicit constexpr optional(const optional<U>& other) : has_{other.has_value()} {
+        if (has_) {
+            std::construct_at(&data_.value, *other);
+        }
+    }
+    template <typename U>
+        requires (!std::same_as<U, T>) && std::convertible_to<U, T> && (!takes_optional_<T, U>)
+    implicit constexpr optional(optional<U>&& other) : has_{other.has_value()} {
+        if (has_) {
+            std::construct_at(&data_.value, *std::move(other));
+        }
+    }
+    constexpr optional(const optional& other)
+        requires copy_constructible<T> && (!std::is_trivially_copyable_v<T>)
         : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, other.data_.value);
@@ -73,7 +112,8 @@ public:
     }
     // As in C++, the one moved from still has a value: the T that was
     // moved from.
-    constexpr optional(optional&& other) requires (!std::is_trivially_copyable_v<T>)
+    constexpr optional(optional&& other)
+        requires move_constructible<T> && (!std::is_trivially_copyable_v<T>)
         : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, std::move(other.data_.value));
@@ -81,7 +121,8 @@ public:
     }
     constexpr ~optional() requires (!std::is_trivially_copyable_v<T>) { reset(); }
 
-    constexpr optional& operator=(const optional& other) requires (!std::is_trivially_copyable_v<T>) {
+    constexpr optional& operator=(const optional& other)
+        requires copyable<T> && (!std::is_trivially_copyable_v<T>) {
         if (has_ && other.has_) {
             data_.value = other.data_.value;
         } else if (other.has_) {
@@ -92,7 +133,8 @@ public:
         }
         return *this;
     }
-    constexpr optional& operator=(optional&& other) requires (!std::is_trivially_copyable_v<T>) {
+    constexpr optional& operator=(optional&& other)
+        requires movable<T> && (!std::is_trivially_copyable_v<T>) {
         if (has_ && other.has_) {
             data_.value = std::move(other.data_.value);
         } else if (other.has_) {
@@ -104,34 +146,70 @@ public:
         return *this;
     }
 
+    constexpr optional& operator=(nullopt_t none) {
+        reset();
+        return *this;
+    }
+    /// A new value, assigned to the one there is, if there is one.
+    template <typename U>
+        requires (!std::same_as<remove_cvref_t<U>, optional>) && std::convertible_to<U, T> &&
+                 assignable_from<T&, U>
+    constexpr optional& operator=(U&& value) {
+        if (has_) {
+            data_.value = std::forward<U>(value);
+        } else {
+            std::construct_at(&data_.value, std::forward<U>(value));
+            has_ = true;
+        }
+        return *this;
+    }
+
     constexpr bool has_value() const { return has_; }
     constexpr operator bool() const { return has_; }
 
     // Like '*' on a pointer, these do not check: asking an empty optional
     // for its value this way is the caller's mistake.
-    constexpr T& operator*() { return data_.value; }
-    constexpr const T& operator*() const { return data_.value; }
+    constexpr T& operator*() & { return data_.value; }
+    constexpr const T& operator*() const& { return data_.value; }
+    constexpr T&& operator*() && { return std::move(data_.value); }
     constexpr T* operator->() { return &data_.value; }
     constexpr const T* operator->() const { return &data_.value; }
 
     // These check, and stop the program if there is no value.
-    constexpr T& value(source_location at = source_location::current()) {
+    constexpr T& value(source_location at = source_location::current()) & {
         if (!has_) {
             fail(c"std::optional: value() of an optional that is empty\n", 52, at);
         }
         return data_.value;
     }
-    constexpr const T& value(source_location at = source_location::current()) const {
+    constexpr const T& value(source_location at = source_location::current()) const& {
         if (!has_) {
             fail(c"std::optional: value() of an optional that is empty\n", 52, at);
         }
         return data_.value;
     }
-    constexpr T value_or(const T& fallback) const {
+    constexpr T&& value(source_location at = source_location::current()) && {
+        if (!has_) {
+            fail(c"std::optional: value() of an optional that is empty\n", 52, at);
+        }
+        return std::move(data_.value);
+    }
+    /// The value, or fallback if there is none.
+    template <typename U>
+        requires std::convertible_to<U, T>
+    constexpr T value_or(U&& fallback) const& {
         if (has_) {
             return data_.value;
         }
-        return fallback;
+        return std::forward<U>(fallback);
+    }
+    template <typename U>
+        requires std::convertible_to<U, T>
+    constexpr T value_or(U&& fallback) && {
+        if (has_) {
+            return std::move(data_.value);
+        }
+        return std::forward<U>(fallback);
     }
 
     constexpr void reset() {
@@ -150,6 +228,20 @@ public:
         return data_.value;
     }
 
+    constexpr void swap(optional& other) {
+        if (has_ && other.has_) {
+            std::swap(data_.value, other.data_.value);
+        } else if (has_) {
+            other.emplace(std::move(data_.value));
+            reset();
+        } else if (other.has_) {
+            emplace(std::move(other.data_.value));
+            other.reset();
+        }
+    }
+
+    /// Whether there is no value: also for a T without an '=='.
+    constexpr bool operator==(nullopt_t none) const { return !has_; }
     constexpr bool operator==(const optional& other) const requires equality_comparable<T> {
         if (has_ != other.has_) {
             return false;
@@ -252,4 +344,13 @@ public:
 private:
     optional_storage<T> data_;
     bool has_;
+};
+
+/// The hash of the value, or a number of its own for an empty one.
+template <typename T>
+struct hash<optional<T>> {
+    size_t operator()(const optional<T>& o) const
+        requires hashable_<T> {
+        return o.has_value() ? hash<T>{}(*o) : 0x656d707479;
+    }
 };

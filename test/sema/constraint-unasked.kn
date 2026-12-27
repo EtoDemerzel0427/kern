@@ -1,0 +1,23 @@
+// The constraint of an overload that does not take the arguments is not
+// asked (spec §8.7), so what is reported is the overload that does.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct Big {
+    int32_t v;
+    Big(std::string s, int32_t v) : v{v} {}
+};
+template <typename T>
+struct Box {
+    void f(const Big& b) requires (sizeof(T) == 4) {}
+    void f(int32_t x) requires (sizeof(T) == 8) {}
+    void g(const Big& b) requires (sizeof(T) == 4) {}
+};
+int32_t main() {
+    Box<int32_t> q{};
+    int32_t x = 1;
+    q.f(x);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: 'f' cannot be called: its constraint is not satisfied: '(sizeof(T) == 8)' is false
+    q.g(x);
+    // CHECK-DAG: :[[@LINE-1]]:9: error: cannot pass a value of type 'int32_t' to a parameter of type 'Big'
+    return 0;
+}

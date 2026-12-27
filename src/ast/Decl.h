@@ -755,6 +755,8 @@ public:
   /// Marked 'implicit' (spec §5.2): a constructor with one parameter, or
   /// a conversion operator, that converts without being asked.
   bool isConverting() const { return IsConverting; }
+  /// Whether it decides how objects of its class are copied or destroyed.
+  bool isSpecialMember() const;
   /// "constexpr int f()": the function may be called where a constant is
   /// needed (spec §10). Its body is kept in a module that is only read for
   /// its declarations, since another module may run it.

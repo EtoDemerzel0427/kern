@@ -113,3 +113,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [except] 第 14 章（异常；Kern 用 `std::expected` 和 `try` 代替） | `docs/audit/except.md` | `test/audit/except.kn`，C++ 的在 `test/audit/Inputs/except.cpp` | 2026-12-26 |
 | [cpp] 第 15 章（预处理；Kern 没有，审的是代替它的写法），核心语言到此审完 | `docs/audit/cpp.md` | `test/audit/cpp.kn`，C++ 的在 `test/audit/Inputs/cpp.cpp` | 2026-12-26 |
 | 标准库：[support] 第 17 章里有的（`numeric_limits`、`exit`、`source_location`、`initializer_list`、比较的结果类型）、[concepts] 第 18 章、[meta] 第 21 章 | `docs/audit/lib.support.md` | `test/audit/lib-support.kn`，C++ 的在 `test/audit/Inputs/lib-support.cpp` | 2026-12-26 |
+| 标准库：[mem] 第 20 章里有的（`unique_ptr`）、[utilities] 第 22 章前半（`pair`、`tuple`、`optional`、`variant`、`expected`、`function`、`hash`、`exchange` 这些小函数） | `docs/audit/lib.utility.md` | `test/audit/lib-utility.kn`，C++ 的在 `test/audit/Inputs/lib-utility.cpp` | 2026-12-26 |

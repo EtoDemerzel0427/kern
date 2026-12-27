@@ -216,7 +216,7 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
 
 都不影响这个里程碑，写在 spec 各节的"没有"里：
 
-- `std::tie`、`std::forward_as_tuple`：类可以有引用成员以后能写了，还要 `tuple` 能从别的 `tuple` 赋值。
+- `std::tie`、`std::forward_as_tuple`：审标准库时加上了（2026-12-26，`docs/audit/lib.utility.md`）。
 - 树形的有序容器：频繁插入又要按顺序遍历的程序，`flat_map` 和 `unordered_map` 都不合适。
 - 范围里排除的那些：`from_chars`、`deque`、`list`、ranges 的 views、`chrono`、线程和原子操作、随机数、数学函数。
 

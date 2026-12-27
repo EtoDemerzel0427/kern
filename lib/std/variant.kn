@@ -205,7 +205,7 @@ template <typename U>
 concept in_place_tagged_ = requires(in_place_tag_<remove_cvref_t<U>> t) { t.is_tag; };
 
 export template <typename... Ts>
-    requires (sizeof...(Ts) > 0)
+    requires (sizeof...(Ts) > 0) && (held_<Ts> && ...)
 class variant {
     template <size_t I, typename... Us>
     friend constexpr Us...[I]& variant_alt_(variant<Us...>& v);
@@ -251,7 +251,7 @@ public:
     }
 
     constexpr variant(const variant& other)
-        requires (!(std::is_trivially_copyable_v<Ts> && ...))
+        requires (copy_constructible<Ts> && ...) && (!(std::is_trivially_copyable_v<Ts> && ...))
         : index_{other.index_} {
         with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
             std::construct_at(&data_.alts...[decltype(i)::value],
@@ -259,7 +259,7 @@ public:
         });
     }
     constexpr variant(variant&& other)
-        requires (!(std::is_trivially_copyable_v<Ts> && ...))
+        requires (move_constructible<Ts> && ...) && (!(std::is_trivially_copyable_v<Ts> && ...))
         : index_{other.index_} {
         with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
             std::construct_at(&data_.alts...[decltype(i)::value],
@@ -273,7 +273,7 @@ public:
     // Assignment keeps the alternative when it is the same, and assigns
     // to it; otherwise the old one is destroyed and the new one made.
     constexpr variant& operator=(const variant& other)
-        requires (!(std::is_trivially_copyable_v<Ts> && ...)) {
+        requires (copyable<Ts> && ...) && (!(std::is_trivially_copyable_v<Ts> && ...)) {
         if (index_ == other.index_) {
             with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
                 data_.alts...[decltype(i)::value] = other.data_.alts...[decltype(i)::value];
@@ -289,7 +289,7 @@ public:
         return *this;
     }
     constexpr variant& operator=(variant&& other)
-        requires (!(std::is_trivially_copyable_v<Ts> && ...)) {
+        requires (movable<Ts> && ...) && (!(std::is_trivially_copyable_v<Ts> && ...)) {
         if (index_ == other.index_) {
             with_index_<void, sizeof...(Ts)>(index_, [&](auto i) {
                 data_.alts...[decltype(i)::value] = std::move(other.data_.alts...[decltype(i)::value]);
@@ -608,8 +608,6 @@ constexpr R visit(F&& f, Vs&&... vs) {
 
 /// hash of the alternative's value, mixed with the index: a variant of
 /// int32_t and int64_t holding 0 hashes differently as each.
-template <typename T>
-concept hashable_ = requires(const T& value) { hash<T>{}(value); };
 template <typename... Ts>
 struct hash<variant<Ts...>> {
     size_t operator()(const variant<Ts...>& v) const

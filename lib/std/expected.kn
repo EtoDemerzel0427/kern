@@ -8,12 +8,27 @@ class unexpected {
 public:
     constexpr unexpected(const E& error) : error_{error} {}
     constexpr unexpected(E&& error) : error_{std::move(error)} {}
-    constexpr E& error() { return error_; }
-    constexpr const E& error() const { return error_; }
+    /// The error made from args right where it stays.
+    template <typename... Args>
+        requires constructible_from<E, Args...>
+    constexpr unexpected(in_place_t tag, Args&&... args) : error_{E(std::forward<Args>(args)...)} {}
+
+    constexpr E& error() & { return error_; }
+    constexpr const E& error() const& { return error_; }
+    constexpr E&& error() && { return std::move(error_); }
+    constexpr void swap(unexpected& other) { std::swap(error_, other.error_); }
+    constexpr bool operator==(const unexpected& other) const requires equality_comparable<E> {
+        return error_ == other.error_;
+    }
 
 private:
     E error_;
 };
+
+/// Says that a constructor makes the error of an expected, from the
+/// arguments after it: "std::expected<Config, string> c{std::unexpect, 3, 'x'};".
+export struct unexpect_t {};
+export constexpr unexpect_t unexpect{};
 
 // Room for a T or an E; has_ of expected says which one is there.
 template <typename T, typename E>
@@ -51,7 +66,18 @@ constexpr auto expected_from_(F&& f, Vs&&... value) {
     }
 }
 
+/// expected<T, E> is not made from an expected<U, G> by making a T from
+/// the whole of it: see takes_optional_.
+template <typename T, typename U, typename G>
+concept takes_expected_ =
+    std::convertible_to<const expected<U, G>&, T> || std::convertible_to<expected<U, G>, T>;
+
+/// Both are plain bytes, and so is an expected of the two.
+template <typename T, typename E>
+concept both_plain_ = std::is_trivially_copyable_v<T> && std::is_trivially_copyable_v<E>;
+
 export template <typename T, typename E>
+    requires (held_<T> || is_void_v<T>) && held_<E>
 class [[nodiscard]] expected {
 public:
     /// The member types C++ code expects of it.
@@ -69,14 +95,71 @@ public:
     implicit constexpr expected(U&& value) : has_{true} {
         std::construct_at(&data_.value, std::forward<U>(value));
     }
-    implicit constexpr expected(const unexpected<E>& failure) : has_{false} {
+    // From a value T has a constructor for that is not implicit: neither
+    // is this.
+    template <typename U>
+        requires (!std::convertible_to<U, T>) && (!std::same_as<remove_cvref_t<U>, expected>) &&
+                 (!std::same_as<remove_cvref_t<U>, in_place_t>) && constructible_from<T, U>
+    constexpr expected(U&& value) : has_{true} {
+        std::construct_at(&data_.value, std::forward<U>(value));
+    }
+    /// The value T has without being told one.
+    constexpr expected() requires default_initializable<T> : has_{true} {
+        std::construct_at(&data_.value);
+    }
+    /// The value, or the error, made from args right where it stays.
+    template <typename... Args>
+        requires constructible_from<T, Args...>
+    constexpr expected(in_place_t tag, Args&&... args) : has_{true} {
+        std::construct_at(&data_.value, std::forward<Args>(args)...);
+    }
+    template <typename... Args>
+        requires constructible_from<E, Args...>
+    constexpr expected(unexpect_t tag, Args&&... args) : has_{false} {
+        std::construct_at(&data_.error, std::forward<Args>(args)...);
+    }
+    /// The error, or one that converts to E.
+    template <typename G>
+        requires std::convertible_to<const G&, E>
+    implicit constexpr expected(const unexpected<G>& failure) : has_{false} {
         std::construct_at(&data_.error, failure.error());
     }
+    /// The one that 'try' uses (spec §9).
     implicit constexpr expected(unexpected<E>&& failure) : has_{false} {
         std::construct_at(&data_.error, std::move(failure.error()));
     }
+    template <typename G>
+        requires std::convertible_to<G, E>
+    implicit constexpr expected(unexpected<G>&& failure) : has_{false} {
+        std::construct_at(&data_.error, std::move(failure).error());
+    }
+    /// From an expected whose value and error convert to T and E.
+    template <typename U, typename G>
+        requires (!(std::same_as<U, T> && std::same_as<G, E>)) &&
+                 convertible_values_<const U&, T, const G&, E> && (!takes_expected_<T, U, G>)
+    implicit constexpr expected(const expected<U, G>& other) : has_{other.has_value()} {
+        if (has_) {
+            std::construct_at(&data_.value, *other);
+        } else {
+            std::construct_at(&data_.error, other.error());
+        }
+    }
+    template <typename U, typename G>
+        requires (!(std::same_as<U, T> && std::same_as<G, E>)) &&
+                 convertible_values_<U, T, G, E> && (!takes_expected_<T, U, G>)
+    implicit constexpr expected(expected<U, G>&& other) : has_{other.has_value()} {
+        if (has_) {
+            std::construct_at(&data_.value, *std::move(other));
+        } else {
+            std::construct_at(&data_.error, std::move(other).error());
+        }
+    }
+
+    // As in optional: copying, moving and destroying are the compiler's
+    // when T and E are both plain bytes, and are not there for a T or an
+    // E that does not have them.
     constexpr expected(const expected& other)
-        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>)
+        requires copy_constructible<T> && copy_constructible<E> && (!both_plain_<T, E>)
         : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, other.data_.value);
@@ -85,7 +168,7 @@ public:
         }
     }
     constexpr expected(expected&& other)
-        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>)
+        requires move_constructible<T> && move_constructible<E> && (!both_plain_<T, E>)
         : has_{other.has_} {
         if (has_) {
             std::construct_at(&data_.value, std::move(other.data_.value));
@@ -93,75 +176,145 @@ public:
             std::construct_at(&data_.error, std::move(other.data_.error));
         }
     }
-    constexpr ~expected()
-        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>) {
+    constexpr ~expected() requires (!both_plain_<T, E>) {
         destroy();
     }
 
-    // As in optional: copying, moving and destroying are the compiler's
-    // when T and E are both plain bytes.
-    //
-    // Kern has no exceptions, so nothing can go wrong between giving up
-    // the old content and making the new one.
+    // Assigns to what is there if the new one is of the same kind, the
+    // value or the error. Otherwise the old one goes and the new one is
+    // made: Kern has no exceptions, so nothing can go wrong in between.
     constexpr expected& operator=(const expected& other)
-        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>) {
-        if (this != &other) {
-            destroy();
-            has_ = other.has_;
-            if (has_) {
-                std::construct_at(&data_.value, other.data_.value);
-            } else {
-                std::construct_at(&data_.error, other.data_.error);
-            }
+        requires copyable<T> && copyable<E> && (!both_plain_<T, E>) {
+        if (other.has_) {
+            set_value(other.data_.value);
+        } else {
+            set_error(other.data_.error);
         }
         return *this;
     }
     constexpr expected& operator=(expected&& other)
-        requires (!std::is_trivially_copyable_v<T> || !std::is_trivially_copyable_v<E>) {
-        if (this != &other) {
-            destroy();
-            has_ = other.has_;
-            if (has_) {
-                std::construct_at(&data_.value, std::move(other.data_.value));
-            } else {
-                std::construct_at(&data_.error, std::move(other.data_.error));
-            }
+        requires movable<T> && movable<E> && (!both_plain_<T, E>) {
+        if (other.has_) {
+            set_value(std::move(other.data_.value));
+        } else {
+            set_error(std::move(other.data_.error));
         }
         return *this;
+    }
+    template <typename U>
+        requires (!std::same_as<remove_cvref_t<U>, expected>) && std::convertible_to<U, T> &&
+                 assignable_from<T&, U>
+    constexpr expected& operator=(U&& value) {
+        set_value(std::forward<U>(value));
+        return *this;
+    }
+    template <typename G>
+        requires std::convertible_to<const G&, E> && assignable_from<E&, const G&>
+    constexpr expected& operator=(const unexpected<G>& failure) {
+        set_error(failure.error());
+        return *this;
+    }
+    template <typename G>
+        requires std::convertible_to<G, E> && assignable_from<E&, G>
+    constexpr expected& operator=(unexpected<G>&& failure) {
+        set_error(std::move(failure).error());
+        return *this;
+    }
+
+    /// Makes the value from args in place, after destroying what there
+    /// was. The answer is the new value.
+    template <typename... Args>
+        requires constructible_from<T, Args...>
+    constexpr T& emplace(Args&&... args) {
+        destroy();
+        std::construct_at(&data_.value, std::forward<Args>(args)...);
+        has_ = true;
+        return data_.value;
+    }
+
+    constexpr void swap(expected& other) {
+        if (has_ && other.has_) {
+            std::swap(data_.value, other.data_.value);
+        } else if (!has_ && !other.has_) {
+            std::swap(data_.error, other.data_.error);
+        } else if (has_) {
+            E error = std::move(other.data_.error);
+            other.set_value(std::move(data_.value));
+            set_error(std::move(error));
+        } else {
+            other.swap(*this);
+        }
     }
 
     constexpr bool has_value() const { return has_; }
     constexpr operator bool() const { return has_; }
 
     // Like '*' on a pointer, these do not check which of the two is there.
-    constexpr T& operator*() { return data_.value; }
-    constexpr const T& operator*() const { return data_.value; }
+    constexpr T& operator*() & { return data_.value; }
+    constexpr const T& operator*() const& { return data_.value; }
+    constexpr T&& operator*() && { return std::move(data_.value); }
     constexpr T* operator->() { return &data_.value; }
     constexpr const T* operator->() const { return &data_.value; }
-    constexpr E& error() { return data_.error; }
-    constexpr const E& error() const { return data_.error; }
+    constexpr E& error() & { return data_.error; }
+    constexpr const E& error() const& { return data_.error; }
+    constexpr E&& error() && { return std::move(data_.error); }
 
     // These check, and stop the program if there is an error instead.
-    constexpr T& value(source_location at = source_location::current()) {
+    constexpr T& value(source_location at = source_location::current()) & {
         if (!has_) {
             fail(c"std::expected: value() of an expected that holds an error\n", 58, at);
         }
         return data_.value;
     }
-    constexpr const T& value(source_location at = source_location::current()) const {
+    constexpr const T& value(source_location at = source_location::current()) const& {
         if (!has_) {
             fail(c"std::expected: value() of an expected that holds an error\n", 58, at);
         }
         return data_.value;
     }
-    constexpr T value_or(const T& fallback) const {
+    constexpr T&& value(source_location at = source_location::current()) && {
+        if (!has_) {
+            fail(c"std::expected: value() of an expected that holds an error\n", 58, at);
+        }
+        return std::move(data_.value);
+    }
+    /// The value, or fallback if there is an error.
+    template <typename U>
+        requires std::convertible_to<U, T>
+    constexpr T value_or(U&& fallback) const& {
         if (has_) {
             return data_.value;
         }
-        return fallback;
+        return std::forward<U>(fallback);
+    }
+    template <typename U>
+        requires std::convertible_to<U, T>
+    constexpr T value_or(U&& fallback) && {
+        if (has_) {
+            return std::move(data_.value);
+        }
+        return std::forward<U>(fallback);
+    }
+    /// The error, or fallback if there is a value.
+    template <typename G>
+        requires std::convertible_to<G, E>
+    constexpr E error_or(G&& fallback) const& {
+        if (has_) {
+            return std::forward<G>(fallback);
+        }
+        return data_.error;
+    }
+    template <typename G>
+        requires std::convertible_to<G, E>
+    constexpr E error_or(G&& fallback) && {
+        if (has_) {
+            return std::forward<G>(fallback);
+        }
+        return std::move(data_.error);
     }
 
-    constexpr bool operator==(const expected& other) const {
+    constexpr bool operator==(const expected& other) const
+        requires equality_comparable<T> && equality_comparable<E> {
         if (has_ != other.has_) {
             return false;
         }
@@ -301,6 +454,26 @@ public:
     }
 
 private:
+    template <typename U>
+    constexpr void set_value(U&& value) {
+        if (has_) {
+            data_.value = std::forward<U>(value);
+        } else {
+            std::destroy_at(&data_.error);
+            std::construct_at(&data_.value, std::forward<U>(value));
+            has_ = true;
+        }
+    }
+    template <typename G>
+    constexpr void set_error(G&& error) {
+        if (has_) {
+            std::destroy_at(&data_.value);
+            std::construct_at(&data_.error, std::forward<G>(error));
+            has_ = false;
+        } else {
+            data_.error = std::forward<G>(error);
+        }
+    }
     constexpr void destroy() {
         if (has_) {
             std::destroy_at(&data_.value);
@@ -326,27 +499,63 @@ struct no_value_ {
 /// "expected<void, E>{}", or from an unexpected.
 template <typename E>
 class [[nodiscard]] expected<void, E> {
+    template <typename T, typename G>
+        requires (held_<T> || is_void_v<T>) && held_<G>
+    friend class expected;
+
 public:
     using value_type = void;
     using error_type = E;
     using unexpected_type = unexpected<E>;
     constexpr expected() : all_{no_value_{}} {}
-    implicit constexpr expected(const unexpected<E>& failure) : all_{failure} {}
+    constexpr expected(in_place_t tag) : all_{no_value_{}} {}
+    template <typename... Args>
+        requires constructible_from<E, Args...>
+    constexpr expected(unexpect_t tag, Args&&... args) : all_{tag, std::forward<Args>(args)...} {}
+    template <typename G>
+        requires std::convertible_to<const G&, E>
+    implicit constexpr expected(const unexpected<G>& failure) : all_{failure} {}
+    /// The one that 'try' uses (spec §9).
     implicit constexpr expected(unexpected<E>&& failure) : all_{std::move(failure)} {}
+    template <typename G>
+        requires std::convertible_to<G, E>
+    implicit constexpr expected(unexpected<G>&& failure) : all_{std::move(failure)} {}
+    /// From an expected<void, G> whose error converts to E.
+    template <typename G>
+        requires (!std::same_as<G, E>) && std::convertible_to<const G&, E>
+    implicit constexpr expected(const expected<void, G>& other) : all_{other.all_} {}
+    template <typename G>
+        requires (!std::same_as<G, E>) && std::convertible_to<G, E>
+    implicit constexpr expected(expected<void, G>&& other) : all_{std::move(other.all_)} {}
 
     constexpr bool has_value() const { return all_.has_value(); }
     constexpr operator bool() const { return all_.has_value(); }
     constexpr void operator*() const {}
-    constexpr E& error() { return all_.error(); }
-    constexpr const E& error() const { return all_.error(); }
+    constexpr E& error() & { return all_.error(); }
+    constexpr const E& error() const& { return all_.error(); }
+    constexpr E&& error() && { return std::move(all_).error(); }
+    /// The error, or fallback if there is none.
+    template <typename G>
+        requires std::convertible_to<G, E>
+    constexpr E error_or(G&& fallback) const& {
+        return all_.error_or(std::forward<G>(fallback));
+    }
+    template <typename G>
+        requires std::convertible_to<G, E>
+    constexpr E error_or(G&& fallback) && {
+        return std::move(all_).error_or(std::forward<G>(fallback));
+    }
     /// Stops the program if there is an error.
     constexpr void value(source_location at = source_location::current()) const {
         void(all_.value(at));
     }
     /// Forgets the error, if there is one.
-    constexpr void emplace() { all_ = expected<no_value_, E>{no_value_{}}; }
+    constexpr void emplace() { all_.emplace(); }
+    constexpr void swap(expected& other) { all_.swap(other.all_); }
 
-    constexpr bool operator==(const expected& other) const { return all_ == other.all_; }
+    constexpr bool operator==(const expected& other) const requires equality_comparable<E> {
+        return all_ == other.all_;
+    }
 
     // As in the other expected; the function is called without an argument
     // where that one gives it the value.

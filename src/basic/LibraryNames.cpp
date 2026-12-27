@@ -1,0 +1,76 @@
+#include "basic/LibraryNames.h"
+
+#include "llvm/ADT/StringSwitch.h"
+
+/// Functions and the classes that go with them.
+static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
+  return llvm::StringSwitch<llvm::StringRef>(Name)
+      .Case("terminate",
+            "; Kern has no exceptions, 'std::abort' stops the program")
+      .Case("make_optional",
+            "; write 'std::optional{value}', or 'std::optional<T>"
+            "{std::in_place, ...}' to make the T right there")
+      .Cases({"bind", "bind_front", "bind_back", "not_fn", "mem_fn"},
+             "; write a lambda")
+      .Case("invoke", "; call it, 'f(...)': there are no pointers to members")
+      .Cases({"ref", "cref", "reference_wrapper"},
+             "; take a pointer, or capture it in a lambda by reference")
+      .Case("addressof", "; write '&', which no class can change")
+      .Cases({"shared_ptr", "weak_ptr", "make_shared", "allocate_shared",
+              "enable_shared_from_this"},
+             "; an object has one owner, a 'std::unique_ptr', and the others "
+             "have pointers to it")
+      .Case("make_unique_for_overwrite",
+            "; write 'std::make_unique', every object starts with a value")
+      .Case("move_only_function",
+            "; take the function as a template parameter: a "
+            "'std::function' has to be able to copy it")
+      .Case("unreachable", "; 'std::panic' says that the program got to where "
+                           "it should not")
+      .Cases({"cmp_equal", "cmp_not_equal", "cmp_less", "cmp_greater",
+              "cmp_less_equal", "cmp_greater_equal"},
+             "; numbers of different types do not compare, so convert one, "
+             "after 'std::in_range' if it may not fit")
+      .Default("");
+}
+
+std::string kern::insteadOfStdName(llvm::StringRef Name) {
+  if (llvm::StringRef Found = insteadOfFunction(Name); !Found.empty())
+    return Found.str();
+  if (Name == "enable_if" || Name == "enable_if_t" || Name == "void_t")
+    return "; a template says what it needs with 'requires'";
+  if (Name == "integral_constant" || Name == "bool_constant" ||
+      Name == "true_type" || Name == "false_type")
+    return "; write a 'constexpr' variable, or a variable template";
+  if (Name == "weak_ordering")
+    return "; '<=>' gives a 'std::strong_ordering', or for floating-point "
+           "numbers a 'std::partial_ordering'";
+  if (Name == "byte")
+    return "; write 'uint8_t'";
+  if (Name == "remove_cv" || Name == "remove_cv_t")
+    return "; write 'std::remove_const_t'";
+  if (Name == "decay" || Name == "decay_t")
+    return "; write 'std::remove_cvref_t'";
+  if (!Name.consume_front("is_"))
+    return "";
+  bool IsValue = Name.consume_back("_v");
+  llvm::StringRef Concept =
+      llvm::StringSwitch<llvm::StringRef>(Name)
+          .Cases({"integral", "floating_point", "constructible",
+                  "copy_constructible", "move_constructible", "destructible",
+                  "swappable", "invocable"},
+                 Name == "constructible" ? "constructible_from" : Name)
+          .Case("signed", "signed_integral")
+          .Case("unsigned", "unsigned_integral")
+          .Case("convertible", "convertible_to")
+          .Case("default_constructible", "default_initializable")
+          .Case("assignable", "assignable_from")
+          .Case("copy_assignable", "assignable_from<T&, const T&>")
+          .Case("move_assignable", "assignable_from<T&, T>")
+          .Default("");
+  if (!Concept.empty())
+    return "; it is the concept 'std::" + Concept.str() + "'";
+  if (Name.starts_with("nothrow_"))
+    return "; no function can throw";
+  return IsValue ? "" : "; write 'std::is_" + Name.str() + "_v'";
+}

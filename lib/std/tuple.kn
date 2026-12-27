@@ -9,16 +9,16 @@
 // class as in C++, reads them.
 //
 // Differences from C++:
-// - No std::tie and std::forward_as_tuple yet. tie also needs assignment
-//   from another tuple type, which writes through the references.
-// - No structured bindings ("auto [a, b] = t;"): the language does not
-//   have them yet (spec §8.5).
-// - No constructors from other tuple types or from a pair, and no
-//   tuple_cat: an aggregate has no constructors, and adding them would
-//   lose building the elements in place.
-// - (Not a difference.) Elements compare with '<=>': C++ falls back to
-//   '<' for a type without '<=>', and in Kern every type with '<' has it
-//   from '<=>' (spec §5.6), so the results are the same.
+// - A tuple is made from another type of tuple, or a pair, by a conversion
+//   operator of that one, not by a constructor: an aggregate has none, and
+//   adding them would lose building the elements in place. It has to be an
+//   implicit conversion of each element.
+// - "std::tuple<int32_t&>" cannot be assigned from another one of the same
+//   type (from tuples of other types it can, which is what tie is for).
+//
+// Elements compare with '<=>' only. C++ falls back to '<' for a type without
+// '<=>'; in Kern every type with '<' has it from '<=>' (spec §5.6), so the
+// results are the same.
 
 /// The number of elements of a tuple-like type: tuple_size<T>::value.
 export template <typename T>
@@ -30,6 +30,10 @@ struct tuple_size<tuple<Ts...>> {
 template <typename A, typename B>
 struct tuple_size<pair<A, B>> {
     static constexpr size_t value = 2;
+};
+template <typename T, size_t N>
+struct tuple_size<array<T, N>> {
+    static constexpr size_t value = N;
 };
 template <typename T>
 struct tuple_size<const T> {
@@ -53,6 +57,15 @@ template <typename A, typename B>
 struct tuple_element<1, pair<A, B>> {
     using type = B;
 };
+template <size_t I, typename T, size_t N>
+    requires (I < N)
+struct tuple_element<I, array<T, N>> {
+    using type = T;
+};
+template <size_t I, typename T>
+struct tuple_element<I, const T> {
+    using type = const typename tuple_element<I, T>::type;
+};
 export template <size_t I, typename T>
 using tuple_element_t = typename tuple_element<I, T>::type;
 
@@ -71,12 +84,94 @@ struct tuple {
         (compare_member_(r, elems, other.elems) && ...);
         return r;
     }
+
+    /// The tuple of other types the elements convert to.
+    template <typename... Us>
+        requires convertible_elements_<tuple<const Ts&...>, tuple<Us...>>
+    implicit constexpr operator tuple<Us...>() const& {
+        return tuple<Us...>{elems...};
+    }
+    template <typename... Us>
+        requires convertible_elements_<tuple<Ts...>, tuple<Us...>>
+    implicit constexpr operator tuple<Us...>() && {
+        return tuple<Us...>{std::forward<Ts>(elems)...};
+    }
+
+    /// Assigns each element. To a tuple of references, as tie makes, that
+    /// is to what they refer to.
+    template <typename... Us>
+        requires assignable_elements_<tuple<Ts...>, tuple<const Us&...>>
+    constexpr tuple& operator=(const tuple<Us...>& other) {
+        ((elems = other.elems), ...);
+        return *this;
+    }
+    template <typename... Us>
+        requires assignable_elements_<tuple<Ts...>, tuple<Us...>>
+    constexpr tuple& operator=(tuple<Us...>&& other) {
+        ((elems = std::forward<Us>(other.elems)), ...);
+        return *this;
+    }
+    template <typename U, typename V>
+        requires assignable_elements_<tuple<Ts...>, tuple<const U&, const V&>>
+    constexpr tuple& operator=(const pair<U, V>& other) {
+        elems...[0] = other.first;
+        elems...[1] = other.second;
+        return *this;
+    }
+    template <typename U, typename V>
+        requires assignable_elements_<tuple<Ts...>, tuple<U, V>>
+    constexpr tuple& operator=(pair<U, V>&& other) {
+        elems...[0] = std::forward<U>(other.first);
+        elems...[1] = std::forward<V>(other.second);
+        return *this;
+    }
+
+    constexpr void swap(tuple& other) { (std::swap(elems, other.elems), ...); }
 };
+
+// Whether two tuples have equally many elements, and each of the first
+// converts to, or takes, the one of the second in its place.
+template <typename From, typename To>
+constexpr bool converts_each_ = false;
+template <typename... Ts, typename... Us>
+    requires (sizeof...(Ts) == sizeof...(Us))
+constexpr bool converts_each_<tuple<Ts...>, tuple<Us...>> = (std::convertible_to<Ts, Us> && ...);
+template <typename From, typename To>
+concept convertible_elements_ = converts_each_<From, To>;
+template <typename To, typename From>
+constexpr bool assigns_each_ = false;
+template <typename... Ts, typename... Us>
+    requires (sizeof...(Ts) == sizeof...(Us))
+constexpr bool assigns_each_<tuple<Ts...>, tuple<Us...>> = (assignable_from<Ts&, Us> && ...);
+template <typename To, typename From>
+concept assignable_elements_ = assigns_each_<To, From>;
 
 /// A tuple of the values, by value.
 export template <typename... Ts>
 constexpr tuple<Ts...> make_tuple(Ts... values) {
     return tuple<Ts...>{std::move(values)...};
+}
+
+/// A tuple of references to the variables, to assign them all at once:
+/// "std::tie(it, inserted) = m.insert(k, v);". New variables are declared
+/// with "auto [it, inserted] = ..." instead (spec §3.5).
+export template <typename... Ts>
+constexpr tuple<Ts&...> tie(Ts&... variables) {
+    return tuple<Ts&...>{variables...};
+}
+/// Takes any value and does nothing with it: the place in a tie of an
+/// element that is not wanted.
+struct ignore_ {
+    template <typename T>
+    constexpr const ignore_& operator=(const T& value) const { return *this; }
+};
+export constexpr ignore_ ignore{};
+
+/// A tuple of references to the arguments, to hand them on. A temporary
+/// among them is gone when the statement ends.
+export template <typename... Ts>
+constexpr tuple<Ts&&...> forward_as_tuple(Ts&&... values) {
+    return tuple<Ts&&...>{std::forward<Ts>(values)...};
 }
 
 //===--- get ------------------------------------------------------------------===//
@@ -92,7 +187,8 @@ constexpr const Ts...[I]& get(const tuple<Ts...>& t) {
 }
 export template <size_t I, typename... Ts>
 constexpr Ts...[I]&& get(tuple<Ts...>&& t) {
-    return std::move(t.elems...[I]);
+    // Not std::move: an element that is a reference is not given up.
+    return std::forward<Ts...[I]>(t.elems...[I]);
 }
 
 /// How many of Ts are T, and where the last one is.
@@ -130,7 +226,7 @@ constexpr const T& get(const tuple<Ts...>& t) {
 export template <typename T, typename... Ts>
     requires once_among_<T, Ts...>
 constexpr T&& get(tuple<Ts...>&& t) {
-    return std::move(t.elems...[index_of_<T, Ts...>()]);
+    return std::forward<T>(t.elems...[index_of_<T, Ts...>()]);
 }
 
 /// first and second, as elements 0 and 1.
@@ -156,22 +252,109 @@ export template <size_t I, typename A, typename B>
     requires (I < 2)
 constexpr tuple_element_t<I, pair<A, B>>&& get(pair<A, B>&& p) {
     if constexpr (I == 0) {
-        return std::move(p.first);
+        return std::forward<A>(p.first);
     } else {
-        return std::move(p.second);
+        return std::forward<B>(p.second);
     }
 }
 
+/// The one of type T: the two have to be of different types.
+export template <typename T, typename A, typename B>
+    requires once_among_<T, A, B>
+constexpr T& get(pair<A, B>& p) {
+    return std::get<index_of_<T, A, B>()>(p);
+}
+export template <typename T, typename A, typename B>
+    requires once_among_<T, A, B>
+constexpr const T& get(const pair<A, B>& p) {
+    return std::get<index_of_<T, A, B>()>(p);
+}
+export template <typename T, typename A, typename B>
+    requires once_among_<T, A, B>
+constexpr T&& get(pair<A, B>&& p) {
+    return std::get<index_of_<T, A, B>()>(std::move(p));
+}
+
+/// Element I of an array, with I checked while compiling.
+export template <size_t I, typename T, size_t N>
+    requires (I < N)
+constexpr T& get(array<T, N>& a) {
+    return a.unchecked(I);
+}
+export template <size_t I, typename T, size_t N>
+    requires (I < N)
+constexpr const T& get(const array<T, N>& a) {
+    return a.unchecked(I);
+}
+export template <size_t I, typename T, size_t N>
+    requires (I < N)
+constexpr T&& get(array<T, N>&& a) {
+    return std::move(a.unchecked(I));
+}
+
+//===--- All the elements at once --------------------------------------------===//
+
+/// A tuple, a pair or an array.
+template <typename T>
+concept tuple_like_ = requires { tuple_size<remove_cvref_t<T>>::value; };
+template <typename T>
+using indexes_of_ = make_index_sequence<tuple_size_v<remove_cvref_t<T>>>;
+
+template <typename F, typename T, size_t... Is>
+constexpr decltype(auto) apply_(F&& f, T&& t, index_sequence<Is...> indexes) {
+    return std::forward<F>(f)(std::get<Is>(std::forward<T>(t))...);
+}
 /// f called with the elements of t.
-export template <typename F, typename... Ts>
-constexpr decltype(auto) apply(F&& f, tuple<Ts...>& t) {
-    return std::forward<F>(f)(t.elems...);
+export template <typename F, tuple_like_ T>
+constexpr decltype(auto) apply(F&& f, T&& t) {
+    return apply_(std::forward<F>(f), std::forward<T>(t), indexes_of_<T>{});
 }
-export template <typename F, typename... Ts>
-constexpr decltype(auto) apply(F&& f, const tuple<Ts...>& t) {
-    return std::forward<F>(f)(t.elems...);
+
+template <typename R, typename T, size_t... Is>
+constexpr R make_from_tuple_(T&& t, index_sequence<Is...> indexes) {
+    return R(std::get<Is>(std::forward<T>(t))...);
 }
-export template <typename F, typename... Ts>
-constexpr decltype(auto) apply(F&& f, tuple<Ts...>&& t) {
-    return std::forward<F>(f)(std::move(t.elems)...);
+/// An R made from the elements of t.
+export template <typename R, tuple_like_ T>
+constexpr R make_from_tuple(T&& t) {
+    return make_from_tuple_<R>(std::forward<T>(t), indexes_of_<T>{});
+}
+
+/// Where element k of the tuples of these sizes, one after the other, is:
+/// which tuple, and which of its elements.
+template <size_t N>
+constexpr pair<size_t, size_t> place_among_(size_t k, const array<size_t, N>& sizes) {
+    size_t which = 0;
+    while (k >= sizes.unchecked(which)) {
+        k -= sizes.unchecked(which);
+        which += 1;
+    }
+    return pair<size_t, size_t>{which, k};
+}
+template <typename... Tuples>
+struct tuple_cat_ {
+    static constexpr array<size_t, sizeof...(Tuples)> sizes{
+        tuple_size_v<remove_cvref_t<Tuples>>...};
+    template <size_t K>
+    static constexpr pair<size_t, size_t> place = place_among_(K, sizes);
+
+    template <size_t... Ks>
+    static constexpr auto call(index_sequence<Ks...> all, Tuples&&... ts) {
+        return tuple<tuple_element_t<place<Ks>.second,
+                                     remove_cvref_t<Tuples...[place<Ks>.first]>>...>{
+            std::get<place<Ks>.second>(
+                std::forward<Tuples...[place<Ks>.first]>(ts...[place<Ks>.first]))...};
+    }
+};
+/// One tuple of the elements of all of them, in order. Each element is
+/// copied or moved once, straight to its place.
+export template <tuple_like_... Tuples>
+constexpr auto tuple_cat(Tuples&&... ts) {
+    if constexpr (sizeof...(Tuples) == 0) {
+        return tuple<>{};
+    } else {
+        constexpr size_t total = (tuple_size_v<remove_cvref_t<Tuples>> + ...);
+        return tuple_cat_<Tuples...>::call(make_index_sequence<total>{},
+                                           std::forward<Tuples>(ts)...);
+    }
 }

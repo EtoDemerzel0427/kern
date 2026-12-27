@@ -1,0 +1,1636 @@
+// Audit of N4950 clause 20 [mem] and the first half of 22 [utilities]: what
+// Kern's library has of <memory>, <utility>, <tuple>, <optional>, <variant>,
+// <expected>, <functional> and std::hash; docs/audit/lib.utility.md. The C++
+// twins are in test/audit/Inputs/lib-utility.cpp.
+// RUN: %audit %s
+
+//--- unique-basics.kn
+// [unique.ptr.single]: making, moving, releasing, comparing.
+import std;
+struct Plain { int32_t v; };
+struct Shape { virtual int32_t area() const { return 0; } virtual ~Shape() {} };
+struct Sq : Shape { int32_t s; Sq(int32_t a) : s{a} {} int32_t area() const override { return s * s; } ~Sq() override { std::println("~Sq"); } };
+int32_t main() {
+    {
+        auto a = std::make_unique<int32_t>(1);
+        auto b = std::make_unique<int32_t>(2);
+        std::println("{} {} {}", a == b, a != nullptr, (a < b) != (b < a));
+    }
+    {
+        auto a = std::make_unique<int32_t>(1);
+        std::println("{} {}", nullptr == a, std::hash<std::unique_ptr<int32_t>>{}(a) == std::hash<int32_t*>{}(a.get()));
+    }
+    {
+        std::unique_ptr<Shape> p = std::make_unique<Sq>(3);
+        std::println("{}", p->area());
+        p = std::make_unique<Sq>(4);
+        std::println("{}", p->area());
+        p = nullptr;
+        std::println("end");
+    }
+    {
+        std::unique_ptr<int32_t> p{};
+        p.reset();
+        std::println("{} {}", p.get() == nullptr, bool(p));
+    }
+    {
+        auto p = std::make_unique<Plain>(3);
+        p->v += 1;
+        std::println("{}", (*p).v);
+    }
+    {
+        std::vector<std::unique_ptr<int32_t>> v{};
+        v.push_back(std::make_unique<int32_t>(3));
+        v.emplace_back(nullptr);
+        std::println("{} {}", *v[0], v[1] == nullptr);
+    }
+    {
+        std::unique_ptr<int32_t> a = std::make_unique<int32_t>(1);
+        std::unique_ptr<int32_t>& r = a;
+        a = std::move(r);
+        std::println("{}", *a);
+        a.swap(a);
+        std::println("{}", *a);
+    }
+    return 0;
+}
+//> false true true
+//> false true
+//> 9
+//> ~Sq
+//> 16
+//> ~Sq
+//> end
+//> true false
+//> 4
+//> 3 true
+//> 1
+//> 1
+
+//--- unique-questions.kn
+// [unique.ptr.single.ctor], [unique.ptr.single.asgn]
+import std;
+struct Shape { virtual int32_t area() const { return 0; } virtual ~Shape() {} };
+struct Sq : Shape { int32_t s; Sq(int32_t a) : s{a} {} int32_t area() const override { return s * s; } ~Sq() override { std::println("~Sq"); } };
+int32_t main() {
+    std::println("{} {} {}", std::convertible_to<std::unique_ptr<Sq>, std::unique_ptr<Shape>>, std::convertible_to<std::unique_ptr<Shape>, std::unique_ptr<Sq>>, std::convertible_to<int32_t*, std::unique_ptr<int32_t>>);
+    std::println("{} {} {}", std::convertible_to<nullptr_t, std::unique_ptr<int32_t>>, std::copyable<std::unique_ptr<int32_t>>, std::movable<std::unique_ptr<int32_t>>);
+    std::println("{} {}", sizeof(std::unique_ptr<int32_t>), sizeof(std::unique_ptr<int32_t, void (*)(int32_t*)>));
+    std::println("{}", std::is_same_v<std::unique_ptr<int32_t>::element_type, int32_t> && std::is_same_v<std::unique_ptr<int32_t>::pointer, int32_t*>);
+    return 0;
+}
+//> true false false
+//> true false true
+//> 8 16
+//> true
+
+//--- unique-const.kn
+// [unique.ptr.single.ctor]/20: a pointer to a T is taken as one to a const T.
+import std;
+int32_t main() {
+    {
+        std::unique_ptr<const int32_t> p = std::make_unique<int32_t>(3);
+        std::println("{}", *p);
+    }
+    return 0;
+}
+//> 3
+
+//--- unique-function-deleter.kn
+// [unique.ptr.single.ctor]/1, /5: a function pointer has no default that can be
+// called, so the function is given.
+import std;
+void drop(int32_t* p) { std::println("free {}", *p); }
+int32_t main() {
+    {
+        int32_t x = 5;
+        { std::unique_ptr<int32_t, void (*)(int32_t*)> p{&x, drop}; }
+        { std::unique_ptr<int32_t, void (*)(int32_t*)> q{&x, &drop}; q.release(); }
+        std::println("{}", x);
+    }
+    return 0;
+}
+//> free 5
+//> 5
+
+//--- unique-no-deleter.kn
+// [unique.ptr.single.ctor]/1, /5
+import std;
+void drop(int32_t* p) {}
+int32_t main() {
+    std::println("{} {}", std::default_initializable<std::unique_ptr<int32_t, void (*)(int32_t*)>>, std::constructible_from<std::unique_ptr<int32_t, void (*)(int32_t*)>, int32_t*>);
+    return 0;
+}
+//> false false
+
+//--- unique-deleter.kn
+// [unique.ptr.single.asgn], [unique.ptr.single.modifiers]: the deleter goes with
+// the pointer.
+import std;
+struct D { int32_t n; D(int32_t n = 0) : n{n} {} void operator()(int32_t* p) { std::println("d{}", n); } };
+int32_t main() {
+    {
+        int32_t x = 1;
+        int32_t y = 2;
+        std::unique_ptr<int32_t, D> p{&x, D{1}};
+        std::unique_ptr<int32_t, D> q{&y, D{2}};
+        p = std::move(q);
+        std::println("{} {}", p.get_deleter().n, *p);
+        p.swap(q);
+        std::println("{}", p == nullptr);
+    }
+    return 0;
+}
+//> d1
+//> 2 2
+//> true
+//> d2
+
+//--- unique-void.kn
+// [unique.ptr.single.general]/3: no 'operator*' that can be used.
+import std;
+struct Cl { void operator()(void* p) const { std::println("close {}", p != nullptr); } };
+int32_t main() {
+    {
+        int32_t x = 5;
+        { std::unique_ptr<void, Cl> p{&x}; }
+        std::println("e");
+    }
+    return 0;
+}
+//> close true
+//> e
+
+//--- unique-list.kn
+// A list that owns the rest of itself.
+import std;
+struct R { std::unique_ptr<R> next; int32_t v; ~R() { std::println("R{}", v); } };
+int32_t main() {
+    {
+        std::unique_ptr<R> h{};
+        for (int32_t i = 0; i < 3; ++i) { auto n = std::make_unique<R>(); n->v = i; n->next = std::move(h); h = std::move(n); }
+        h = std::move(h->next);
+        std::println("--");
+    }
+    return 0;
+}
+//> R2
+//> --
+//> R1
+//> R0
+
+//--- unique-hash.kn
+// [util.smartptr.hash]
+import std;
+int32_t main() {
+    {
+        std::unordered_set<std::unique_ptr<int32_t>> s{};
+        s.insert(std::make_unique<int32_t>(3));
+        std::println("{}", s.size());
+    }
+    return 0;
+}
+//> 1
+
+//--- unique-constexpr.kn
+// [unique.ptr.create]: constexpr.
+import std;
+constexpr int32_t f() { auto p = std::make_unique<int32_t>(4); return *p; }
+int32_t main() {
+    {
+        static_assert(f() == 4);
+        std::println("ok");
+    }
+    return 0;
+}
+//> ok
+
+//--- unique-errors.kn
+// [unique.ptr.single.ctor]
+import std;
+int32_t main() {
+    int32_t x = 0;
+    std::unique_ptr<int32_t, void (*)(int32_t*)> g{&x}; // expect-error: no constructor of 'unique_ptr' accepts these arguments
+    std::unique_ptr<int32_t> h = &x; // expect-error: it is not marked 'implicit'
+    auto a = std::make_unique<int32_t>(1);
+    std::unique_ptr<int32_t> b = a; // expect-error: write 'std::move(...)'
+    return 0;
+}
+
+//--- utility-small.kn
+// [utility.exchange], [utility.as.const], [utility.intcmp]
+import std;
+int32_t main() {
+    {
+        std::string a = "x";
+        std::string b = std::exchange(a, "y");
+        std::println("{} {}", a, b);
+    }
+    {
+        int32_t x = 3;
+        std::println("{}", std::is_same_v<decltype(std::as_const(x)), const int32_t&>);
+    }
+    {
+        std::string s = "a";
+        const std::string& r = std::as_const(s);
+        std::println("{}", r);
+    }
+    std::println("{} {} {} {}", std::in_range<int8_t>(127), std::in_range<int8_t>(-129), std::in_range<uint64_t>(-1), std::in_range<int64_t>(std::numeric_limits<uint64_t>::max()));
+    std::println("{} {} {}", std::in_range<uint32_t>(int64_t(4294967295)), std::in_range<int64_t>(std::numeric_limits<int64_t>::min()), std::in_range<int32_t>(uint32_t(1) << 31));
+    return 0;
+}
+//> y x
+//> true
+//> a
+//> true false false false
+//> true true false
+
+//--- pair-basics.kn
+// [pairs.pair], [pairs.spec], [pair.astuple]
+import std;
+int32_t main() {
+    {
+        std::pair p{1, 2.5};
+        std::println("{} {}", std::get<0>(p), std::get<double>(p));
+    }
+    {
+        std::pair<int32_t, int32_t> a{1, 2};
+        std::pair<int32_t, int32_t> b{3, 4};
+        a.swap(b);
+        std::println("{} {}", a.first, b.second);
+        std::swap(a, b);
+        std::println("{}", a.first);
+    }
+    {
+        std::pair<int32_t, std::string> p{};
+        std::println("{} [{}]", p.first, p.second);
+    }
+    {
+        int32_t x = 1;
+        std::pair<int32_t&, int32_t> p{x, 2};
+        p.first = 5;
+        std::println("{}", x);
+    }
+    {
+        int32_t a = 1;
+        int32_t b = 2;
+        std::pair<int32_t&, int32_t&> x{a, b};
+        int32_t c = 3;
+        int32_t d = 4;
+        std::pair<int32_t&, int32_t&> y{c, d};
+        x.swap(y);
+        std::println("{} {} {} {}", a, b, c, d);
+    }
+    return 0;
+}
+//> 1 2.5
+//> 3 2
+//> 1
+//> 0 []
+//> 5
+//> 3 4 1 2
+
+//--- pair-convert.kn
+// [pairs.pair]/17, /25
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+void g(std::pair<int32_t, int32_t> x) { std::println("ints"); } void g(std::pair<std::string, int32_t> x) { std::println("str"); }
+int32_t main() {
+    {
+        std::pair<int32_t, Mo> p{1, Mo{3}};
+        std::pair<int64_t, Mo> q = std::move(p);
+        std::println("{} {}", q.second.v, p.second.v);
+    }
+    {
+        std::pair<int32_t, int32_t> a{1, 2};
+        std::pair<int64_t, int64_t> b{1, 2};
+        std::println("{} {}", a == b, a < b);
+    }
+    {
+        g(std::pair<int32_t, int32_t>{1, 2});
+        g(std::pair<std::string, int32_t>{"a", 1});
+        g(std::pair<int8_t, int32_t>{1, 2});
+    }
+    {
+        std::unordered_map<std::string, int64_t> m{};
+        std::pair<std::string, int32_t> p{"a", 3};
+        m.insert(p);
+        m.insert(std::make_pair(std::string("b"), 4));
+        std::println("{} {}", m.size(), m.at("b"));
+    }
+    std::println("{} {}", std::convertible_to<std::pair<int32_t, Mo>&, std::pair<int64_t, Mo>>, std::convertible_to<std::tuple<int32_t>, std::tuple<int32_t, int32_t>>);
+    return 0;
+}
+//> 3 -1
+//> true false
+//> ints
+//> str
+//> ints
+//> 2 4
+//> false false
+
+//--- pair-text.kn
+// [pairs.pair]/17: a string is made from a string_view.
+import std;
+int32_t main() {
+    {
+        std::pair<int32_t, std::string_view> p{1, "a"};
+        std::pair<int64_t, std::string> q = p;
+        q = p;
+        std::println("{} {}", q.first, q.second);
+    }
+    return 0;
+}
+//> 1 a
+// differs: §4.5 a string_view becomes a string where one is wanted
+
+//--- pair-literal.kn
+// [pairs.spec]/8
+import std;
+int32_t main() {
+    {
+        auto p = std::make_pair(1, "x");
+        std::println("{} {}", p.first, std::is_same_v<decltype(p), std::pair<int32_t, const char*>>);
+    }
+    return 0;
+}
+//> 1 false
+// differs: §3.4 a string literal is a string_view
+
+//--- pair-references.kn
+// [pairs.pair]/17: a pair of references copies what they refer to; moving the
+// pair does not move that.
+import std;
+int32_t main() {
+    {
+        std::string a = "p";
+        std::string b = "q";
+        std::pair<std::string&, std::string&> r{a, b};
+        std::pair<std::string, std::string> v = std::move(r);
+        std::println("[{}] [{}] {}", a, b, v.first);
+    }
+    return 0;
+}
+//> [p] [q] p
+
+//--- tuple-basics.kn
+// [tuple.cnstr], [tuple.elem], [tuple.rel], [tuple.swap], [tuple.helper]
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+struct NoDef { int32_t v; implicit NoDef(int32_t a) : v{a} {} };
+int32_t main() {
+    {
+        std::tuple<int32_t, int32_t> a{1, 2};
+        std::tuple<int64_t, int64_t> b{1, 3};
+        std::println("{} {}", a == b, a < b);
+    }
+    {
+        std::tuple<int32_t, int32_t> a{1, 2};
+        std::tuple<int32_t, int32_t> b{1, 3};
+        a.swap(b);
+        std::println("{}", std::get<1>(a));
+    }
+    {
+        std::tuple<> e{};
+        std::println("{} {}", e == e, std::tuple_size_v<std::tuple<>>);
+    }
+    {
+        const std::tuple<int32_t, Mo> t{1, Mo{2}};
+        std::println("{} {}", std::get<0>(t), std::is_same_v<decltype(std::get<1>(t)), const Mo&>);
+    }
+    std::println("{}", std::is_same_v<std::tuple_element_t<1, const std::pair<int32_t, char>>, const char>);
+    std::println("{}", std::is_same_v<std::tuple_element_t<1, std::array<int32_t, 3>>, int32_t> && std::tuple_size_v<std::array<int32_t, 3>> == 3);
+    {
+        std::tuple<int32_t, double> t{1, 2.5};
+        auto [a, b] = t;
+        auto& [c, d] = t;
+        c = 7;
+        std::println("{} {} {}", a, b, std::get<0>(t));
+    }
+    {
+        std::tuple<int32_t> t{4};
+        std::tuple<std::tuple<int32_t>> n{t};
+        std::println("{}", std::get<0>(std::get<0>(n)));
+    }
+    std::println("{}", std::make_from_tuple<NoDef>(std::make_tuple(7)).v);
+    return 0;
+}
+//> false true
+//> 3
+//> true 0
+//> 1 true
+//> true
+//> true
+//> 1 2.5 7
+//> 4
+//> 7
+
+//--- tuple-convert.kn
+// [tuple.cnstr]/20, [tuple.assign]
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+int32_t main() {
+    {
+        std::tuple<int32_t, Mo> p{1, Mo{3}};
+        std::tuple<int64_t, Mo> q{std::move(p)};
+        std::println("{} {}", std::get<1>(q).v, std::get<1>(p).v);
+    }
+    {
+        std::tuple<int32_t, std::string> a = std::make_pair(1, "x");
+        std::println("{}", std::get<1>(a));
+    }
+    {
+        std::tuple<std::string, std::vector<int32_t>> t = std::make_tuple("ab", std::vector<int32_t>(size_t(2), 7));
+        auto& [a, b] = t;
+        std::println("{} {}", a, b[1]);
+    }
+    return 0;
+}
+//> 3 -1
+//> x
+//> ab 7
+
+//--- tuple-text.kn
+// [tuple.cnstr]/20
+import std;
+int32_t main() {
+    {
+        std::tuple<int32_t, std::string_view> p{1, "a"};
+        std::tuple<int64_t, std::string> q = p;
+        q = p;
+        std::println("{} {}", std::get<0>(q), std::get<1>(q));
+    }
+    return 0;
+}
+//> 1 a
+// differs: §4.5 a string_view becomes a string where one is wanted
+
+//--- tie.kn
+// [tuple.creation]: tie, ignore.
+import std;
+int32_t main() {
+    {
+        int32_t a = 1;
+        int32_t b = 2;
+        std::tie(a, b) = std::make_tuple(3, 4);
+        std::println("{} {}", a, b);
+    }
+    {
+        int32_t a = 1;
+        bool b = false;
+        std::tie(a, b) = std::pair<int32_t, bool>{3, true};
+        std::println("{} {}", a, b);
+    }
+    {
+        int32_t a = 1;
+        std::tie(std::ignore, a) = std::make_tuple(3, 4);
+        std::println("{}", a);
+    }
+    {
+        int32_t a = 1;
+        std::string s{};
+        std::tie(a, s) = std::make_tuple(3, "xy");
+        std::println("{} {}", a, s);
+    }
+    {
+        std::unordered_map<int32_t, int32_t> m{};
+        bool fresh = false;
+        std::unordered_map<int32_t, int32_t>::iterator it = m.end();
+        std::tie(it, fresh) = m.insert(std::make_pair(1, 2));
+        std::println("{} {}", it->second, fresh);
+    }
+    return 0;
+}
+//> 3 4
+//> 3 true
+//> 4
+//> 3 xy
+//> 2 true
+
+//--- tie-order.kn
+// Comparing member by member with tie.
+import std;
+struct Q { int32_t x; int32_t y; auto operator<=>(const Q& o) const { return std::tie(x, y) <=> std::tie(o.x, o.y); } bool operator==(const Q& o) const { return std::tie(x, y) == std::tie(o.x, o.y); } };
+int32_t main() {
+    std::println("{} {}", Q{1, 2} < Q{1, 3}, Q{1, 2} == Q{1, 2});
+    return 0;
+}
+//> true true
+
+//--- tie-same-type.kn
+// [tuple.assign]/2: a tuple of references from one of the same type.
+import std;
+int32_t main() {
+    {
+        int32_t a = 1;
+        int32_t b = 2;
+        std::tie(a, b) = std::tuple<int32_t&, int32_t&>(b, a); // expect-error: is a reference, which cannot be bound again
+        std::println("{} {}", a, b);
+    }
+    return 0;
+}
+// differs: §4.5 'std::swap' of two such tuples would silently go wrong
+
+//--- tuple-cat.kn
+// [tuple.creation]: tuple_cat, forward_as_tuple.
+import std;
+int32_t main() {
+    {
+        auto t = std::tuple_cat(std::make_tuple(1, 2.5), std::make_tuple(std::string("a")), std::make_pair(3, 'c'));
+        std::println("{} {} {} {} {}", std::get<0>(t), std::get<1>(t), std::get<2>(t), std::get<3>(t), std::get<4>(t));
+    }
+    {
+        auto t = std::tuple_cat();
+        std::println("{}", std::tuple_size_v<decltype(t)>);
+    }
+    {
+        auto t = std::forward_as_tuple(1, std::string("ab"));
+        std::println("{}", std::is_same_v<decltype(t), std::tuple<int32_t&&, std::string&&>>);
+    }
+    {
+        int32_t x = 1;
+        std::string s = "ab";
+        auto t = std::tuple<int32_t&, std::string&>(x, s);
+        auto u = std::tuple_cat(t, std::make_tuple(3));
+        std::get<0>(u) = 9;
+        std::println("{} {}", x, std::is_same_v<decltype(u), std::tuple<int32_t&, std::string&, int32_t>>);
+    }
+    return 0;
+}
+//> 1 2.5 a 3 c
+//> 0
+//> true
+//> 9 true
+
+//--- tuple-like.kn
+// [tuple.like], [tuple.apply]: arrays and pairs are tuples as well.
+import std;
+int32_t main() {
+    {
+        std::array<int32_t, 3> a{1, 2, 3};
+        std::println("{} {}", std::get<1>(a), std::apply([](int32_t x, int32_t y, int32_t z) { return x + y + z; }, a));
+    }
+    std::println("{}", std::apply([](int32_t x, double y) { return x + int32_t(y); }, std::make_pair(1, 2.5)));
+    {
+        std::array<std::string, 2> a{"x", "y"};
+        auto t = std::tuple_cat(a, std::make_tuple(1));
+        auto s = std::get<0>(std::move(a));
+        std::println("{} {} [{}]", std::get<1>(t), s, a[0]);
+    }
+    return 0;
+}
+//> 2 6
+//> 3
+//> y x []
+
+//--- tuple-references.kn
+// [tuple.elem]/3, [tuple.apply]: what a reference in a tuple refers to is not
+// moved when the tuple is.
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+int32_t main() {
+    {
+        int32_t x = 1;
+        std::tuple<int32_t&, Mo> t{x, Mo{5}};
+        int32_t& r = std::get<0>(std::move(t));
+        r = 3;
+        Mo m = std::get<1>(std::move(t));
+        std::println("{} {}", x, m.v);
+    }
+    {
+        int32_t x = 1;
+        std::apply([](int32_t& a, int32_t b) { a = b; }, std::tuple<int32_t&, int32_t>(x, 7));
+        std::println("{}", x);
+    }
+    return 0;
+}
+//> 3 5
+//> 7
+
+//--- tuple-errors.kn
+// [tuple.assign], [tuple.elem]
+import std;
+int32_t main() {
+    int32_t x = 0;
+    std::tie(x) = std::make_tuple(1, 2); // expect-error: operator '=' cannot be applied
+    std::tie(x, x) = std::make_tuple(1, std::string("a")); // expect-error: operator '=' cannot be applied
+    std::pair<int32_t, int32_t> k = std::make_tuple(1, 2); // expect-error: cannot initialize a variable of type 'std::pair<int32_t, int32_t>'
+    std::get<int32_t>(std::make_pair(1, 2)); // expect-error: no overload of 'std::get' accepts these arguments
+    std::as_const(std::string("a")); // expect-error: which is deleted
+    return 0;
+}
+
+//--- optional-questions.kn
+// [optional.ctor], [optional.assign]: what can be asked about one.
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+struct Fixed { Fixed() {} Fixed(const Fixed&) = delete; Fixed& operator=(const Fixed&) = delete; };
+struct NoDef { int32_t v; implicit NoDef(int32_t a) : v{a} {} };
+int32_t main() {
+    std::println("{} {} {}", std::copy_constructible<std::optional<Mo>>, std::copyable<std::optional<Mo>>, std::movable<std::optional<Mo>>);
+    std::println("{} {}", std::copy_constructible<std::optional<Fixed>>, std::move_constructible<std::optional<Fixed>>);
+    std::println("{} {}", std::is_trivially_copyable_v<std::optional<int32_t>>, std::is_trivially_copyable_v<std::variant<int32_t, float>>);
+    std::println("{} {} {}", sizeof(std::optional<int32_t>), sizeof(std::expected<int64_t, int32_t>), sizeof(std::variant<int32_t, double>));
+    std::println("{} {}", std::constructible_from<std::optional<NoDef>, int32_t>, std::convertible_to<int32_t, std::optional<NoDef>>);
+    std::println("{}", std::three_way_comparable<std::optional<int32_t>>);
+    return 0;
+}
+//> false false true
+//> false false
+//> true true
+//> 8 16 16
+//> true true
+//> true
+
+//--- optional-compare.kn
+// [optional.relops], [optional.nullops], [optional.comp.with.t]
+import std;
+struct Eq { int32_t v; bool operator==(const Eq&) const = default; };
+int32_t main() {
+    {
+        std::optional<int32_t> o{3};
+        std::println("{} {} {}", o == std::nullopt, o != std::nullopt, std::nullopt == o);
+    }
+    {
+        std::optional<int32_t> o{3};
+        std::println("{} {} {} {}", o == 3, o != 4, 3 == o, o < 5);
+    }
+    {
+        std::optional<int32_t> o{};
+        std::println("{} {} {} {}", o == 3, o < 5, 5 > o, o > 5);
+    }
+    {
+        std::optional<int32_t> a{3};
+        std::optional<int64_t> b{3};
+        std::println("{} {}", a == b, a < b);
+    }
+    {
+        std::optional<Eq> a{Eq{1}};
+        std::println("{} {}", a == Eq{1}, a == a);
+    }
+    {
+        std::optional<bool> o{false};
+        std::println("{} {}", bool(o), o == false);
+    }
+    return 0;
+}
+//> false true false
+//> true true true true
+//> false true true false
+//> true false
+//> true true
+//> true true
+
+//--- optional-convert.kn
+// [optional.ctor]/22, [optional.assign]/14
+import std;
+void g(std::optional<int32_t> x) { std::println("int"); } void g(std::optional<std::string> x) { std::println("str"); }
+int32_t main() {
+    {
+        std::optional<int32_t> a{3};
+        std::optional<int64_t> b{a};
+        std::println("{}", *b);
+    }
+    {
+        std::optional<int32_t> a{3};
+        std::optional<int64_t> b = a;
+        b = a;
+        std::println("{}", *b);
+    }
+    {
+        std::optional<std::string_view> a{"x"};
+        std::optional<std::string> b{a};
+        std::println("{}", *b);
+    }
+    {
+        std::optional o{3};
+        std::println("{}", *o);
+    }
+    {
+        std::optional<std::string> a{};
+        a = "abc";
+        a = "de";
+        std::println("{}", *a);
+    }
+    {
+        std::optional<std::optional<int32_t>> o{std::optional<int32_t>{}};
+        std::println("{} {}", o.has_value(), o->has_value());
+    }
+    {
+        g(std::optional<int32_t>{3});
+        g(std::optional<std::string>{"a"});
+        g(3);
+        g(std::string("x"));
+        g(std::optional<int8_t>{3});
+    }
+    std::println("{} {}", std::constructible_from<std::optional<int32_t>, std::optional<std::string>>, std::convertible_to<std::expected<int32_t, int32_t>, std::expected<std::string, int32_t>>);
+    return 0;
+}
+//> 3
+//> 3
+//> x
+//> 3
+//> de
+//> true false
+//> int
+//> str
+//> int
+//> str
+//> int
+//> false false
+
+//--- optional-in-place.kn
+// [optional.ctor]/13, [optional.assign]: emplace.
+import std;
+struct Fixed { Fixed() {} Fixed(const Fixed&) = delete; Fixed& operator=(const Fixed&) = delete; };
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    {
+        std::optional<Tr> o{std::in_place, 3};
+        std::println("{}", o->v);
+    }
+    {
+        std::optional<Fixed> o{};
+        o.emplace();
+        std::println("{}", o.has_value());
+    }
+    {
+        std::optional<Fixed> o{std::in_place};
+        std::println("{}", o.has_value());
+    }
+    {
+        std::optional<std::pair<int32_t, std::string>> o{std::in_place, 1, "a"};
+        std::println("{} {}", o->first, o->second);
+    }
+    return 0;
+}
+//> make 3
+//> 3
+//> drop 3
+//> true
+//> true
+//> 1 a
+
+//--- optional-assign.kn
+// [optional.assign], [optional.swap]: the element is assigned if there is one,
+// else made.
+import std;
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    {
+        std::optional<int32_t> a{1};
+        std::optional<int32_t> b{};
+        a.swap(b);
+        std::println("{} {}", a.has_value(), *b);
+    }
+    {
+        std::optional<int32_t> a{1};
+        std::optional<int32_t> b{};
+        std::swap(a, b);
+        std::println("{} {}", a.has_value(), *b);
+    }
+    {
+        std::optional<Tr> a{std::in_place, 1};
+        std::optional<Tr> b{std::in_place, 2};
+        a.swap(b);
+    }
+    {
+        std::optional<Tr> a{Tr{1}};
+        a = Tr{2};
+        std::println("--");
+        a = std::nullopt;
+        std::println("--");
+        a = Tr{3};
+    }
+    {
+        std::optional<int32_t> a{1};
+        a = 5;
+        std::println("{}", *a);
+    }
+    {
+        std::optional<int32_t> o{5};
+        std::optional<int32_t>& r = o;
+        o = r;
+        o.swap(r);
+        std::println("{}", *o);
+        std::optional<std::string> s{"abc"};
+        s = *s;
+        std::println("{}", *s);
+    }
+    return 0;
+}
+//> false 1
+//> false 1
+//> make 1
+//> make 2
+//> move 1
+//> move= 2
+//> move= 1
+//> drop 1
+//> drop 1
+//> drop 2
+//> make 1
+//> move 1
+//> drop 0
+//> make 2
+//> move= 2
+//> drop 2
+//> --
+//> drop 2
+//> --
+//> make 3
+//> move 3
+//> drop 0
+//> drop 3
+//> 5
+//> 5
+//> abc
+
+//--- optional-moved.kn
+// [optional.observe], [optional.observe]/16: the value of an optional that is
+// given up is moved.
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    {
+        std::optional<Mo> o{Mo{3}};
+        Mo m = *std::move(o);
+        std::println("{} {}", m.v, o->v);
+    }
+    {
+        std::optional<Mo> o{Mo{3}};
+        Mo m = std::move(*o);
+        std::println("{} {}", m.v, o->v);
+    }
+    {
+        std::optional<Mo> o{Mo{3}};
+        Mo m = std::move(o).value();
+        std::println("{} {}", m.v, o->v);
+    }
+    {
+        std::optional<Mo> o{Mo{3}};
+        Mo m = std::move(o).value_or(Mo{4});
+        std::println("{}", m.v);
+    }
+    {
+        std::optional<std::string> o{};
+        std::println("{}", o.value_or("none"));
+    }
+    {
+        std::optional<Tr> o{};
+        Tr t = o.value_or(7);
+        std::println("{}", t.v);
+    }
+    {
+        std::optional<std::unique_ptr<int32_t>> o{std::make_unique<int32_t>(3)};
+        auto p = std::move(o);
+        std::println("{} {} {}", **p, o.has_value(), *o == nullptr);
+        auto q = *std::move(p);
+        std::println("{}", *q);
+    }
+    {
+        std::vector<std::optional<std::unique_ptr<int32_t>>> v{};
+        for (int32_t i = 0; i < 5; ++i) v.emplace_back(std::make_unique<int32_t>(i));
+        std::println("{}", **v[4]);
+    }
+    return 0;
+}
+//> 3 -1
+//> 3 -1
+//> 3 -1
+//> 3
+//> none
+//> make 7
+//> 7
+//> drop 7
+//> 3 true true
+//> 3
+//> 4
+
+//--- optional-monadic.kn
+// [optional.monadic]
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+int32_t main() {
+    {
+        std::optional<Mo> o{Mo{3}};
+        auto r = std::move(o).and_then([](Mo&& m) { return std::optional<int32_t>{m.v}; });
+        std::println("{}", *r);
+    }
+    {
+        std::optional<int32_t> o{};
+        auto r = o.or_else([] { return std::optional<int32_t>{9}; });
+        std::println("{}", *r);
+    }
+    return 0;
+}
+//> 3
+//> 9
+
+//--- optional-hash.kn
+// [optional.hash]
+import std;
+int32_t main() {
+    std::println("{}", std::hash<std::optional<int32_t>>{}(std::optional<int32_t>{3}) == std::hash<int32_t>{}(3));
+    {
+        std::unordered_set<std::optional<int32_t>> s{};
+        s.insert(3);
+        s.insert(std::nullopt);
+        std::println("{}", s.size());
+    }
+    return 0;
+}
+//> true
+//> 2
+
+//--- optional-constexpr.kn
+// [optional.optional]
+import std;
+constexpr int32_t f() { std::optional<std::string> o{std::in_place, "abc"}; o = "de"; std::optional<std::string> p{}; o.swap(p); std::expected<std::string, int32_t> e{std::unexpect, 3}; e = std::string("x"); e = std::unexpected<int32_t>(5); std::expected<std::string, int32_t> g{"q"}; g.swap(e); return int32_t(p->size()) + g.error() + int32_t(e->size()) + (o.has_value() ? 100 : 0); }
+int32_t main() {
+    {
+        constexpr std::optional<int32_t> o{4};
+        static_assert(*o == 4 && o.value() == 4 && o.has_value());
+        std::println("ok");
+    }
+    {
+        static_assert(f() == 8);
+        std::println("{}", f());
+    }
+    return 0;
+}
+//> ok
+//> 8
+
+//--- optional-braces.kn
+// [optional.assign]/1
+import std;
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    {
+        std::optional<Tr> a{Tr{1}};
+        a = {}; // expect-error: needs its type written in front of it
+        std::println("{}", a.has_value());
+    }
+    return 0;
+}
+// differs: §3.2 braces as an argument need a type; 'a = std::nullopt'
+
+//--- optional-of-what.kn
+// [optional.optional]/3; one of a const T is fine in C++.
+import std;
+int32_t main() {
+    std::optional<int32_t&> a{}; // expect-error: 'int32_t&' does not satisfy 'held_'
+    std::optional<void> b{}; // expect-error: 'void' does not satisfy 'held_'
+    std::optional<const int32_t> c{}; // expect-error: 'const int32_t' does not satisfy 'held_'
+    return 0;
+}
+
+//--- optional-errors.kn
+// [optional.ctor], [optional.assign]: an element that can only be moved.
+import std;
+int32_t main() {
+    std::optional<std::unique_ptr<int32_t>> c{};
+    auto d = c; // expect-error: its copy constructor is not there
+    std::optional<std::unique_ptr<int32_t>> e{};
+    e = c; // expect-error: its copy assignment is not there
+    std::optional<int32_t> j = "abc"; // expect-error: cannot initialize a variable of type 'std::optional<int32_t>'
+    return 0;
+}
+
+//--- holds-itself.kn
+// A class that holds a vector of itself in one: whether it can be copied is
+// asked while that is being worked out.
+import std;
+struct Json { std::variant<int32_t, std::vector<Json>, std::string> v; };
+struct Node { int32_t v = 0; std::optional<std::vector<Node>> kids{}; };
+struct Tree { std::unique_ptr<Tree> l; std::unique_ptr<Tree> r; int32_t v = 0; };
+int32_t main() {
+    {
+        Json j{std::vector<Json>{}};
+        std::get<1>(j.v).push_back(Json{3});
+        Json k = j;
+        k = j;
+        std::println("{} {}", std::get<1>(k.v).size(), std::copyable<Json>);
+    }
+    {
+        Node n{};
+        n.kids.emplace();
+        n.kids->push_back(Node{});
+        Node m = n;
+        std::println("{} {}", m.kids->size(), std::copyable<Node>);
+    }
+    {
+        Tree t{};
+        t.l = std::make_unique<Tree>();
+        t.l->v = 4;
+        Tree u = std::move(t);
+        std::println("{} {} {}", u.l->v, t.l == nullptr, std::copyable<Tree>);
+    }
+    return 0;
+}
+//> 1 true
+//> 1 true
+//> 4 true false
+
+//--- variant-questions.kn
+// [variant.ctor], [variant.assign]
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+struct NoDef { int32_t v; implicit NoDef(int32_t a) : v{a} {} };
+int32_t main() {
+    std::println("{} {}", std::copy_constructible<std::variant<int32_t, Mo>>, std::movable<std::variant<int32_t, Mo>>);
+    std::println("{} {}", std::default_initializable<std::pair<NoDef, int32_t>>, std::default_initializable<std::variant<NoDef, int32_t>>);
+    std::println("{} {}", std::constructible_from<std::variant<int32_t, int32_t>, int32_t>, std::constructible_from<std::variant<float>, int32_t>);
+    std::println("{}", std::is_same_v<std::variant_alternative_t<1, const std::variant<int32_t, char>>, const char>);
+    return 0;
+}
+//> false true
+//> false false
+//> false false
+//> true
+
+//--- variant-use.kn
+// [variant.ctor], [variant.assign], [variant.mod], [variant.relops], [variant.visit]
+import std;
+struct NoDef { int32_t v; implicit NoDef(int32_t a) : v{a} {} };
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    {
+        std::variant<int32_t, std::string> v = "abc";
+        std::println("{} {}", v.index(), std::get<std::string>(v));
+        v = 3;
+        std::println("{}", std::get<0>(v));
+        v.emplace<std::string>("q");
+        std::println("{}", std::holds_alternative<std::string>(v));
+    }
+    {
+        std::variant<Tr, int32_t> v{std::in_place_index<0>, 1};
+        v = Tr{2};
+        std::println("--");
+        v = 3;
+        std::println("--");
+        v = Tr{4};
+        std::println("--");
+    }
+    {
+        std::variant<std::monostate, NoDef> v{};
+        std::println("{}", v.index());
+    }
+    {
+        std::variant<int32_t, float> a{1};
+        std::variant<int32_t, float> b{2.0f};
+        std::println("{} {} {}", a < b, a == b, std::get_if<1>(&a) == nullptr);
+        a.swap(b);
+        std::println("{}", a.index());
+    }
+    {
+        std::variant<int32_t, std::string> v{7};
+        std::println("{}", std::visit([](const auto& x) { return sizeof(x) > 4; }, v));
+    }
+    std::println("{}", std::hash<std::monostate>{}(std::monostate{}) == std::hash<std::monostate>{}(std::monostate{}));
+    {
+        std::variant<std::unique_ptr<int32_t>, int32_t> v{std::make_unique<int32_t>(3)};
+        auto w = std::move(v);
+        std::println("{} {}", *std::get<0>(w), std::get<0>(v) == nullptr);
+    }
+    return 0;
+}
+//> 1 abc
+//> 3
+//> true
+//> make 1
+//> make 2
+//> move= 2
+//> drop 2
+//> --
+//> drop 2
+//> --
+//> make 4
+//> move 4
+//> drop 0
+//> --
+//> drop 4
+//> 0
+//> true false true
+//> 1
+//> false
+//> true
+//> 3 true
+
+//--- variant-errors.kn
+// [variant.ctor]/6; [variant.variant.general]/3 lets one hold a const T.
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+int32_t main() {
+    std::variant<int32_t, Mo> e{};
+    auto f = e; // expect-error: its copy constructor is not there
+    return 0;
+}
+
+//--- variant-equality.kn
+// [variant.relops]/1, [expected.object.eq]/1: whether the elements can be
+// compared is a precondition of the class in C++, so libc++ says yes and
+// fails when it is used.
+import std;
+struct Plain { int32_t v; };
+static_assert(!std::equality_comparable<std::variant<Plain>>);
+static_assert(!std::equality_comparable<std::expected<Plain, int32_t>>);
+int32_t main() { return 0; }
+// clang-differs: libc++ has no constraint on these '=='
+
+//--- expected-questions.kn
+// [expected.object.cons], [expected.object.assign]
+import std;
+struct Fixed { Fixed() {} Fixed(const Fixed&) = delete; Fixed& operator=(const Fixed&) = delete; };
+struct NoDef { int32_t v; implicit NoDef(int32_t a) : v{a} {} };
+enum class Er { a, b };
+int32_t main() {
+    std::println("{} {}", std::move_constructible<std::variant<Fixed>>, std::move_constructible<std::expected<Fixed, int32_t>>);
+    std::println("{} {}", std::default_initializable<std::expected<int32_t, int32_t>>, std::default_initializable<std::expected<NoDef, int32_t>>);
+    std::println("{} {}", std::constructible_from<std::expected<NoDef, Er>, int32_t>, std::convertible_to<int32_t, std::expected<NoDef, Er>>);
+    std::println("{} {}", std::is_same_v<std::expected<int32_t, Er>::value_type, int32_t>, std::is_same_v<std::expected<void, Er>::error_type, Er>);
+    std::println("{} {}", std::constructible_from<std::expected<int32_t, std::string>, const char*>, std::convertible_to<const char*, std::expected<std::string, int32_t>>);
+    {
+        std::expected<bool, int32_t> x{false};
+        std::println("{} {}", bool(x), *x);
+    }
+    return 0;
+}
+//> false false
+//> true false
+//> true true
+//> true true
+//> false true
+//> true false
+
+//--- expected-made.kn
+// [expected.object.cons], [expected.un.cons]
+import std;
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+struct Shape { virtual int32_t area() const { return 0; } virtual ~Shape() {} };
+struct Sq : Shape { int32_t s; Sq(int32_t a) : s{a} {} int32_t area() const override { return s * s; } ~Sq() override { std::println("~Sq"); } };
+enum class Er { a, b };
+std::expected<int64_t, std::string> f() { return std::unexpected("bad"); }
+std::expected<std::unique_ptr<Shape>, int32_t> make() { return std::make_unique<Sq>(3); }
+int32_t main() {
+    {
+        using X = std::expected<int32_t, Er>;
+        X x{};
+        std::println("{} {}", x.has_value(), *x);
+    }
+    {
+        using X = std::expected<int32_t, Er>;
+        X x{std::unexpect, Er::b};
+        std::println("{} {}", x.has_value(), x.error() == Er::b);
+    }
+    {
+        using X = std::expected<Tr, std::string>;
+        X x{std::in_place, 3};
+        std::println("{}", x->v);
+        X y{std::unexpect, "bad"};
+        std::println("{}", y.error());
+    }
+    {
+        auto x = f();
+        std::println("{}", x.error());
+    }
+    {
+        std::unexpected u{3};
+        std::println("{}", u.error());
+    }
+    {
+        std::expected<std::string, std::string> x{"v"};
+        std::println("{}", x.has_value());
+    }
+    {
+        auto e = make();
+        std::println("{}", (*e)->area());
+    }
+    {
+        std::expected<std::optional<int32_t>, int32_t> e{std::optional<int32_t>{}};
+        std::println("{} {}", e.has_value(), e->has_value());
+        std::expected<std::optional<int32_t>, int32_t> g{3};
+        std::println("{}", **g);
+    }
+    return 0;
+}
+//> true 0
+//> false true
+//> make 3
+//> 3
+//> bad
+//> drop 3
+//> bad
+//> 3
+//> true
+//> 9
+//> ~Sq
+//> true false
+//> 3
+
+//--- expected-convert.kn
+// [expected.object.cons]/17
+import std;
+int32_t main() {
+    {
+        std::expected<int32_t, int8_t> x{3};
+        std::expected<int64_t, int32_t> y{x};
+        std::println("{}", *y);
+        y = x;
+        std::expected<int64_t, int32_t> z = x;
+        std::println("{}", *z);
+    }
+    return 0;
+}
+//> 3
+//> 3
+
+//--- expected-assign.kn
+// [expected.object.assign], [expected.object.swap]
+import std;
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    {
+        using X = std::expected<std::string, int32_t>;
+        X x{"a"};
+        X y{std::unexpected<int32_t>(5)};
+        x.swap(y);
+        std::println("{} {}", x.error(), *y);
+        std::swap(x, y);
+        std::println("{} {}", *x, y.error());
+    }
+    {
+        using X = std::expected<Tr, int32_t>;
+        X x{Tr{1}};
+        x = Tr{2};
+        std::println("--");
+        x = std::unexpected<int32_t>(3);
+        std::println("--");
+        x = Tr{4};
+        std::println("--");
+    }
+    {
+        using X = std::expected<int32_t, Tr>;
+        X x{1};
+        x = std::unexpected<Tr>(Tr{2});
+        std::println("--");
+        x = std::unexpected<Tr>(Tr{3});
+        std::println("--");
+        x = 5;
+    }
+    {
+        std::expected<std::string, int32_t> s{"abc"};
+        auto& r = s;
+        s = r;
+        s = *s;
+        std::println("{}", *s);
+    }
+    return 0;
+}
+//> 5 a
+//> a 5
+//> make 1
+//> move 1
+//> drop 0
+//> make 2
+//> move= 2
+//> drop 2
+//> --
+//> drop 2
+//> --
+//> make 4
+//> move 4
+//> drop 0
+//> --
+//> drop 4
+//> make 2
+//> move 2
+//> move 2
+//> drop 0
+//> drop 0
+//> --
+//> make 3
+//> move 3
+//> move= 3
+//> drop 3
+//> drop 0
+//> --
+//> drop 3
+//> abc
+
+//--- expected-values.kn
+// [expected.object.obs], [expected.object.eq]
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+enum class Er { a, b };
+int32_t main() {
+    {
+        using X = std::expected<int32_t, std::string>;
+        X x{3};
+        std::println("{} {}", x == 3, x != 4);
+        X y{std::unexpected<std::string>("e")};
+        std::println("{} {}", y == 3, y == std::unexpected<std::string>("e"));
+    }
+    {
+        using X = std::expected<int32_t, std::string>;
+        X x{3};
+        std::println("{}", x.error_or("none"));
+        X y{std::unexpected<std::string>("e")};
+        std::println("{} {}", y.error_or("none"), y.value_or(9));
+    }
+    {
+        using X = std::expected<Mo, Mo>;
+        X x{Mo{3}};
+        Mo m = *std::move(x);
+        std::println("{}", m.v);
+        X y{std::unexpected<Mo>(Mo{5})};
+        Mo e = std::move(y).error();
+        std::println("{}", e.v);
+    }
+    {
+        using X = std::expected<Mo, int32_t>;
+        X x{Mo{3}};
+        Mo m = std::move(x).value();
+        std::println("{}", m.v);
+        X y{std::unexpected<int32_t>(5)};
+        Mo n = std::move(y).value_or(Mo{8});
+        std::println("{}", n.v);
+    }
+    {
+        std::unexpected<std::string> a{"x"};
+        std::unexpected<std::string> b{"y"};
+        std::println("{}", a == b);
+        a.swap(b);
+        std::println("{}", a.error());
+    }
+    {
+        auto r = std::expected<int32_t, std::string>{3}.transform([](int32_t v) { return double(v); }).and_then([](double d) -> std::expected<int32_t, std::string> { return std::unexpected(std::string("no")); });
+        std::println("{}", r.error());
+    }
+    {
+        constexpr std::expected<int32_t, Er> x{4};
+        static_assert(*x == 4 && x.value() == 4 && x.has_value());
+        std::println("ok");
+    }
+    return 0;
+}
+//> true true
+//> false true
+//> none
+//> e 9
+//> 3
+//> 5
+//> 3
+//> 8
+//> false
+//> y
+//> no
+//> ok
+
+//--- expected-void.kn
+// [expected.void]
+import std;
+int32_t main() {
+    {
+        using X = std::expected<void, std::string>;
+        X x{};
+        X y{std::unexpect, "e"};
+        std::println("{} {}", x == y, y == std::unexpected<std::string>("e"));
+        std::println("{} {}", x.error_or("none"), y.error_or("none"));
+        x.swap(y);
+        std::println("{} {}", x.error(), y.has_value());
+    }
+    return 0;
+}
+//> false true
+//> none e
+//> e true
+
+//--- expected-errors.kn
+// [expected.object.general]/2, [expected.object.cons]
+import std;
+int32_t main() {
+    std::expected<int32_t&, int32_t> b{}; // expect-error: neither side of 'held_<T> || is_void_v<T>' holds
+    std::expected<int32_t, std::string> i = std::unexpected(3); // expect-error: cannot initialize a variable of type 'std::expected<int32_t, std::string>'
+    return 0;
+}
+
+//--- expected-copy.kn
+// [expected.object.cons]/9: copied only if both can be.
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+static_assert(!std::copy_constructible<std::expected<Mo, int32_t>> && !std::copyable<std::expected<int32_t, Mo>>);
+static_assert(std::movable<std::expected<Mo, Mo>>);
+int32_t main() { return 0; }
+// differs: §9 no function can throw, so assigning an error over a value needs no 'noexcept' move
+
+//--- expected-emplace.kn
+// [expected.object.assign]/16: C++ wants a constructor that cannot throw.
+import std;
+struct Tr { int32_t v; implicit Tr(int32_t a) : v{a} { std::println("make {}", v); } Tr(const Tr& o) : v{o.v} { std::println("copy {}", v); } Tr(Tr&& o) : v{o.v} { std::println("move {}", v); o.v = 0; }
+  Tr& operator=(const Tr& o) { v = o.v; std::println("copy= {}", v); return *this; } Tr& operator=(Tr&& o) { v = o.v; std::println("move= {}", v); return *this; } ~Tr() { std::println("drop {}", v); } };
+int32_t main() {
+    std::expected<Tr, std::string> x{std::in_place, 3};
+    x.emplace(4);
+    std::println("{}", x->v);
+    return 0;
+}
+//> make 3
+//> drop 3
+//> make 4
+//> 4
+//> drop 4
+// differs: §9 no function can throw
+
+//--- function-use.kn
+// [func.wrap.func]
+import std;
+struct Mo { int32_t v = 0; implicit Mo(int32_t v = 0) : v{v} {} Mo(Mo&& o) : v{o.v} { o.v = -1; } Mo& operator=(Mo&& o) { v = o.v; o.v = -1; return *this; } };
+int32_t add(int32_t a, int32_t b) { return a + b; }
+struct Big { std::array<int64_t, 8> a{}; int32_t operator()() const { return int32_t(a[3]); } };
+int32_t main() {
+    {
+        std::function<int32_t(int32_t)> f = [](int32_t x) { return x + 1; };
+        std::println("{}", f(2));
+    }
+    {
+        std::function<void()> f{};
+        std::println("{} {}", bool(f), f == nullptr);
+        f = [] { std::println("hi"); };
+        f();
+        f = nullptr;
+        std::println("{}", bool(f));
+    }
+    {
+        std::function<int32_t(int32_t)> f = [n = 0](int32_t x) mutable { n += x; return n; };
+        auto g = f;
+        f(1);
+        f(1);
+        std::println("{} {}", f(1), g(1));
+    }
+    std::println("{} {}", std::constructible_from<std::function<void()>, int32_t>, std::constructible_from<std::function<int32_t()>, std::string (*)()>);
+    std::println("{}", std::is_same_v<std::function<int32_t(char)>::result_type, int32_t>);
+    {
+        std::function<int64_t(int32_t, int32_t)> f = add;
+        std::println("{}", f(2, 3));
+        std::function<int64_t(int32_t, int32_t)> g{f};
+        g.swap(f);
+        std::println("{}", g(1, 1));
+    }
+    {
+        std::function<void(Mo)> f = [](Mo m) { std::println("{}", m.v); };
+        f(Mo{4});
+    }
+    {
+        std::function<void(Mo&&)> f = [](Mo&& m) { std::println("{}", m.v); };
+        f(Mo{4});
+    }
+    {
+        std::function<int32_t&(int32_t&)> f = [](int32_t& x) -> int32_t& { return x; };
+        int32_t a = 1;
+        f(a) = 9;
+        std::println("{}", a);
+    }
+    {
+        Big b{};
+        b.a[3] = 7;
+        std::function<int32_t()> f = b;
+        auto g = std::move(f);
+        std::println("{} {}", g(), bool(f));
+    }
+    return 0;
+}
+//> 3
+//> false true
+//> hi
+//> false
+//> 3 1
+//> false false
+//> true
+//> 5
+//> 2
+//> 4
+//> 4
+//> 9
+//> 7 false
+
+//--- function-deduce.kn
+// [func.wrap.func.con]/14: the arguments worked out from the operator().
+import std;
+int32_t main() {
+    std::function f = [](int32_t x) { return x + 1; }; // expect-error: write them: 'function<...>'
+    return 0;
+}
+// differs: §4.5 the signature is written
+
+//--- hash-types.kn
+// [unord.hash]/2: enums, floating-point numbers and pointers.
+import std;
+enum class Er { a, b };
+int32_t main() {
+    {
+        std::unordered_set<Er> s{};
+        s.insert(Er::a);
+        s.insert(Er::a);
+        std::unordered_set<double> d{};
+        d.insert(0.0);
+        d.insert(-0.0);
+        d.insert(1.5);
+        std::unordered_set<const char*> c{};
+        c.insert(nullptr);
+        std::println("{} {} {}", s.size(), d.size(), c.size());
+    }
+    return 0;
+}
+//> 1 2 1
+
+//--- other-names.kn
+// [functional.syn], [memory.syn], [utility.syn], [optional.syn]: names of C++
+// that Kern does without, and what it says to write.
+import std;
+int32_t main() {
+    int32_t x = 1;
+    auto a = std::make_optional(3); // expect-error: write 'std::optional{value}'
+    auto b = std::ref(x); // expect-error: take a pointer, or capture it in a lambda by reference
+    auto c = std::bind_front([](int32_t v) { return v; }, 3); // expect-error: write a lambda
+    auto d = std::not_fn([](bool v) { return v; }); // expect-error: write a lambda
+    auto e = std::invoke([](int32_t v) { return v; }, 3); // expect-error: call it
+    auto f = std::addressof(x); // expect-error: write '&'
+    std::shared_ptr<int32_t> g{}; // expect-error: an object has one owner
+    auto h = std::make_shared<int32_t>(3); // expect-error: an object has one owner
+    auto i = std::make_unique_for_overwrite<int32_t>(); // expect-error: write 'std::make_unique'
+    std::reference_wrapper<int32_t> k{x}; // expect-error: take a pointer
+    std::unreachable(); // expect-error: 'std::panic' says
+}
+using J = std::move_only_function<void()>; // expect-error: take the function as a template parameter
+// differs: §8.4 one way to write a thing
+
+//--- const-assignment.kn
+// [over.ass]: an 'operator=' that is const is called on a const object.
+import std;
+struct Ref {
+  int32_t* p;
+  const Ref& operator=(int32_t v) const { *p = v; return *this; } Ref& operator=(double d) { *p = int32_t(d) + 100; return *this; } };
+struct T { int32_t v; template <typename U> const T& operator=(const std::vector<U>& x) const { std::println("tmpl"); return *this; } };
+struct N { int32_t v; N& operator=(int32_t x) { v = x; return *this; } };
+struct Cc { int32_t v; Cc(int32_t v) : v{v} {} Cc(const Cc&) = default; const Cc& operator=(const Cc& o) const { std::println("cc"); return *this; } };
+int32_t main() {
+    int32_t x = 0; const Ref r{&x}; r = 3; std::println("{}", x); Ref q{&x}; q = 4.0; std::println("{}", x);
+    const T t{1}; t = std::vector<int32_t>{};
+    const Cc a{1}; Cc b{2}; a = b; a = Cc{3}; b = a;
+    return 0;
+}
+//> 3
+//> 104
+//> tmpl
+//> cc
+//> cc
+//> cc
+
+//--- constrained-constructors.kn
+// [over.match.viable]/3: the constraint of a constructor that takes something
+// else does not matter; a number is not taken for the class itself.
+import std;
+struct Small {
+    int8_t v;
+    implicit Small(int8_t x) : v{x} {}
+};
+template <typename T>
+struct Box {
+    T v;
+    implicit Box(const T& x) : v{x} {}
+    implicit Box(T&& x) : v{x} {}
+};
+int32_t main() {
+    Small a{3};
+    Box<int8_t> b{4};
+    std::optional<int8_t> c{5};
+    std::println("{} {} {}", int32_t(a.v), int32_t(b.v), int32_t(*c));
+    return 0;
+}
+//> 3 4 5
+
+//--- friend-template-constraint.kn
+// [temp.friend]/9, [temp.constr.decl]: a class template as a friend, with its
+// requires clause.
+import std;
+template <typename T> concept Small = sizeof(T) <= 4;
+class A {
+    int32_t v = 7;
+    template <typename T> requires Small<T> && (sizeof(T) > 0) friend struct Peek;
+    template <typename T> requires requires(T t) { t + t; } friend struct Peek2;
+    template <typename T> requires Small<T> friend int32_t see(const A& a, T) { return a.v; }
+};
+template <typename T> requires Small<T> && (sizeof(T) > 0) struct Peek { static int32_t f(const A& a) { return a.v; } };
+template <typename T> requires requires(T t) { t + t; } struct Peek2 { static int32_t f(const A& a) { return a.v + 1; } };
+int32_t main() { A a{}; std::println("{} {} {}", Peek<int32_t>::f(a), Peek2<int32_t>::f(a), see(a, 1)); return 0; }
+//> 7 8 7

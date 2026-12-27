@@ -174,6 +174,8 @@ void TypedChecker::CallReport::say() {
   switch (Failed.Reached) {
   case Stage::Broken: // reported where it is declared
     return;
+  case Stage::Unasked: // compare() goes on with those as if they were asked
+    llvm_unreachable("a call that stopped at an argument");
   case Stage::Constraint:
     return constraint();
   case Stage::Count:
@@ -313,9 +315,11 @@ void TypedChecker::CallReport::noteCandidates(Detail Of) {
 void TypedChecker::CallReport::noteOthers() {
   for (const Candidate &F : Failed.All)
     if (F.Reached == Stage::Constraint)
-      S.note(F.F->getNameLoc(), "this member function is not a candidate: its "
-                                "constraint is not satisfied: " +
-                                    T.whyRefused(F.F));
+      S.note(F.F->getNameLoc(),
+             std::string(F.F->isConstructor() ? "this constructor"
+                                              : "this member function") +
+                 " is not a candidate: its constraint is not satisfied: " +
+                 T.whyRefused(F.F));
   for (const auto &[Template, Why] : C.Refused)
     S.note(Template->getNameLoc(),
            "this template is not a candidate: " + withoutAdvice(Why));

@@ -270,7 +270,11 @@ bool Sema::checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
   if (!Ctor) {
     // Say what stands in the way: the class itself, or a member.
     std::string Why;
-    if (R->hasUserSpecialMember()) {
+    if (std::string Dropped =
+            whyDropped(R, /*Assignment=*/false, Source == InitSource::Move);
+        !Dropped.empty()) {
+      Why = std::move(Dropped);
+    } else if (R->hasUserSpecialMember()) {
       Why = "'" + R->getName().str() +
             "' declares a destructor or a copy or move operation, and then "
             "gets only the ones it declares (spec §5.4); it declares no " +
@@ -317,6 +321,9 @@ bool Sema::checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
         }
       }
     }
+    if (Source == InitSource::Copy && !T.isConst() && R->canMove() &&
+        !llvm::StringRef(Why).contains("std::move("))
+      Why += "; write 'std::move(...)' to give its value up";
     error(Loc,
           llvm::Twine("cannot ") + Action + " an object of type '" +
               toString(T.withoutConst()) + "' because " + Why,
@@ -1137,6 +1144,10 @@ void Sema::reportNotAssignable(const RecordDecl *R, llvm::SMLoc Loc,
                ? " is a reference, which cannot be bound again (a pointer "
                  "can be changed)"
                : " is const");
+  } else if (std::string Dropped =
+                 whyDropped(R, /*Assignment=*/true, /*Move=*/true);
+             !Dropped.empty()) {
+    Why = std::move(Dropped);
   } else if (R->hasUserSpecialMember()) {
     Why = "'" + R->getName().str() +
           "' declares a destructor or a copy or move operation, and then "

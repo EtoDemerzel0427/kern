@@ -12,6 +12,10 @@
 
 export template <typename T> struct hash;
 
+/// A type that can be a key: there is a hash for it.
+template <typename T>
+concept hashable_ = requires(const T& value) { hash<T>{}(value); };
+
 /// Mixes the bytes at p into one number, eight at a time.
 export size_t hash_bytes(const char* p, size_t count) {
     uint64_t h = 0x9e3779b97f4a7c15 ^ uint64_t(count);
@@ -70,6 +74,26 @@ template <> struct hash<uint64_t> {
 };
 template <> struct hash<size_t> {
     size_t operator()(size_t v) const { return v; }
+};
+/// 0.0 and -0.0 are equal, so they have one hash. A NaN is equal to
+/// nothing, itself included: as a key it is never found again.
+template <> struct hash<double> {
+    size_t operator()(double v) const { return v == 0.0 ? 0 : size_t(std::bit_cast<uint64_t>(v)); }
+};
+template <> struct hash<float> {
+    size_t operator()(float v) const { return hash<double>{}(v); }
+};
+/// The address, not what is there: the key is which object it is.
+template <typename T> struct hash<T*> {
+    size_t operator()(T* p) const { return reinterpret_cast<size_t>(p); }
+};
+template <> struct hash<nullptr_t> {
+    size_t operator()(nullptr_t p) const { return 0; }
+};
+/// The number the enum value is stored as.
+template <typename E> requires std::is_enum_v<E>
+struct hash<E> {
+    size_t operator()(E e) const { return hash<underlying_type_t<E>>{}(to_underlying(e)); }
 };
 template <> struct hash<string_view> {
     size_t operator()(string_view v) const { return hash_bytes(v.data(), v.size()); }

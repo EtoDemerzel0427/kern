@@ -1576,6 +1576,13 @@ private:
   /// whose requires clause does not hold: R is then a class that does
   /// not declare them, and gets the compiler's if it declares none.
   void dropUnsatisfiedSpecialMembers(RecordDecl *R);
+  /// Why R does not have the copy or move constructor, or assignment, that
+  /// it declares with a requires clause: "its copy constructor is not
+  /// there: ...". Empty if that is not what is missing.
+  std::string whyDropped(const RecordDecl *R, bool Assignment, bool Move);
+  /// What dropUnsatisfiedSpecialMembers took out of each class.
+  llvm::DenseMap<const RecordDecl *, llvm::SmallVector<const FunctionDecl *, 2>>
+      DroppedMembers;
   /// Before objects of R are copied, moved, assigned or destroyed: whether
   /// that is known. False, after an error, while the requires clauses
   /// that decide it are being checked.

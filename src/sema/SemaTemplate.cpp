@@ -4011,17 +4011,34 @@ void Sema::dropUnsatisfiedSpecialMembers(RecordDecl *R) {
       AskedWhileSettling = Asked;
       continue;
     }
-    if (!Holds)
+    if (!Holds) {
       R->dropSpecialMember(F);
+      DroppedMembers[R].push_back(F);
+    }
   }
 }
 
-/// Whether F decides how objects of its class are copied or destroyed.
-static bool isSpecial(const FunctionDecl *F) {
-  const RecordDecl *R = F->getParent();
-  return R && (F == R->getDestructor() || F == R->getCopyConstructor() ||
-               F == R->getMoveConstructor() || F == R->getCopyAssignment() ||
-               F == R->getMoveAssignment());
+std::string Sema::whyDropped(const RecordDecl *R, bool Assignment, bool Move) {
+  // One that moves copies if it cannot move, so either is what is missing.
+  auto It = DroppedMembers.find(R);
+  if (It == DroppedMembers.end())
+    return "";
+  const FunctionDecl *Found = nullptr;
+  for (const FunctionDecl *F : It->second) {
+    if (F->getParams().size() != 1 || F->isConstructor() == Assignment)
+      continue;
+    bool Moves = F->getParams()[0]->getType()->isRValueReference();
+    if (Moves == Move || (Move && !Found))
+      Found = F;
+  }
+  if (!Found)
+    return "";
+  std::string Why;
+  InstantiationScope Scope(*this, R);
+  isMemberConstraintSatisfied(Found, &Why);
+  bool Moves = Found->getParams()[0]->getType()->isRValueReference();
+  return std::string("its ") + (Moves ? "move " : "copy ") +
+         (Assignment ? "assignment" : "constructor") + " is not there: " + Why;
 }
 
 bool Sema::checkConstraintOf(const Decl *D, llvm::ArrayRef<TemplateArg> Args,
@@ -4036,7 +4053,8 @@ bool Sema::checkConstraintOf(const Decl *D, llvm::ArrayRef<TemplateArg> Args,
     return C.D == D && C.Args == Args;
   });
   // A special member whose clause is being checked is called by it.
-  if (const auto *F = dyn_cast<FunctionDecl>(D); Again && F && isSpecial(F))
+  if (const auto *F = dyn_cast<FunctionDecl>(D);
+      Again && F && F->isSpecialMember())
     return checkSettled(F->getParent(), Clause->getLoc());
   if (Again || ConstraintDepth >= MaxInstantiationDepth) {
     ConstraintLedToItself = true;
@@ -4081,7 +4099,7 @@ bool Sema::checkMemberConstraint(const FunctionDecl *F, std::string *Why) {
       *Why = It->second;
     return false;
   }
-  if (isSpecial(F) && R->isKnown(Property::SpecialMembers))
+  if (F->isSpecialMember() && R->isKnown(Property::SpecialMembers))
     return true;
   return checkConstraintOf(F, {}, F->getRequiresClause(), Why, [&] {
     return isMemberConstraintSatisfied(F, Why);

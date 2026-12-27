@@ -915,7 +915,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 
 源码在 `lib/std/hash.kn`、`lib/std/hash_table.kn`（两个容器共用的表）、`lib/std/unordered_map.kn` 和 `lib/std/unordered_set.kn`。
 
-- **`std::hash<T>`** 是只声明不定义的类模板，每个能做键的类型有一个全特化，里面是 `size_t operator()(const T&) const`。库里有的：整数类型、`bool`、`char`、`std::string`、`std::string_view`。自己的类型在自己的模块里写特化（§8.3 的规则就是为这个定的）：
+- **`std::hash<T>`** 是只声明不定义的类模板，每个能做键的类型有一个全特化，里面是 `size_t operator()(const T&) const`。库里有的：整数类型、`float`、`double`（`0.0` 和 `-0.0` 相等，`hash` 也相等）、`bool`、`char`、枚举、指针、`nullptr_t`、`std::string`、`std::string_view`、`std::unique_ptr`、`std::optional`、`std::variant`、`std::monostate`。装着别的类型的那几个，要那个类型能 `hash`。自己的类型在自己的模块里写特化（§8.3 的规则就是为这个定的）：
 
   ```cpp
   template <> struct std::hash<Point> {
@@ -926,7 +926,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   ```
 
   - 整数的 `hash` 就是这个数本身，和 libstdc++、libc++ 一样。`unordered_map` 在用之前会再混一次（乘一个常数再折叠），所以 `hash` 写得分布不好也不会让表退化。字符串用 `std::hash_bytes`，每次读 8 个字节。
-  - `std` 还没有 `hash<T*>`、`hash<pair<A, B>>`、`hash<vector<T>>`：写 `hash` 时 Kern 还没有偏特化，现在有了（§8.3），这几个还没补。枚举要自己写特化。
+  - 指针按地址算，`const char*` 也是，要按内容用 `std::string_view`。`pair`、`tuple`、`vector` 没有 `hash`，和 C++ 一样：用它们做键时自己写特化，说清楚怎么合起来。
   - `hash` 的结果每次运行都一样，没有随机种子：键由外部输入决定时，可以被人构造出大量冲突。C++ 的标准库也是这样，Rust 的 `HashMap` 默认用带随机种子的 SipHash。
 - **`unordered_map` 和 `unordered_set` 是开放寻址的表，不是 C++ 的"每个元素一个节点、桶里挂链表"。** 元素（`unordered_map` 是 `std::pair<const K, V>`，`unordered_set` 是键本身）连续放在一块内存里，另有一块内存给每个位置一个控制字节：空（`0x80`）、已删除（`0xfe`），或者这个位置上的键的 hash 的高 7 位。最多装到 7/8 满，再多就把容量翻倍。这是 `absl::flat_hash_map` 和 Rust `HashMap`（hashbrown）的做法。
   - **一次看 8 个控制字节**：查找从 hash 的低位指定的位置开始，把从那里起的 8 个控制字节当成一个 64 位整数读进来，用几条整数运算同时找出其中"7 位和要找的键相同"的位置（`(x - 0x01…01) & ~x & 0x80…80`，`x` 是这 8 个字节和 7 位广播后的异或），只在这些位置比较键；这 8 个里有"空"就说明键不在。否则跳到下一组，跳的距离是 8、16、24……（按组的二次探测，容量是 2 的幂时每一组都会走到）。为了从任何位置起都能一次读 8 个字节，前 7 个控制字节在表尾再存一份。这是 absl 不用 SIMD 指令的那套实现（`GroupPortableImpl`）；absl 在 x86 上用 SSE2 一次看 16 个，Kern 还没有向量类型，两边的组宽不同。按位运算的匹配会把紧跟在一个真匹配后面、只差最低一位的字节也报成匹配（absl 注释里写着），多比较一次键，不会出错。
@@ -1001,7 +1001,10 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   - 逐个插入在几百个键以内比 `std::map` 快，1000 个时已经慢了，10 万个时慢 60 倍。
   - 删、插和两家的 `flat_map` 差不多，时间都花在挪内存上。
 - 测试：`test/codegen/run-flat-set.kn`、`run-flat-map.kn`（输出和 libc++、libstdc++ 编出的同一个程序一样）、`run-flat-rules.kn`、`run-flat-map-stops.kn`、`test/sema/flat-containers.kn`、`flat-containers-uses.kn`。
-- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`<=>`（先比 `first`，再比 `second`），`std::make_pair`，`std::get<0>`、`std::get<1>`，`tuple_size`、`tuple_element`（下一节）。没有从别的 `pair` 类型转换。后者现在写得出来（构造函数模板），但没有写：`pair` 是聚合，`pair<const K, V>{key, V{args...}}` 把值直接造在成员里，`try_emplace` 靠这一点做到不移动；加了构造函数它就不是聚合了，值要先造成临时对象再移进去。C++ 的 `pair` 不是聚合，`try_emplace` 用 `piecewise_construct` 绕过去。
+- `std::pair<A, B>`（`lib/std/utility.kn`）：两个公开成员 `first`、`second`，`==`，`<=>`（先比 `first`，再比 `second`），`std::make_pair`，`std::get<0>`、`std::get<1>`，`tuple_size`、`tuple_element`（下一节）。`swap`，`std::apply`。
+  - `pair` 是聚合：`pair<const K, V>{key, V{args...}}` 把值直接造在成员里，`try_emplace` 靠这一点做到不移动；写了构造函数它就不是聚合了，值要先造成临时对象再移进去。C++ 的 `pair` 不是聚合，`try_emplace` 用 `piecewise_construct` 绕过去。
+  - 从别的 `pair` 转换因此不写成构造函数，写成转换运算符：`pair<int32_t, string_view>` 能转成 `pair<int64_t, string>`，也能转成两个元素的 `tuple`，只要每个成员都能隐式转换（右值逐个移动）。赋值是 `operator=` 的模板。要显式转换才行的元素自己写出来。
+- 同一个文件里的小函数：`std::swap`、`std::exchange`、`std::as_const`（不接受临时对象，和 C++ 一样）、`std::in_range<R>(v)`（整数 `v` 放不放得进 `R`）。`cmp_less` 这一组没有：不同整数类型之间的比较本来就不让写（§5.6），先转成同一个类型。
 
 #### `std::tuple<Ts...>`（M9）
 
@@ -1017,13 +1020,13 @@ int32_t sum = std::apply([](int32_t a, double b, const std::string& c) { ... }, 
 ```
 
 - 元素是一个成员包 `Ts... elems;`（§8.5），依次排列，`tuple<int32_t, double>` 的布局就是 `{ i32, double }`，没有 C++ 实现里的递归继承和空基类。它是聚合，和 `pair` 一样：`tuple<int32_t, string>{1, "a"}` 把每个值直接造在成员里。`elems` 因此是公开的，读元素写 `std::get<I>(t)`。实参可以推出来：`std::tuple t{1, std::string("a")}` 是 `tuple<int32_t, string>`（聚合推导，§8.8），C++ 靠推导指引。
-- 有的：`get<I>`、`get<T>`（`T` 在元素类型里正好出现一次，不然报错说 `'once_among_<int32_t, int32_t, int32_t, char>' does not hold`），左值、`const` 左值、右值各一个（右值的 `get` 把元素移出来）；`make_tuple`；`apply`；`tuple_size<T>::value`、`tuple_size_v<T>`、`tuple_element_t<I, T>`，对 `tuple` 和 `pair` 都有；`==`；`<=>`。`get<I>` 的 `I` 越界时报 "the pack 'Ts' has 3 elements here, so there is no element number 3"，指向调用处。
+- 有的：`get<I>`、`get<T>`（`T` 在元素类型里正好出现一次，不然报错说 `'once_among_<int32_t, int32_t, int32_t, char>' does not hold`），左值、`const` 左值、右值各一个（右值的 `get` 把元素移出来；元素是引用时，它指向的对象不动）；`make_tuple`、`tie` 和 `ignore`、`forward_as_tuple`、`tuple_cat`；`apply`、`make_from_tuple`；`swap`；`tuple_size<T>::value`、`tuple_size_v<T>`、`tuple_element_t<I, T>`。`get`、`apply`、`tuple_cat`、`tuple_size` 这些对 `pair` 和 `array` 也有；`==`；`<=>`。`get<I>` 的 `I` 越界时报 "the pack 'Ts' has 3 elements here, so there is no element number 3"，指向调用处。
 - `<=>` 逐个元素比，碰到第一个不相等的就停。结果是 `strong_ordering`，有一个元素的 `<=>` 是 `partial_ordering`（`double`）时是 `partial_ordering`，和 C++ 的 `common_comparison_category` 一样（Kern 只有这两种）。`pair` 的 `<=>` 也是这样。元素用 `<=>` 比；C++ 对没有 `<=>` 的元素类型退回去用 `<`，而 Kern 里有 `<` 的类型都是从 `<=>` 得到的（§5.6），没有只有 `<` 的类型，所以结果和 C++ 一样，不是差别。
 - 编译期能用。
 - 和 C++ 的差别：
-  - 没有 `std::tie`、`std::forward_as_tuple`：原来因为类成员不能是引用写不出来，现在可以了（§4.4），还没有写。`tie` 还要求 `tuple` 能从别的 `tuple` 赋值。
+  - 从别的 `tuple`、从 `pair` 转换不是构造函数，是转换运算符，理由和 `pair` 一样；赋值（`std::tie(a, b) = f();`）是 `operator=` 的模板。C++ 在元素只能显式转换时有 `explicit` 的构造函数，这里没有。
+  - **两边都是 `tuple<int32_t&, int32_t&>` 时不能赋值**（`std::tie(a, b) = std::tie(b, a);`），`pair` 也是。C++ 可以，赋给它们指的对象。Kern 里引用成员不能换（§4.4），带引用成员的类没有赋值；要是单给 `tuple` 加上，`std::swap` 两个这样的 `tuple` 会编译通过，结果却错（C++ 就是这样：中间那个临时的 `tuple` 存的也是引用），C++ 因此另写了 `swap` 的重载。交换用 `a.swap(b)`，它交换指的对象。
   - `auto [a, b] = t;` 按顺序给每个元素一个名字（§3.5）。
-  - 没有从别的 `tuple` 类型、从 `pair` 转换的构造函数，没有 `tuple_cat`：聚合没有构造函数，加上就失去了把元素直接造在成员里，理由和 `pair` 一样。
 - 测试：`test/codegen/run-std-tuple.kn`、`test/sema/std-tuple.kn`。
 
 #### `std::variant<Ts...>` 和 `std::visit`（M9）
@@ -1046,7 +1049,7 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 - 值放在一个带成员包的 union 里（`Ts... alts;`，§4.6），后面跟着下标：256 个选项以内一个字节，所以 `variant<char, uint8_t>` 是 2 字节，和 libstdc++ 一样；macOS 上的 libc++ 为了 ABI 稳定用 4 字节的下标，是 8 字节。
 - 有的：默认构造（第一个选项能默认构造时）、从值构造和赋值、`in_place_index<I>` 和 `in_place_type<T>` 构造、`emplace<I>`、`emplace<T>`、拷贝、移动、`index`、`valueless_by_exception`、`swap`、`get<I>`/`get<T>`（左值、`const`、右值）、`get_if`、`holds_alternative`、`variant_size`、`variant_size_v`、`variant_alternative_t`、`variant_npos`、`==`、`<=>`、`hash`、`monostate`（和它的 `hash`）、`visit`（任意多个 variant）、`visit<R>`、成员 `v.visit(f)`。编译期都能用。比较：`==` 和 `<=>`（先比下标，再比值），`<` 这四个由 `<=>` 得到（§5.6）。C++ 的 `variant` 另有自己的 `<` 等四个，用的是选项的 `<`；Kern 里有 `<` 的类型都是从 `<=>` 得到的，所以结果一样，不是差别。
 - **从值构造选哪个选项**：在每个选项 `T` 一个 `F(T)` 的重载里做重载决议，选中哪个就是哪个，和 C++ 一样。C++20 另加一条：会丢信息的转换（narrowing）不算（P0608）；Kern 本来就不做会丢信息的隐式转换，结果一样：`variant<int64_t, double> v = 5` 是 `int64_t`，`variant<float, double> v = 1.0` 是 `double`，`variant<string, bool> v = "abc"` 是 `string`，`variant<int16_t, int64_t>` 用 `uint8_t` 初始化是歧义，三家都报错。两个选项一样合适（`variant<int32_t, int32_t> v = 5`）时报 "cannot initialize"，note 说是哪条约束没满足。
-- **拷贝、移动、析构按选项决定**：所有选项都可平凡拷贝时，这些函数都不写（`requires` 上的 fold，§8.7），`variant<int32_t, double>` 是可平凡拷贝的，拷贝就是拷贝字节；否则按当前的选项调用它自己的。选项不能拷贝（`unique_ptr`）时，拷贝 variant 在用到的地方报错。赋值时两边是同一个选项就直接赋值，不是就先析构旧的再造新的。
+- **拷贝、移动、析构按选项决定**：所有选项都可平凡拷贝时，这些函数都不写（`requires` 上的 fold，§8.7），`variant<int32_t, double>` 是可平凡拷贝的，拷贝就是拷贝字节；否则按当前的选项调用它自己的。有一个选项不能拷贝（`unique_ptr`）时，variant 也不能拷贝，`std::copyable` 这样的 concept 问到的也是不能。选项要是对象类型，不能是 `const T`、引用、`void`。赋值时两边是同一个选项就直接赋值，不是就先析构旧的再造新的。
 - **`visit` 怎么分发**：几个 variant 的下标先合成一个数（`i0 * n1 + i1`，以此类推），一共 N 种组合。N ≤ 16 时写成 `switch`（每个 `case` 是一次直接调用，可以内联）；更多时是一张编译期造好的函数指针表，按下标取一个调用。选这个分界是量出来的（Apple M2 Pro，`-O2`）：表在 5–8 项时 LLVM 会把它变回 `switch`，12 项以上就一直是间接调用；`switch` 到 12–16 项都能全部内联。libc++ 从 11 项起用间接调用，libstdc++ 12 项起用表。
   - 量过（200 万个随机的 variant，每次一个分支预测会失败的分发，取 9 次里最快的，ns/次）：3 个选项 Kern 0.55、libc++ 0.62、libstdc++ 4.1（前两家变成了不分支的选择）；5、8 个选项 Kern 5.8、6.9，libc++ 6.7、8.8，libstdc++ 5.6、6.4；12 到 32 个选项三家都在 6.4–6.9。两个 4 选项的 variant（16 种组合）Kern 7.8，libc++ 8.5，libstdc++ 7.0。最后这一项比 libstdc++ 慢的 0.5–0.8 ns 不在分发上：把 Kern 的这 16 种改成走表，时间不变。
 - 每种组合调用的返回类型必须一样，不然报一条 static_assert："every call of the function has to return the same type, or write std::visit<R> for an R they all convert to"，后面的 note 指回调用 `visit` 的地方。`visit<R>` 把每个结果转成 `R`，`R` 是 `void` 时丢掉结果。
@@ -1563,6 +1566,7 @@ public:
 C++ 对应：在 C++ 里，只声明析构函数时，拷贝操作仍然会自动生成（这一行为已被弃用），而 RAII 类型这样被拷贝，往往就是二次释放。Kern 里这种类型默认既不能拷贝也不能移动，代价是要多写几行 `= default`。
 
 - **`operator=` 可以是模板，但它不管本类的对象**：`a = b` 两边都是 `T` 时总是用拷贝或移动赋值，和构造函数模板的规则（§8.6）一样。C++ 里 `template<typename U> T& operator=(U&&)` 会把不是 `const` 的 `b` 抢走。模板也不算特殊成员，有没有它都不影响编译器生成拷贝和移动赋值。
+- **写成 `const` 的 `operator=` 能给 `const` 对象赋值**，和 C++ 一样，模板也行：`const Ref& operator=(int32_t v) const { *p = v; return *this; }`，对象像指针一样指着别处时用。
 - 使用已被移走的对象只给**警告**（和 clang-tidy 的 `bugprone-use-after-move` 一样），不报错，因为它不一定是错的。（警告还没实现。）
 
 **什么时候拷贝，什么时候移动**，和 C++ 一样：
@@ -1830,7 +1834,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   按值的参数和引用之间不比：`f(T)` 和 `f(const T&)` 同时存在时，用 `T` 调用报歧义。以前实参不是 `const` 时会悄悄选 `f(T)`。
 - 实参是派生类、参数是基类的引用时，先比基类远近，再比引用的种类，和 C++ 的先后一样（[over.ics.rank]/4.4 在 3.2.6 之前）：`g(const Circle&)` 和 `g(Shape&)` 用一个非 `const` 的 `Square`（派生自 `Circle`）调用，选前者，因为 `Circle` 更近，虽然后者少一个 `const`。基类一样近时，`Shape&` 优先于 `const Shape&`，右值时 `Shape&&` 优先于 `const Shape&`，和实参就是 `Shape` 时一样。从派生类推导 `V<T>&` 和 `const V<T>&` 的两个模板也这样选（`test/codegen/run-overload-base-ref.kn`）。以前派生类实参在 `Shape&` 和 `const Shape&` 之间报歧义。
 - 实参要先转换（数值变宽，或者经过 `implicit` 的构造函数、转换运算符）才能绑定到引用时，绑定的是转换出来的临时对象。这时 `T&&` 也优先于 `const T&`，和 C++ 一样（[over.ics.rank]/3.2.3）：`void f(const string&); void f(string&&);`，`f("text")` 调用第二个。
-- 整数字面量本身没有类型（§1），在重载里它只可能传给整数类型的参数（或者能从整数隐式构造的类）。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
+- 整数字面量本身没有类型（§1），在重载里它只可能传给整数类型的参数（或者能从整数隐式构造的类）。造对象时，本类的拷贝和移动构造函数不算：`G g{3}` 只看 `G(int8_t)`。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
 - 同名函数的参数表必须不同（成员函数还可以只差一个 `const`）。只有返回类型不同是错误。`extern "C"` 函数不能重载。
 - 模板实参推导完以后，传给"不是模板参数"的那些参数的整数字面量照样取参数的类型：`template<typename T> T f(T a, uint8_t b)` 可以写 `f(x, 6)`。
 - **默认参数**和 C++ 一样：`int32_t parse(std::string_view s, int32_t base = 10);`，调用时可以从后往前省略有默认值的实参。
@@ -1918,10 +1922,11 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 **`std::function<R(Args...)>`（M7，`lib/std/functional.kn`）**：把任何能用 `Args` 调用、结果能转成 `R` 的对象装进一个类型。写法和 C++ 一样，就是一个偏特化（§8.3）：`template<typename R, typename... Args> class function<R(Args...)>`。
 
 - 能从函数名、函数指针、lambda（捕获了东西的也行）、有 `operator()` 的对象构造（`implicit`），要求能拷贝；`R` 是 `void` 时结果直接丢掉。`mutable` lambda 也行：`operator()` 是 `const` 的，但它调用的是存下来的那个对象本身，和 C++ 一样。
-- 有默认构造、`nullptr`、拷贝、移动、从可调用对象赋值、`= nullptr`、`()`、`operator bool`、`== nullptr`、`swap`。从空函数指针（以及任何和 `nullptr` 相等的对象，比如别的签名的空 `std::function`）构造得到空的，和 C++ 一样。
+- 有默认构造、`nullptr`、拷贝、移动、从可调用对象赋值、`= nullptr`、`()`、`operator bool`、`== nullptr`、`swap`、`result_type`。从空函数指针（以及任何和 `nullptr` 相等的对象，比如别的签名的空 `std::function`）构造得到空的，和 C++ 一样。
 - 构造不了时，报错会说是哪一条不满足：`'NoCall' has no 'operator()'`、`a function of type 'int32_t(int32_t, int32_t)' takes 2 arguments, but 1 was given`。
 - 存放：16 字节以内、对齐不超过 8 的对象直接放在 `function` 里面（函数指针、捕获一两个指针的 lambda），更大的放在堆上，和 libstdc++ 一样；`sizeof(std::function<...>)` 是 32 字节（16 字节放对象或指针，一个调用函数的指针，一个负责拷贝、移动、销毁的指针）。两个指针都指向模板里没捕获东西的 lambda 转成的函数，每种被存放的类型一对。存放区是一个 `union`，所以在里面造别的类型的对象不违反别名规则（§11）。
-- 和 C++ 的差别：调用空的 `std::function` 是 `std::panic`（C++ 抛 `std::bad_function_call`，Kern 没有异常）；没有 `target()`、`target_type()`（没有 RTTI）；不支持只能移动的对象（C++23 的 `std::move_only_function` 也还没有）。
+- 和 C++ 的差别：调用空的 `std::function` 是 `std::panic`（C++ 抛 `std::bad_function_call`，Kern 没有异常）；没有 `target()`、`target_type()`（没有 RTTI）；不支持只能移动的对象（C++23 的 `std::move_only_function` 也还没有）；签名要写出来，`std::function f = lambda;` 推不出来。
+- C++ 围绕它的那些小工具没有，报错会说写什么：`std::bind`、`bind_front`、`not_fn`、`mem_fn` 写一个 lambda；`std::invoke(f, x)` 写 `f(x)`（没有成员指针，直接调用总是行的）；`std::ref`、`reference_wrapper` 用指针，或者按引用捕获。
 - 实现这个类型顺带补上的语言部分：`void` 和引用能做任何模板的实参（§8.1）；`requires` 表达式的参数可以是参数包（`requires(F& f, Args&&... args)`，§8.7）；上面说的 lambda 用外层参数包；`return g();`（§7）。
 - 测试：`test/codegen/run-function.kn`、`run-function-empty.kn`，`test/sema/function.kn`。
 
@@ -2607,11 +2612,11 @@ concept 的名字在它的定义（`;`）之后才有，所以定义里用到自
 **特殊成员函数上的 `requires`。** 类模板的析构函数、拷贝构造、移动构造、拷贝赋值、移动赋值后面可以写 `requires`。条件不成立时，这个函数**不是这个实例的成员**；如果五个都因此不在了，这个类就和什么都没写一样，由编译器生成（§5.4）。`std::optional` 就是这样写的：
 
 ```cpp
-optional(const optional& other) requires (!std::is_trivially_copyable_v<T>) { ... }
+optional(const optional& other) requires copy_constructible<T> && (!std::is_trivially_copyable_v<T>) { ... }
 ~optional() requires (!std::is_trivially_destructible_v<T>) { ... }
 ```
 
-于是 `optional<int32_t>` 没有自己的拷贝构造函数和析构函数，是可平凡拷贝的，拷贝就是拷贝字节，放进 `vector` 可以走 `memcpy`；`optional<string>` 有。C++20 达到同样的效果靠的是"同一个特殊成员函数声明多个、带不同约束、选最受约束的那个"，Kern 一个类里每种特殊成员函数只能有一个，所以规则是"不成立就没有"。
+于是 `optional<int32_t>` 没有自己的拷贝构造函数和析构函数，是可平凡拷贝的，拷贝就是拷贝字节，放进 `vector` 可以走 `memcpy`；`optional<string>` 有。`optional<unique_ptr<T>>` 只有移动的那几个，所以不能拷贝，拷贝它时报错说 "its copy constructor is not there" 和不成立的是哪一条。C++20 达到同样的效果靠的是"同一个特殊成员函数声明多个、带不同约束、选最受约束的那个"，Kern 一个类里每种特殊成员函数只能有一个，所以规则是"不成立就没有"。
 
 条件里能写什么，和别的约束一样：concept、`requires` 表达式、类型 trait、`constexpr` 函数的调用、常量、这个类自己的 `static constexpr` 成员，都可以声明在后面。
 
@@ -2625,6 +2630,8 @@ optional(const optional& other) requires (!std::is_trivially_copyable_v<T>) { ..
 
 - 成员的类先于外层的类定下来。`struct Node { Link<Node> next; };` 里，`Link<T>` 的析构函数写 `requires Copyable<T>`，问到 `Node` 时它还没有定下来。C++ 这时 `Node` 是不完整类型，concept 悄悄地不成立；Kern 报错，因为 `Node` 定下来以后答案可能相反。
 - 条件里写了整个程序都没有的名字，报错，不当作"不成立"：否则拼错一个字母，类就悄悄少了析构函数。这对所有约束都成立。C++ 里，名字出现在依赖模板参数的调用中（`nope(T{})`）时算不成立，别的情况也报错。
+
+**实参传不进去的函数，不问它的约束**，和 C++ 一样（[over.match.viable]/3）。`vector(initializer_list<T>) requires copy_constructible<T>` 不参加 `vector` 的拷贝，所以 `struct Node { std::optional<std::vector<Node>> kids; };` 里问 `vector<Node>` 能不能拷贝，不会绕回 `Node`。
 
 **约束绕回自己是错误。** `template<typename T> requires requires(T t) { g(t); } void g(T t)`：能不能调用 `g(int32_t)` 取决于能不能调用 `g(int32_t)`，两个答案都说得通，所以直接报错，也不因为写在 `requires` 表达式里就当作"不成立"。每次换一组新的实参绕下去的，超过 512 层时报错。
 
@@ -2737,13 +2744,17 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - `f` 不合要求时在调用的地方报错，说清楚哪一条不满足：参数个数不对、`and_then` 的 `f` 返回的不是 `optional`、错误类型不同、`transform` 的 `f` 返回引用（`optional` 装的是对象，C++23 也不允许）。C++ 的标准库在函数体里用 `static_assert` 报，错误出现在库的内部。
 - 返回类型靠 `decltype(f(value))`（§4.7）。没有值时返回 `std::remove_cvref_t<decltype(f(value))>{}`，和 C++ 的写法一样。
 
-`optional<T>` 现在有：默认构造（空）、从 `nullopt_t` 和从 `T` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`value_or`、`reset`、`emplace`、`==`。`expected<T, E>` 有：从 `T` 和从 `unexpected<E>` 的 `implicit` 构造、拷贝和移动、赋值、`has_value`、`operator bool`、`*`、`->`、`value()`、`error()`、`value_or`、`==`。`value()` 在没有值时往标准错误写一行然后 `abort()`。
+`optional<T>` 有 C++23 的全部接口：默认构造（空）、从 `nullopt`、从 `T` 或者能转成 `T` 的值、从 `optional<U>`、`std::in_place` 构造；拷贝、移动、赋值（从值、从 `nullopt`）、`emplace`、`reset`、`swap`；`has_value`、`operator bool`、`*`、`->`、`value()`、`value_or`；和 `optional`、`T`、`nullopt` 的 `==`、`<=>`；`hash`。`expected<T, E>` 也是：默认构造、从值、从 `unexpected<G>`、从 `expected<U, G>`、`std::in_place`、`std::unexpect` 构造；赋值、`emplace`、`swap`；`*`、`->`、`value()`、`error()`、`value_or`、`error_or`；`==`。在右值上取（`*std::move(o)`、`std::move(o).value()`、`value_or`）得到的是右值。`value()` 在没有值时往标准错误写一行然后 `abort()`。
 
-和 C++23 的差别，都是因为语言还缺东西：
+- `T` 要是能换掉的对象：`optional<T&>`、`optional<void>`、`optional<const T>` 报错（`'const int32_t' does not satisfy 'held_'`），`expected` 也是，只是 `T` 可以是 `void`。要引用就装指针；不想让值被改就写 `const std::optional<T>`。C++ 允许 `optional<const T>`，它只能 `emplace`，不能赋值；C++26 有 `optional<T&>`。
+- `T` 不能拷贝时 `optional<T>` 也不能，`std::copyable` 这样的 concept 问到的也是不能；`expected` 要 `T` 和 `E` 都能。类可以装着自己的 `vector`：`struct Node { std::optional<std::vector<Node>> kids; };`（§8.7）。
 
-- 从能转换成 `T` 的值构造（`return "abc";` 返回 `optional<string>`）由一个构造函数模板 `template<typename U> requires std::convertible_to<U, T> implicit optional(U&&)` 负责，和 C++ 一样只有一次转换；`expected` 也有。和 C++ 的差别：C++ 的这个构造函数在 `U` 不能隐式转成 `T` 时仍然存在，只是变成 `explicit`；Kern 没有条件 `explicit`，所以这时没有它，要写 `optional<T>{T{u}}`。
-- 没有和 `T` 或 `nullopt` 直接比较的 `==`、`swap`。`expected<T, E>` 没有 `emplace`。
-- `constexpr std::optional<int32_t> x;` 这样的常量写不出来（§3.3：有构造函数的类不能做常量）。
+和 C++23 的差别：
+
+- 从 `U` 构造，`U` 能隐式转成 `T` 时是 `implicit`，只能显式转时要写 `optional<T>{u}`，和 C++ 一样。但 `optional<U>` 到 `optional<T>` 只有元素能隐式转换时才有，别的写 `o.transform(...)`。
+- 没有 `std::make_optional`，写 `std::optional{v}` 或者 `std::optional<T>{std::in_place, args...}`，报错会说。
+- `a = {}` 不行，花括号做实参要写类型（§3.2），写 `a = std::nullopt`。
+- `expected` 的赋值和 `emplace` 在 C++ 里要求构造或移动不抛异常；Kern 没有异常（§9），不要求。
 - `T` 可平凡拷贝时 `optional<T>` 也可平凡拷贝，这一点和 C++ 一样（§8.7 末尾）；但 C++ 还分别看拷贝构造、移动构造、赋值各自是否平凡，Kern 的库只用了"整体可平凡拷贝"和"可平凡析构"两个条件。
 
 ---
@@ -2828,7 +2839,9 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 - 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
 - **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。`unique_ptr<Circle>` 可以隐式转成 `unique_ptr<Shape>`（`std::unique_ptr<Shape> p = std::make_unique<Circle>(1);`），删除器也随之转换；`Shape` 的析构函数是虚的（§5.7），所以析构的是 `Circle`。`Shape` 是接口、不在 `Circle` 开头时也一样：`default_delete` 先用 `dynamic_cast<void*>` 找到整个对象的起点，再析构、释放（C++ 靠编译器生成的"deleting destructor"做同一件事）。
-- 和 C++ 的差别：没有 `unique_ptr<T[]>`（需要偏特化，M7 有了，还没写；先用 `std::vector`）；`unique_ptr<void, D>` 写不出来（`void` 现在能做模板实参了，但成员都随类一起声明，`T& operator*()` 在 `T = void` 时声明不出来；C++ 用 `add_lvalue_reference_t<T>` 绕过）；没有 `<`（等 `operator<=>`）。
+- 比较有 `==`、`<=>`（按地址，两边是同一个类型；C++ 还能比 `unique_ptr<Circle>` 和 `unique_ptr<Shape>`，这里写 `p.get() == q.get()`）和 `== nullptr`；`std::hash<std::unique_ptr<T, D>>` 就是里面那个指针的。`unique_ptr<void, D>` 可以，只是 `*p` 用不了；`unique_ptr<const T>` 可以。
+- **删除器是函数指针时必须给出来**：`std::unique_ptr<File, void (*)(File*)> f{open(), close};`。少写了报错（C++ 一样），不然析构时会调用空指针。
+- 和 C++ 的差别：没有 `unique_ptr<T[]>`（用 `std::vector`），没有 `make_unique_for_overwrite`（对象总有一个初始值，§4.1）。没有 `std::addressof`：`&` 不能重载（§5.6）。
 - `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
 - 编译期执行（§10）时这些规则都会检查，和 clang 一样：`allocate` 得到的内存里没有对象，`construct_at` 之前读写都报错，`int32_t` 也一样（`*p = 3;`）。C++20 在运行时让 `malloc` 来的内存自动有 `int` 这类对象（P0593），常量求值不适用，clang 也报错。`destroy_at` 之后读写、调用成员函数、再次析构都报错，作用域结束时析构一个已经 `destroy_at` 过的变量也是；存储还在，可以再 `construct_at`。对有虚函数的类，`destroy_at` 结束的是整个对象（析构函数是虚的）。没释放的内存报错并指出分配的位置（`test/sema/constexpr-allocate.kn`、`test/codegen/run-constexpr-allocate.kn`）。`deallocate(p, n)` 的 `n` 和分配时不同也报错：C++ 要求 `n` 等于 `allocate` 时给的数（[allocator.members]），库函数的前提不满足时常量求值可以报也可以不报（[expr.const]/5），clang 和 gcc 不报，Kern 报。运行时不检查，和 C++ 一样。

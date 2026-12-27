@@ -786,7 +786,7 @@ int32_t main() { static_cast<A>(3); return 0; } // expect-error: cannot create a
 //--- abs-vector.kn
 import std;
 struct A { virtual void f() = 0; };
-int32_t main() { std::vector<A> v; v.resize(2); return 0; } // expect-error: 'resize' cannot be called: the constraint of none of its
+int32_t main() { std::vector<A> v; v.resize(2); return 0; } // expect-error: 'resize' cannot be called: its constraint is not satisfied
 
 //--- abs-function-type.kn
 import std;

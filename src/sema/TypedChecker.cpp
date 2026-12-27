@@ -951,18 +951,25 @@ TypedChecker::Stage TypedChecker::judge(const Candidate &Of,
   const FunctionDecl *F = Of.F;
   if (!F->getReturnType())
     return Stage::Broken;
-  if (!S.checkMemberConstraint(F, nullptr))
-    return Stage::Constraint;
-
   bool LacksObject = C.lacksObject(F);
   size_t Params = F->getParams().size() - LacksObject;
   size_t Given = Args.size() - C.objectArgs(Of);
-  if (Params < C.Markers)
-    return Stage::Count;
-  size_t Most = Params - C.Markers;
-  if (Given < std::min<size_t>(F->getMinArgs() - LacksObject, Most) ||
+  size_t Most = Params - std::min<size_t>(Params, C.Markers);
+  if (Params < C.Markers ||
+      Given < std::min<size_t>(F->getMinArgs() - LacksObject, Most) ||
       (Given > Most && !F->isVariadic()))
     return Stage::Count;
+  // The constraint of a function that takes something else is not asked: it
+  // can lead back here. "vector(initializer_list<T>) requires
+  // copy_constructible<T>" is not what copies a vector, and a T can hold
+  // vectors of T that are copied with it.
+  if (F->getRequiresClause())
+    for (size_t I = 0; I != Args.size(); ++I)
+      if (QualType P = C.paramOf(Of, I);
+          P && Args[I].K == Operand::Typed && !convert(Args[I], P))
+        return Stage::Unasked;
+  if (!S.checkMemberConstraint(F, nullptr))
+    return Stage::Constraint;
 
   if (C.StaticOnly && (F->isMethod() || LacksObject))
     return Stage::NeedsObject;
@@ -995,6 +1002,13 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
     }
   };
   Keep(Stage::Arguments);
+  // Nothing got further, so what is wrong is the arguments.
+  if (Result.Reached == Stage::Unasked) {
+    for (Candidate &F : Result.All)
+      if (F.Reached == Stage::Unasked)
+        F.Reached = Stage::Arguments;
+    Keep(Stage::Arguments);
+  }
   // "A::f(x)": those that need an object take part all the same, and one
   // of them can be the best, which is an error ([over.call.func]/3).
   if (C.StaticOnly && !Left.empty()) {
@@ -1019,6 +1033,9 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
           !P->getReferent().isConst())
         return false;
       P = P.getNonReferenceType();
+      if (F.F->isConstructor() && P->isRecord() &&
+          P->getRecordDecl() == F.F->getParent())
+        return false; // to copy one made from the number
       return (P->isRecord() ? S.literalHint(P) : P)->isInteger();
     };
     auto TakesAll = [&](const Candidate *F) {
@@ -1085,7 +1102,14 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
     Result.F = F.F;
     Result.Reversed = F.Reversed;
   };
-  if (Only)
+  // But not one that only copies or moves the class, where the constraint of
+  // another constructor is what is in the way.
+  auto KeptOut = [](const Candidate &F) {
+    return F.Reached == Stage::Constraint;
+  };
+  if (Only &&
+      (Left[0]->Reached == Stage::Fits || !C.Made ||
+       !Left[0]->F->isSpecialMember() || llvm::none_of(Result.All, KeptOut)))
     return Choose(*Left[0]);
 
   // The best is worse than no other on any argument, and better on one.
@@ -2351,18 +2375,28 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
   bool Plain = E->getOp() == BinaryOp::Assign;
   // A temporary object can be assigned to, as in C++: its operator= is a
   // member function like any other. A class keeps that out with
-  // "operator=(...) &". Not "std::move(c) = x" with c const.
-  bool Changes = !Plain || (!To.isLValue() && !To.type().isConst()) ||
-                 S.mayChange(To.Syntax, To.type(), /*IsLValue=*/true,
-                             namedBy(To), E->getOpLoc(), "assign to");
+  // "operator=(...) &". Not "std::move(c) = x" with c const, unless there
+  // is one for const objects: of a class that stands for another object,
+  // which is what is assigned to.
+  llvm::SmallVector<FunctionDecl *, 4> Declared;
+  llvm::SmallVector<TemplateDecl *, 2> Templates;
+  if (Plain)
+    Sema::memberOverloads(R, "operator=", &Declared, &Templates);
+  bool Changes =
+      !Plain || (!To.isLValue() && !To.type().isConst()) ||
+      llvm::any_of(Declared, [](auto *F) { return F->takesConstObject(); }) ||
+      llvm::any_of(
+          Templates,
+          [](auto *T) {
+            return cast<FunctionDecl>(T->getPattern())->takesConstObject();
+          }) ||
+      S.mayChange(To.Syntax, To.type(), /*IsLValue=*/true, namedBy(To),
+                  E->getOpLoc(), "assign to");
   Operand From = check(E->getRHS());
   if (!Changes || (Plain && !S.checkSettled(R, E->getOpLoc(), E->getRange())))
     return {};
-  llvm::SmallVector<FunctionDecl *, 4> Declared;
-  llvm::SmallVector<TemplateDecl *, 2> Templates;
   if (Plain) {
-    Sema::memberOverloads(R, "operator=", &Declared, &Templates);
-    // They have no say in assigning an object of the class itself.
+    // The templates have no say in assigning an object of the class itself.
     if (From && From.isRecord() && From.type()->getRecordDecl() == R)
       Templates.clear();
     if (Declared.empty() && Templates.empty() && !R->getCopyAssignment() &&
@@ -2372,6 +2406,15 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
     }
     if (!From)
       return From;
+    // Another "operator=" is not what was meant, if the class would have
+    // had one for this but for its requires clause.
+    if (From.isRecord() && From.type()->getRecordDecl() == R &&
+        !R->getCopyAssignment() &&
+        (From.isLValue() || !R->getMoveAssignment()) &&
+        !S.whyDropped(R, /*Assignment=*/true, !From.isLValue()).empty()) {
+      S.reportNotAssignable(R, E->getOpLoc(), E->getLHS()->getRange());
+      return invalid("no assignment");
+    }
     // A class that is copied bit by bit is stored like a number.
     if (Declared.empty() && Templates.empty() && R->hasTrivialCopy()) {
       Operand O = settle(From, T);

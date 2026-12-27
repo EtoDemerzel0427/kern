@@ -2,10 +2,11 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "basic/LibraryNames.h"
 #include "llvm/ADT/ScopeExit.h"
-#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 
@@ -1140,47 +1141,6 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   return true;
 }
 
-/// What Kern has for std::Name, a name of <type_traits>, <limits> or
-/// <cstddef> that std does not have (spec §8.4).
-static std::string insteadOfTrait(llvm::StringRef Name) {
-  if (Name == "enable_if" || Name == "enable_if_t" || Name == "void_t")
-    return "; a template says what it needs with 'requires'";
-  if (Name == "integral_constant" || Name == "bool_constant" ||
-      Name == "true_type" || Name == "false_type")
-    return "; write a 'constexpr' variable, or a variable template";
-  if (Name == "weak_ordering")
-    return "; '<=>' gives a 'std::strong_ordering', or for floating-point "
-           "numbers a 'std::partial_ordering'";
-  if (Name == "byte")
-    return "; write 'uint8_t'";
-  if (Name == "remove_cv" || Name == "remove_cv_t")
-    return "; write 'std::remove_const_t'";
-  if (Name == "decay" || Name == "decay_t")
-    return "; write 'std::remove_cvref_t'";
-  if (!Name.consume_front("is_"))
-    return "";
-  bool IsValue = Name.consume_back("_v");
-  llvm::StringRef Concept =
-      llvm::StringSwitch<llvm::StringRef>(Name)
-          .Cases({"integral", "floating_point", "constructible",
-                  "copy_constructible", "move_constructible", "destructible",
-                  "swappable", "invocable"},
-                 Name == "constructible" ? "constructible_from" : Name)
-          .Case("signed", "signed_integral")
-          .Case("unsigned", "unsigned_integral")
-          .Case("convertible", "convertible_to")
-          .Case("default_constructible", "default_initializable")
-          .Case("assignable", "assignable_from")
-          .Case("copy_assignable", "assignable_from<T&, const T&>")
-          .Case("move_assignable", "assignable_from<T&, T>")
-          .Default("");
-  if (!Concept.empty())
-    return ("; it is the concept 'std::" + Concept + "'").str();
-  if (Name.starts_with("nothrow_"))
-    return "; no function can throw";
-  return IsValue ? "" : ("; write 'std::is_" + Name + "_v'").str();
-}
-
 void Parser::reportNotAType(const QualifiedName &Q) {
   llvm::StringRef Name = Q.Name.getText();
   // The ordered containers of C++ that are trees (spec §4.5). Kern has the
@@ -1193,7 +1153,7 @@ void Parser::reportNotAType(const QualifiedName &Q) {
           "'" + Name + "' is not a type in " +
               (Q.Qualifier == "::" ? std::string("the root module")
                                    : "'" + Q.Qualifier + "'") +
-              (Q.Qualifier == "std" ? insteadOfTrait(Name) : ""));
+              (Q.Qualifier == "std" ? insteadOfStdName(Name) : ""));
     return;
   }
   bool Multi = Name.starts_with("multi");
@@ -3146,13 +3106,30 @@ bool Parser::isTemplateFriend() const {
     else if (T.isOneOf(tok::greater, tok::r_paren) && --Depth == 0)
       break;
   }
-  return peek(I + 1).is(tok::kw_friend) &&
-         peek(I + 2).isOneOf(tok::kw_class, tok::kw_struct, tok::kw_union);
+  // Its requires clause, in which braces only follow another 'requires'
+  // and the parameters of that.
+  if (peek(++I).is(tok::kw_requires)) {
+    bool Braces = false;
+    for (Depth = 0; Depth || peek(I).isNot(tok::kw_friend); ++I) {
+      const Token &T = peek(I);
+      if (T.is(tok::eof) ||
+          (!Depth && (T.is(tok::semi) || (T.is(tok::l_brace) && !Braces))))
+        return false;
+      if (T.isOneOf(tok::l_paren, tok::l_brace))
+        ++Depth;
+      else if (T.isOneOf(tok::r_paren, tok::r_brace) && Depth)
+        --Depth;
+      if (!Depth)
+        Braces = T.is(tok::kw_requires) || (Braces && T.is(tok::r_paren));
+    }
+  }
+  return peek(I).is(tok::kw_friend) &&
+         peek(I + 1).isOneOf(tok::kw_class, tok::kw_struct, tok::kw_union);
 }
 
 // template-friend:
-//   'template' '<' template-params '>' 'friend' ('class' | 'struct')
-//       qualified-name ';'
+//   'template' '<' template-params '>' requires-clause?
+//       'friend' ('class' | 'struct') qualified-name ';'
 void Parser::parseTemplateFriend(
     llvm::SmallVectorImpl<RecordDecl::FriendTemplateName> &Out) {
   llvm::SMLoc Start = consume().getLocation(); // 'template'

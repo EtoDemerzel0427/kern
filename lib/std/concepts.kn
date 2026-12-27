@@ -37,6 +37,12 @@ concept destructible = !is_function_v<T> &&
 template <typename T>
 concept destroyed_ = requires(T* p) { std::destroy_at(p); };
 
+/// What an optional, an expected or a variant can hold: an object, which
+/// can be replaced by another. To refer to one, hold a pointer; to keep
+/// it from being changed, make the whole const.
+template <typename T>
+concept held_ = is_object_v<T> && !is_const_v<T>;
+
 /// A T can be made from these: with a constructor of the class, or because
 /// the one value given converts to T.
 export template <typename T, typename... Args>
