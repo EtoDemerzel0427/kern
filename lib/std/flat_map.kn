@@ -465,7 +465,7 @@ public:
     }
     /// Entry by entry, the key and then the value.
     constexpr members_ordering_<K, V> operator<=>(const flat_map& other) const
-        requires three_way_comparable<K> && three_way_comparable<V> {
+        requires ordered_<K> && ordered_<V> {
         return this->compare(other);
     }
 
@@ -581,7 +581,7 @@ public:
     }
     /// Entry by entry, the key and then the value.
     constexpr members_ordering_<K, V> operator<=>(const flat_multimap& other) const
-        requires three_way_comparable<K> && three_way_comparable<V> {
+        requires ordered_<K> && ordered_<V> {
         return this->compare(other);
     }
 };

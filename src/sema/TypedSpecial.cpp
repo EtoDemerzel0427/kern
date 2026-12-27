@@ -243,6 +243,7 @@ Usage usageOf(BuiltinFn Fn) {
   case BuiltinFn::CountTrailingZeros:
   case BuiltinFn::ByteSwap:
   case BuiltinFn::ArgumentText:
+  case BuiltinFn::ToUnderlying:
     return {1, 1, Name + "(x)"};
   case BuiltinFn::MulHigh:
     return {2, 2, Name + "(a, b)"};
@@ -371,6 +372,12 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
     if (!T->isInteger())
       return Wrong(0, "'" + Name + "' takes an integer" + Not);
     return Gives(T, T, First);
+  case BuiltinFn::ToUnderlying:
+    if (!T->isEnum())
+      return Wrong(0, "'" + Name + "' takes a value of an enum" + Not);
+    return typed(
+        convertValue(First, T->getEnumDecl()->getUnderlyingType(), E->getLoc()),
+        E);
   case BuiltinFn::MulHigh: {
     hir::Expr *Second = value(adapt(check(Args[1]), T));
     if (!Second)
@@ -395,7 +402,7 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   case BuiltinFn::BitCast:
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
-  case BuiltinFn::TargetArch:
+  case BuiltinFn::TargetArch: // handled above
     break;
   }
   llvm_unreachable("unknown builtin");

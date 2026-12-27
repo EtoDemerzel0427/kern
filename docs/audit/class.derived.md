@@ -90,7 +90,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 还没有的
 
-- `std::is_abstract_v`（abs-trait），留给标准库的审计。
 - `std::array<A, 2>*`，`A` 是抽象类：Kern 写到这个类型就实例化 `array`，报错；C++ 只有指针时不实例化。这是模板实例化时机的问题，留给第 13 章（[temp.inst]/2）。
 - 有些错误报在标准库的代码里（`std::make_unique<A>()`、`std::array<A, 2>`，`A` 是抽象类），审计脚本只认例子自己的行，所以没有收进例子；手动试过，都报错。
 - 基类是别的模块的类模板的实例时，不能只写模板名 `Box::get()`，要写 `ds::Box<int32_t>::get()`。

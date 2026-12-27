@@ -37,9 +37,14 @@ export constexpr bool is_gteq(partial_ordering c) {
     return c == partial_ordering::greater || c == partial_ordering::equivalent;
 }
 
-/// 'a <=> b' is valid for two T (C++20).
+/// 'a <=> b' is valid for two T: what a class made of Ts needs to have a
+/// '<=>' of its own.
+template <typename T>
+concept ordered_ = requires(const T& a, const T& b) { a <=> b; };
+
+/// Two T compare with '<=>' and with '=='.
 export template <typename T>
-concept three_way_comparable = requires(const T& a, const T& b) { a <=> b; };
+concept three_way_comparable = ordered_<T> && equality_comparable<T>;
 
 /// What 'a <=> b' gives for a class made of members of types Ts, compared
 /// one after the other: strong_ordering when each member's is, otherwise

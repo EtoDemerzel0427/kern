@@ -1472,6 +1472,8 @@ private:
   /// valid makes it false, not an error. Why, if not null, is told what
   /// failed.
   bool isSatisfied(Expr *E, std::string *Why);
+  /// The last of those: a bool known while compiling.
+  bool isTrue(Expr *E, std::string *Why);
   bool isConceptSatisfied(const ConceptDecl *C,
                           llvm::ArrayRef<TemplateArg> Args, std::string *Why);
   /// The requires-clause of a template, for these arguments.
@@ -1637,6 +1639,10 @@ private:
   /// they are called, the same function type and the same requirements.
   bool isSameFunctionTemplate(const TemplateDecl *A, const TemplateDecl *B);
   class ConstraintOrder;
+  /// Whether E, a name with template arguments in a constraint, is that of
+  /// a variable template: "is_pointer_v<T>". Hidden is set if it is one its
+  /// module does not export, which is reported.
+  bool isTemplateVariable(const DeclRefExpr *E, bool *Hidden);
   /// Reports the names in a constraint that should be concepts and are
   /// not. They do not depend on what the template is used with, so this
   /// does not wait for a use.

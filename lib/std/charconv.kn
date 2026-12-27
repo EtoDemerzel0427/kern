@@ -175,7 +175,7 @@ constexpr to_chars_result divided_to_chars(char* first, char* last,
 /// stops the program (C++ leaves it undefined). bool and char are not
 /// integers in Kern (spec §4.1), so they have no to_chars.
 export template <typename T>
-    requires integer<T>
+    requires integral<T>
 constexpr to_chars_result to_chars(char* first, char* last, T value,
                                    int32_t base = 10,
                                    source_location at = source_location::current()) {

@@ -67,7 +67,7 @@ bool boolSwap(bool b) { return __builtin_bswapg(b); }
 int32_t twoArgs(uint32_t x) { return __builtin_clzg(x, 32); }
 // CHECK: bit-cast.kn:[[@LINE-1]]:38: error: '__builtin_clzg' is called as '__builtin_clzg(x)'
 int32_t notUnsigned(int32_t x) { return std::popcount(x); }
-// CHECK: bit-cast.kn:[[@LINE-1]]:41: error: the constraint of 'popcount' is not satisfied: 'int32_t' does not satisfy 'unsigned_integer'
+// CHECK: bit-cast.kn:[[@LINE-1]]:41: error: the constraint of 'popcount' is not satisfied: 'int32_t' does not satisfy 'unsigned_integral'
 // CHECK: bit.kn:{{[0-9]+}}:{{[0-9]+}}: note: 'popcount' is declared here
 
 int32_t main() { return 0; }

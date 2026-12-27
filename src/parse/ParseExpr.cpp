@@ -952,17 +952,8 @@ Expr *Parser::parseTypeTrait(llvm::SMLoc Start) {
                                      rangeFrom(Start));
   }
 
-  TypeTrait Trait = Name.getText() == "is_trivially_copyable_v"
-                        ? TypeTrait::IsTriviallyCopyable
-                    : Name.getText() == "is_trivially_destructible_v"
-                        ? TypeTrait::IsTriviallyDestructible
-                    : Name.getText() == "convertible_to"
-                        ? TypeTrait::IsConvertible
-                    : Name.getText() == "is_polymorphic_v"
-                        ? TypeTrait::IsPolymorphic
-                        : TypeTrait::IsSame;
-  unsigned Wanted =
-      Trait == TypeTrait::IsSame || Trait == TypeTrait::IsConvertible ? 2 : 1;
+  TypeTrait Trait = *findTypeTrait(Name.getText());
+  unsigned Wanted = getNumTypes(Trait);
   if (!expect(tok::less, "after 'std::" + Name.getText() +
                              "': the type it is asked about"))
     return nullptr;
@@ -1383,6 +1374,8 @@ Expr *Parser::parsePrimary() {
         Fn = BuiltinFn::TargetOS;
       else if (Text == "__builtin_target_arch")
         Fn = BuiltinFn::TargetArch;
+      else if (Text == "__builtin_to_underlying")
+        Fn = BuiltinFn::ToUnderlying;
       if (Fn) {
         consume();
         consume();
@@ -1450,12 +1443,7 @@ Expr *Parser::parsePrimary() {
       }
       if (cur().is(tok::identifier) && findBuiltinFn(cur().getText()))
         return parseBuiltinCall(Start);
-      if (cur().is(tok::identifier) &&
-          (cur().getText() == "is_trivially_copyable_v" ||
-           cur().getText() == "is_trivially_destructible_v" ||
-           cur().getText() == "is_same_v" || cur().getText() == "same_as" ||
-           cur().getText() == "convertible_to" ||
-           cur().getText() == "is_polymorphic_v"))
+      if (cur().is(tok::identifier) && findTypeTrait(cur().getText()))
         return parseTypeTrait(Start);
       if (cur().is(tok::identifier) && cur().getText() == "forward") {
         consume();

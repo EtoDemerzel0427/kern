@@ -365,7 +365,7 @@ public:
     /// type is worked out where it is used: asking about T here would ask
     /// about a Node while "struct Node { vector<Node> children; }" is still
     /// being defined.
-    constexpr auto operator<=>(const vector& other) const requires three_way_comparable<T> {
+    constexpr auto operator<=>(const vector& other) const requires ordered_<T> {
         members_ordering_<T> r{};
         size_t common = size_ < other.size_ ? size_ : other.size_;
         for (size_t i = 0; i < common; ++i) {

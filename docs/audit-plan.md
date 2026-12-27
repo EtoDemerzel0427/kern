@@ -59,6 +59,14 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 
 先审第 3～5 步碰到的条款，趁记忆还新：[expr.const]、[dcl.constexpr]、[basic.life]、[class.union]，以及它们引用的地方。然后按标准的顺序审核心语言，再审标准库，Kern 自己的规则穿插在相关的条款之后。
 
+标准库也按标准的顺序，分成这几块（2026-12-26 定）：
+
+1. 第 17、18、21 章：语言支持、concept、类型特征。
+2. 第 20 章：`unique_ptr`、`allocate` 这些；第 22 章前半：`pair`、`tuple`、`optional`、`variant`、`expected`、`function`。
+3. 第 22 章后半：`<bit>`、`to_chars`、`format`、`print`；第 23 章：`string`、`string_view`。
+4. 第 24 章：容器。
+5. 第 25～27 章里有的：迭代器、范围、算法。
+
 ## 进度
 
 | 条款 | 表 | 对照程序 | 日期 |
@@ -104,3 +112,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [temp] 13.10（模板实参推导、函数模板的次序、重载） | `docs/audit/temp.deduct.md` | `test/audit/temp-deduct.kn`，C++ 的在 `test/audit/Inputs/temp-deduct.cpp` | 2026-12-26 |
 | [except] 第 14 章（异常；Kern 用 `std::expected` 和 `try` 代替） | `docs/audit/except.md` | `test/audit/except.kn`，C++ 的在 `test/audit/Inputs/except.cpp` | 2026-12-26 |
 | [cpp] 第 15 章（预处理；Kern 没有，审的是代替它的写法），核心语言到此审完 | `docs/audit/cpp.md` | `test/audit/cpp.kn`，C++ 的在 `test/audit/Inputs/cpp.cpp` | 2026-12-26 |
+| 标准库：[support] 第 17 章里有的（`numeric_limits`、`exit`、`source_location`、`initializer_list`、比较的结果类型）、[concepts] 第 18 章、[meta] 第 21 章 | `docs/audit/lib.support.md` | `test/audit/lib-support.kn`，C++ 的在 `test/audit/Inputs/lib-support.cpp` | 2026-12-26 |

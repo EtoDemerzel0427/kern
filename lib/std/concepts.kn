@@ -1,21 +1,139 @@
-// The concepts the containers ask of their elements, named as in C++.
-// std::same_as and std::convertible_to are built into the compiler.
+// Concepts: what templates ask of their arguments, named as in C++'s
+// <concepts>. std::same_as and std::convertible_to are built into the
+// compiler, as are the traits "std::is_..._v" that none of these asks.
+//
+// Where C++ has a trait and a concept for one question, Kern has the
+// concept: a concept is a bool too, so "std::integral<T>" also stands
+// where C++ has "std::is_integral_v<T>" (spec §8.4).
 
-/// "T{}" makes one from nothing.
+/// The integers of every size. Not bool and char, which C++'s includes:
+/// in Kern they are not numbers, "c + 1" is an error (spec §4.2).
 export template <typename T>
-concept default_initializable = requires { T{}; };
+concept integral = signed_integral<T> || unsigned_integral<T>;
 
-/// A new T can be made as a copy of one.
 export template <typename T>
-concept copy_constructible = requires(const T& from) { T{from}; };
+concept signed_integral =
+    is_one_of_<remove_const_t<T>, int8_t, int16_t, int32_t, int64_t, ptrdiff_t>;
+
+export template <typename T>
+concept unsigned_integral =
+    is_one_of_<remove_const_t<T>, uint8_t, uint16_t, uint32_t, uint64_t, size_t>;
+
+export template <typename T>
+concept floating_point = is_one_of_<remove_const_t<T>, float, double>;
+
+/// Base is Derived or a base of it, and a pointer to a Derived converts to
+/// one to its Base: the way there is public and there is only one.
+export template <typename Derived, typename Base>
+concept derived_from = std::is_base_of_v<Base, Derived> &&
+    std::convertible_to<const Derived*, const Base*>;
+
+/// Objects of type T can go away: the destructor is there and may be
+/// called. Of a reference nothing has to go away.
+export template <typename T>
+concept destructible = !is_function_v<T> &&
+    destroyed_<conditional_t<is_reference_v<T>, bool, remove_const_t<T>>>;
+
+template <typename T>
+concept destroyed_ = requires(T* p) { std::destroy_at(p); };
+
+/// A T can be made from these: with a constructor of the class, or because
+/// the one value given converts to T.
+export template <typename T, typename... Args>
+concept constructible_from = destructible<T> && (is_made_of_<T, Args...> ||
+    (sizeof...(Args) == 1 && !is_made_by_class_<T> && (std::convertible_to<Args, T> && ...)));
+
+template <typename T>
+concept is_made_by_class_ = std::is_class_v<remove_const_t<T>> || std::is_union_v<remove_const_t<T>>;
+template <typename T, typename... Args>
+concept is_made_of_ = !is_reference_v<T> && !std::is_abstract_v<remove_const_t<T>> &&
+    (is_made_by_class_<T> || sizeof...(Args) == 0) &&
+    requires(Args&&... args) { T(std::forward<Args>(args)...); };
+
+// The next three say what they need of a T themselves, not with
+// constructible_from, so that a message says what is wrong with the T.
+
+/// "T{}" makes one from nothing. C++ also asks for "T x;", which in Kern
+/// only a class can be made with (spec §3.2).
+export template <typename T>
+concept default_initializable = is_object_v<T> && destructible<T> && requires { T{}; };
 
 /// A new T can be made from one that is given up. Every type that can be
-/// copied can: the copy stands in for the move.
+/// copied can, unless it says otherwise: the copy stands in for the move.
 export template <typename T>
-concept move_constructible = requires(T&& from) { T{std::move(from)}; };
+concept move_constructible = destructible<T> &&
+    requires(T&& from) { T(std::forward<T>(from)); } && std::convertible_to<T, T>;
+
+/// A new T can be made as a copy of one, whichever way that one is given.
+export template <typename T>
+concept copy_constructible = destructible<T> && requires(const T& from) { T(from); } &&
+    move_constructible<T> && std::convertible_to<const T&, T> &&
+    constructible_from<T, T&> && std::convertible_to<T&, T> &&
+    constructible_from<T, const T> && std::convertible_to<const T, T>;
+
+/// "a = b", with an a of type To, an lvalue reference, and a b of type
+/// From, and it gives a.
+export template <typename To, typename From>
+concept assignable_from = is_lvalue_reference_v<To> &&
+    requires(To to, From&& from) {
+        { to = std::forward<From>(from) } -> std::same_as<To>;
+    };
+
+/// std::swap exchanges two of them.
+export template <typename T>
+concept swappable = requires(T& a, T& b) { std::swap(a, b); };
 
 /// Two of them compare with "==".
 export template <typename T>
 concept equality_comparable = requires(const T& a, const T& b) {
     { a == b } -> std::same_as<bool>;
 };
+
+/// Two of them compare with "==", "<" and the rest.
+export template <typename T>
+concept totally_ordered = equality_comparable<T> && requires(const T& a, const T& b) {
+    { a < b } -> std::same_as<bool>;
+};
+
+/// Objects that can be moved around: made from another, assigned, swapped.
+export template <typename T>
+concept movable = is_object_v<T> && move_constructible<T> && assignable_from<T&, T> && swappable<T>;
+
+/// And copied.
+export template <typename T>
+concept copyable = copy_constructible<T> && movable<T> && assignable_from<T&, T&> &&
+    assignable_from<T&, const T&> && assignable_from<T&, const T>;
+
+/// And made from nothing.
+export template <typename T>
+concept semiregular = copyable<T> && default_initializable<T>;
+
+/// And compared with "==": what behaves like an int32_t.
+export template <typename T>
+concept regular = semiregular<T> && equality_comparable<T>;
+
+/// "f(args...)" can be called.
+export template <typename F, typename... Args>
+concept invocable = requires(F&& f, Args&&... args) {
+    std::forward<F>(f)(std::forward<Args>(args)...);
+};
+
+/// And gives the same for the same arguments, which the compiler does not
+/// check.
+export template <typename F, typename... Args>
+concept regular_invocable = invocable<F, Args...>;
+
+/// It answers yes or no.
+export template <typename F, typename... Args>
+concept predicate = regular_invocable<F, Args...> && requires(F&& f, Args&&... args) {
+    { std::forward<F>(f)(std::forward<Args>(args)...) } -> std::convertible_to<bool>;
+};
+
+/// It answers for any two of Ts and Us.
+export template <typename F, typename T, typename U>
+concept relation = predicate<F, T, T> && predicate<F, U, U> && predicate<F, T, U> &&
+    predicate<F, U, T>;
+
+/// And puts them in order, as "<" does, which the compiler does not check.
+export template <typename F, typename T, typename U>
+concept strict_weak_order = relation<F, T, U>;

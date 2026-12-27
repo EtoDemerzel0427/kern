@@ -81,7 +81,7 @@ struct Outer {
   constexpr Outer() : a(1), h() { std::destroy_at(&h.i); }
 };
 constexpr Outer Ended{};
-// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'Ended' has to be a constant, and computing it leaves 'h.i' in the value after its lifetime ended
+// CHECK-DAG: :[[@LINE-1]]:17: error: the value of 'Ended' has to be a constant, and computing it leaves 'h.i' in the value after its lifetime ended
 struct Base {
   int32_t k;
   // CHECK-DAG: :[[@LINE-1]]:11: note: 'k' is declared here
@@ -91,6 +91,6 @@ struct Derived : Base {
   constexpr Derived() : Base{1}, m(2) { std::destroy_at(&k); }
 };
 constexpr Derived EndedBase{};
-// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'EndedBase' has to be a constant, and computing it leaves 'Base.k' in the value after its lifetime ended
+// CHECK-DAG: :[[@LINE-1]]:19: error: the value of 'EndedBase' has to be a constant, and computing it leaves 'Base.k' in the value after its lifetime ended
 
 int32_t main() { return 0; }

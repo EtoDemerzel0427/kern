@@ -2363,9 +2363,9 @@ bool Sema::deduceTemplateArgs(const TemplateDecl *T, const TypeRepr *P,
       (Named->getOuter() && (!Named->hasTemplateArgs() || inParam(Named, T))))
     return true;
   // "const T" matched against "const int32_t" gives T = int32_t. No
-  // reference is a "const T".
+  // reference is a "const T", nor is a function.
   if (Named->isConst()) {
-    if (A->isReference())
+    if (A->isReference() || A->isFunction())
       return true;
     A = A.withoutConst();
   }
@@ -3899,6 +3899,27 @@ const ConceptDecl *Sema::findConcept(llvm::StringRef Qualifier,
   return nullptr;
 }
 
+bool Sema::isTemplateVariable(const DeclRefExpr *E, bool *Hidden) {
+  llvm::StringRef Name = E->getName();
+  if (E->getQualifier().empty())
+    return isVariableTemplate(lookup(Name));
+  const ModuleDecl *Mod;
+  {
+    DiagTrap Quiet;
+    llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+    if (!findModule(E->getQualifier(), E->getRange(), Mod))
+      return false;
+  }
+  noteName(Mod, Name);
+  const Decl *D = Mod->Names.lookup(Name);
+  if (!isVariableTemplate(D))
+    return false;
+  if (Mod == CurModule || Mod->exports(Name))
+    return true;
+  *Hidden = !checkExported(Mod, D, Name, E->getRange());
+  return false;
+}
+
 void Sema::checkConceptNames(Expr *E) {
   if (!E)
     return;
@@ -3916,7 +3937,8 @@ void Sema::checkConceptNames(Expr *E) {
     bool Reported = false;
     if (!findConcept(Ref->getQualifier(), Ref->getName(), Ref->getRange(),
                      &Reported) &&
-        !Reported && NotConcepts.insert(Ref).second)
+        !Reported && !isTemplateVariable(Ref, &Reported) && !Reported &&
+        NotConcepts.insert(Ref).second)
       error(Ref->getLoc(), "'" + Ref->getName() + "' is not a concept",
             Ref->getRange());
   }
@@ -4236,7 +4258,9 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
     bool Hidden = false;
     const ConceptDecl *C = findConcept(Ref->getQualifier(), Ref->getName(),
                                        Ref->getRange(), &Hidden);
-    // A name with template arguments can only be a concept here. One that
+    if (!C && !Hidden && isTemplateVariable(Ref, &Hidden))
+      return isTrue(E, Why); // "is_pointer_v<T>"
+    // Anything else with template arguments has to be a concept. One that
     // is not is a mistake in the constraint, whatever it is asked about:
     // calling it "not satisfied" would drop a candidate without a word.
     if (!C) {
@@ -4266,7 +4290,10 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
     }
   }
 
-  // Anything else: a bool that is known while compiling.
+  return isTrue(E, Why);
+}
+
+bool Sema::isTrue(Expr *E, std::string *Why) {
   // It is not run by the program: what it names is not used by that.
   DiagTrap Quiet;
   QualType Ty;
@@ -4393,17 +4420,18 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
         O.isPlace() ? Ctx.getReferenceType(O.type(), O.isXValue()) : O.type();
     const auto *Named = cast<NamedTypeRepr>(Req.Repr);
     llvm::ArrayRef<TypeRepr *> Written = Named->getTemplateArgs();
-    if (Named->getQualifier() == "std") {
-      // The two the compiler provides until there is a standard library.
-      bool IsSame = Named->getName() == "same_as";
-      if ((!IsSame && Named->getName() != "convertible_to") ||
-          Written.size() != 1) {
+    // The two the compiler provides.
+    bool IsSame = Named->getName() == "same_as";
+    if (Named->getQualifier() == "std" &&
+        (IsSame || Named->getName() == "convertible_to")) {
+      if (Written.size() != 1) {
         Trap = Trapped.get();
         error(Named->getRange().Start,
-              "after '->' the compiler knows 'std::same_as<T>' and "
-              "'std::convertible_to<T>' from the standard library",
+              "'std::" + Named->getName() +
+                  "' after '->' takes one type, as in 'std::" +
+                  Named->getName() + "<int32_t>'",
               Named->getRange());
-        return Fail(Named->getRange(), "is not a concept");
+        return Fail(Named->getRange(), "takes one type");
       }
       QualType Wanted = resolveType(Written[0]);
       if (!Wanted || Quiet.Errors)
@@ -4428,7 +4456,7 @@ bool Sema::checkRequirements(RequiresExpr *E, std::string *Why) {
       return Fail(Named->getRange(), "is not a concept");
     }
     llvm::SmallVector<TemplateArg, 2> Args;
-    Args.push_back(ExprTy.getNonReferenceType().withoutConst());
+    Args.push_back(ExprTy);
     if (!resolveConceptArgs(Wanted, Written, Named->getRange(), Args) ||
         Quiet.Errors)
       return Fail(Named->getRange(), "is not valid: " + Quiet.First);

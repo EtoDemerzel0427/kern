@@ -1,6 +1,68 @@
-// Type traits: questions about types, and types made from other types.
-// A trait is a class template with a member alias, "type"; the "_t" alias
-// template names that member, as in C++.
+// Type traits: questions about types, and types made from other types, as
+// in C++'s <type_traits>. A question is a bool, "is_pointer_v<T>"; there is
+// no "is_pointer<T>::value". Where C++ also has a concept for it, only the
+// concept is here (concepts.kn, spec §8.4). The ones only the compiler can
+// answer are built into it: is_same_v, is_enum_v, is_class_v, is_union_v,
+// is_empty_v, is_polymorphic_v, is_abstract_v, is_base_of_v,
+// is_trivially_copyable_v and is_trivially_destructible_v.
+//
+// A trait that makes a type is a class template with a member alias,
+// "type"; the "_t" alias template names that member.
+
+export template <typename T>
+constexpr bool is_void_v = std::is_same_v<remove_const_t<T>, void>;
+
+/// integral or floating_point: what "+" and "*" are built in for.
+export template <typename T>
+constexpr bool is_arithmetic_v = integral<T> || floating_point<T>;
+
+export template <typename T>
+constexpr bool is_const_v = false;
+template <typename T>
+constexpr bool is_const_v<const T> = true;
+
+export template <typename T>
+constexpr bool is_lvalue_reference_v = false;
+template <typename T>
+constexpr bool is_lvalue_reference_v<T&> = true;
+
+export template <typename T>
+constexpr bool is_rvalue_reference_v = false;
+template <typename T>
+constexpr bool is_rvalue_reference_v<T&&> = true;
+
+export template <typename T>
+constexpr bool is_reference_v = is_lvalue_reference_v<T> || is_rvalue_reference_v<T>;
+
+/// A pointer to an object, to void or to a function. Not nullptr_t, nor a
+/// class such as unique_ptr.
+export template <typename T>
+constexpr bool is_pointer_v = false;
+template <typename T>
+constexpr bool is_pointer_v<T*> = true;
+template <typename T>
+constexpr bool is_pointer_v<T* const> = true;
+
+/// "R(Args...)", not a pointer to one.
+export template <typename T>
+constexpr bool is_function_v = false;
+template <typename R, typename... Args>
+constexpr bool is_function_v<R(Args...)> = true;
+
+/// What a variable can be: not void, a reference or a function.
+export template <typename T>
+constexpr bool is_object_v = !is_void_v<T> && !is_reference_v<T> && !is_function_v<T>;
+
+template <typename T, typename... Ts>
+constexpr bool is_one_of_ = (std::is_same_v<T, Ts> || ...);
+
+/// A T in an expression that is not evaluated, for a question about what
+/// can be done with one: "decltype(std::declval<const C&>().begin())".
+export template <typename T>
+T&& declval() {
+    static_assert(!std::is_same_v<T, T>, "'std::declval' makes no object; it is for 'decltype'");
+    abort();
+}
 
 /// T without a reference: "int32_t&" and "int32_t&&" give "int32_t".
 export template <typename T>
@@ -48,3 +110,75 @@ struct type_identity {
 };
 export template <typename T>
 using type_identity_t = typename type_identity<T>::type;
+
+/// What a T* points to: "int32_t*" gives "int32_t", "const char*" gives
+/// "const char". Any other type is itself.
+export template <typename T>
+struct remove_pointer {
+    using type = T;
+};
+template <typename T>
+struct remove_pointer<T*> {
+    using type = T;
+};
+template <typename T>
+struct remove_pointer<T* const> {
+    using type = T;
+};
+export template <typename T>
+using remove_pointer_t = typename remove_pointer<T>::type;
+
+/// Yes if Condition, otherwise No.
+export template <bool Condition, typename Yes, typename No>
+struct conditional {
+    using type = Yes;
+};
+template <typename Yes, typename No>
+struct conditional<false, Yes, No> {
+    using type = No;
+};
+export template <bool Condition, typename Yes, typename No>
+using conditional_t = typename conditional<Condition, Yes, No>::type;
+
+/// The integer type an enum is stored as.
+export template <typename E>
+    requires std::is_enum_v<E>
+struct underlying_type {
+    using type = decltype(__builtin_to_underlying(declval<E>()));
+};
+export template <typename E>
+using underlying_type_t = typename underlying_type<E>::type;
+
+/// The integer type of the same size, signed or unsigned.
+export template <typename T>
+    requires integral<T> && (!is_const_v<T>)
+struct make_signed {
+    using type = conditional_t<signed_integral<T>, T,
+        conditional_t<std::is_same_v<T, size_t>, ptrdiff_t,
+        conditional_t<sizeof(T) == 1, int8_t,
+        conditional_t<sizeof(T) == 2, int16_t,
+        conditional_t<sizeof(T) == 4, int32_t, int64_t>>>>>;
+};
+export template <typename T>
+using make_signed_t = typename make_signed<T>::type;
+
+export template <typename T>
+    requires integral<T> && (!is_const_v<T>)
+struct make_unsigned {
+    using type = conditional_t<unsigned_integral<T>, T,
+        conditional_t<std::is_same_v<T, ptrdiff_t>, size_t,
+        conditional_t<sizeof(T) == 1, uint8_t,
+        conditional_t<sizeof(T) == 2, uint16_t,
+        conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>>>>;
+};
+export template <typename T>
+using make_unsigned_t = typename make_unsigned<T>::type;
+
+/// The type of "f(args...)".
+export template <typename F, typename... Args>
+    requires invocable<F, Args...>
+struct invoke_result {
+    using type = decltype(declval<F>()(declval<Args>()...));
+};
+export template <typename F, typename... Args>
+using invoke_result_t = typename invoke_result<F, Args...>::type;

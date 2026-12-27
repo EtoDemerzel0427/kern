@@ -228,7 +228,7 @@ public:
     }
     /// Key by key, as words in a dictionary.
     constexpr members_ordering_<K> operator<=>(const flat_set& other) const
-        requires three_way_comparable<K> {
+        requires ordered_<K> {
         return compare_keys(this->begin(), this->end(), other.begin(), other.end());
     }
 };
@@ -305,7 +305,7 @@ public:
         return std::equal(*this, other);
     }
     constexpr members_ordering_<K> operator<=>(const flat_multiset& other) const
-        requires three_way_comparable<K> {
+        requires ordered_<K> {
         return compare_keys(this->begin(), this->end(), other.begin(), other.end());
     }
 };

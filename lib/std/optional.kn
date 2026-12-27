@@ -157,7 +157,7 @@ public:
         return !has_ || data_.value == other.data_.value;
     }
     /// An empty one comes before any value.
-    constexpr auto operator<=>(const optional& other) const requires three_way_comparable<T> {
+    constexpr auto operator<=>(const optional& other) const requires ordered_<T> {
         members_ordering_<T> r{};
         if (has_ && other.has_) {
             compare_member_(r, data_.value, other.data_.value);

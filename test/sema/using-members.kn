@@ -64,7 +64,7 @@ int32_t main() {
   Last l{f, 1};
   // CHECK: using-members.kn:[[@LINE-1]]:3: error: the template arguments of 'Last' cannot be worked out from these values; write them: 'Last<...>'
   Holder g{};
-  // CHECK: using-members.kn:[[@LINE-1]]:3: error: no value is given for the base 'NoDefault' of 'Holder', and 'NoDefault' has no default constructor
+  // CHECK: using-members.kn:[[@LINE-1]]:10: error: no value is given for the base 'NoDefault' of 'Holder', and 'NoDefault' has no default constructor
   // CHECK: using-members.kn:43:17: note: the base is named here
   Holder too{NoDefault{1}, 2, 3};
   // CHECK: using-members.kn:[[@LINE-1]]:31: error: too many values for 'Holder', which has 1 base and 1 member

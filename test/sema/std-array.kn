@@ -21,7 +21,7 @@ void use() {
     std::array d = {1, 2.5};
     // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'array' cannot be worked out from these values; write them: 'array<...>'
     std::array<NoDefault, 2> e{NoDefault{1}};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: 'std::array<NoDefault, 2>' has 2 elements and 1 value is given; the others would be made with the default constructor of 'NoDefault', which it does not have
+    // CHECK-DAG: :[[@LINE-1]]:30: error: 'std::array<NoDefault, 2>' has 2 elements and 1 value is given; the others would be made with the default constructor of 'NoDefault', which it does not have
     std::array f{};
     // CHECK-DAG: :[[@LINE-1]]:5: error: 'array' is a class template, and there are no values here to work out which one from; write its template arguments: 'array<...>'
 }

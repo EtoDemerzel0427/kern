@@ -854,8 +854,8 @@ int32_t main() { g<A>(); return 0; }
 //--- abs-trait.kn
 import std;
 struct A { virtual void f() = 0; }; struct B : A { void f() override {} };
-int32_t main() { std::println("{} {}", std::is_abstract_v<A>, std::is_abstract_v<B>); } // expect-error: 'is_abstract_v' is not a type in 'std'
-// differs: §11 not in the library yet
+int32_t main() { std::println("{} {}", std::is_abstract_v<A>, std::is_abstract_v<B>); }
+//> true false
 
 //--- abs-lambda-param.kn
 import std;

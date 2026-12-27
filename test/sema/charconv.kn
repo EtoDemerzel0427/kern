@@ -17,10 +17,10 @@ void f() {
     std::array<char, 8> b{};
     std::to_chars(b.data(), b.data() + 8, true);
     // CHECK: charconv.kn:[[@LINE-1]]:5: error: no overload of 'std::to_chars' accepts these arguments
-    // CHECK: note: this template is not a candidate: the constraint of 'to_chars' is not satisfied: 'bool' does not satisfy 'integer'
+    // CHECK: note: this template is not a candidate: the constraint of 'to_chars' is not satisfied: 'bool' does not satisfy 'integral'
     std::to_chars(b.data(), b.data() + 8, 'a');
     // CHECK: charconv.kn:[[@LINE-1]]:5: error: no overload of 'std::to_chars' accepts these arguments
-    // CHECK: note: this template is not a candidate: the constraint of 'to_chars' is not satisfied: 'char' does not satisfy 'integer'
+    // CHECK: note: this template is not a candidate: the constraint of 'to_chars' is not satisfied: 'char' does not satisfy 'integral'
     uint64_t x = __builtin_mul_high(int64_t(1), int64_t(2));
     // CHECK: charconv.kn:[[@LINE-1]]:37: error: '__builtin_mul_high' takes unsigned integers, not a 'int64_t'
     uint64_t y = __builtin_mul_high(uint32_t(1), uint64_t(2));

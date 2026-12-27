@@ -18,12 +18,12 @@ constexpr int32_t Called = compute();
 constexpr Made Object{1};
 // Other errors in the program do not keep these from being computed, as
 // in C++: what they run has no errors.
-// CHECK-DAG: :[[@LINE-3]]:1: error: the value of 'Object' has to be a constant, and computing it calls 'Made::Made', which is not constexpr
+// CHECK-DAG: :[[@LINE-3]]:16: error: the value of 'Object' has to be a constant, and computing it calls 'Made::Made', which is not constexpr
 constexpr double Half = 1.0 / 2.0;
 static_assert(Half == 0.5);
 constexpr const char* Text = c"abc";
 constexpr Point P{1, compute()};
-// CHECK-DAG: :[[@LINE-1]]:1: error: the value of 'P' has to be a constant, and computing it calls 'compute', which is not constexpr
+// CHECK-DAG: :[[@LINE-1]]:17: error: the value of 'P' has to be a constant, and computing it calls 'compute', which is not constexpr
 constexpr int32_t Fine = 4;
 constexpr int32_t Fine = 5;
 // CHECK-DAG: :[[@LINE-1]]:19: error: redefinition of 'Fine'

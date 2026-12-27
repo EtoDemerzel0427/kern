@@ -721,9 +721,9 @@ constexpr format_arg_kind arg_kind_of() {
         return format_arg_kind::boolean;
     } else if constexpr (std::same_as<T, char>) {
         return format_arg_kind::character;
-    } else if constexpr (integer<T> && !unsigned_integer<T>) {
+    } else if constexpr (signed_integral<T>) {
         return format_arg_kind::signed_integer;
-    } else if constexpr (unsigned_integer<T>) {
+    } else if constexpr (unsigned_integral<T>) {
         return format_arg_kind::unsigned_integer;
     } else if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
         return format_arg_kind::floating;
@@ -751,9 +751,9 @@ template <typename T>
 constexpr format_value_ value_of(const T& value) {
     if constexpr (std::same_as<T, bool> || std::same_as<T, char>) {
         return format_value_{value};
-    } else if constexpr (integer<T> && !unsigned_integer<T>) {
+    } else if constexpr (signed_integral<T>) {
         return format_value_{int64_t(value)};
-    } else if constexpr (unsigned_integer<T>) {
+    } else if constexpr (unsigned_integral<T>) {
         return format_value_{uint64_t(value)};
     } else if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
         return format_value_{floating_value_{

@@ -11,7 +11,7 @@ protected:
 class Open : public Guarded {
 public:
     Open() : Guarded{1} { Guarded g{2}; }
-    // CHECK-DAG: :[[@LINE-1]]:27: error: this constructor of 'Guarded' is protected
+    // CHECK-DAG: :[[@LINE-1]]:35: error: this constructor of 'Guarded' is protected
 };
 int32_t main() {
     std::flat_map<int32_t, int32_t> m = {{1, 2}};

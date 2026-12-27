@@ -183,7 +183,7 @@ struct alternative_set_<alternative_list_<Ts...>, index_sequence<Is...>>
 };
 template <typename U, typename... Ts>
 using chosen_alternative_ = decltype(alternative_set_<alternative_list_<Ts...>,
-    make_index_sequence<sizeof...(Ts)>>{}(declval_<U>()));
+    make_index_sequence<sizeof...(Ts)>>{}(declval<U>()));
 /// A value of type U makes a variant<Ts...>: one alternative is the best
 /// one for it.
 template <typename U, typename... Ts>
@@ -396,7 +396,7 @@ public:
     /// By the index first, then by the values: an earlier alternative is
     /// less than any value of a later one.
     constexpr members_ordering_<Ts...> operator<=>(const variant& other) const
-        requires (three_way_comparable<Ts> && ...) {
+        requires (ordered_<Ts> && ...) {
         members_ordering_<Ts...> r{};
         if (!compare_member_(r, index_, other.index_)) {
             return r;
@@ -523,7 +523,7 @@ template <typename V>
 concept visitable_ = requires(V&& v) { as_variant_(std::forward<V>(v)); };
 /// The variant type of V, with the const and the reference of V.
 template <typename V>
-using as_variant_t_ = decltype(as_variant_(declval_<V>()));
+using as_variant_t_ = decltype(as_variant_(declval<V>()));
 
 // For the visit of several variants their indexes make one number,
 // written in a mixed base: the first variant's index is the most
@@ -573,8 +573,8 @@ struct visit_call_ {
 
 /// What f returns for the first alternatives of each of Vs.
 template <typename F, typename... Vs>
-using visit_result_ = decltype(declval_<F>()(
-    variant_alt_<0>(as_variant_(declval_<Vs>()))...));
+using visit_result_ = decltype(declval<F>()(
+    variant_alt_<0>(as_variant_(declval<Vs>()))...));
 
 // The indexes of vs as one number (see alternative_digit_).
 template <typename... Vs>

@@ -110,7 +110,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | general/4 | 参数不能有默认值，不能以 `...` 结尾 | 同 | req4-no-default-argument、req4-no-ellipsis |
 | general/5 | 模板里写错是 `false`；模板外写错是错误 | 同 | req5-invalid-outside-template（审计中改的）；§8.7 |
 | simple、type、nested | 简单要求、类型要求、嵌套要求 | 同 | req-kinds-of-requirements |
-| compound/1 | `{ e } -> C`：`C<decltype((e))>` 成立 | 同 | req-kinds-of-requirements；`->` 后面只认 concept（§8.7） |
+| compound/1 | `{ e } -> C`：`C<decltype((e))>` 成立 | 同 | req-kinds-of-requirements；`->` 后面只认 concept（§8.7）。`same_as` 以外的 concept 以前先去掉引用，审标准库时改成一样，见 `lib.support.md` 的 arrow-reference |
 | compound/1 | `{ e } noexcept` | 不适用 | 没有异常，没有 `noexcept`：req-compound-noexcept（§9） |
 
 ## 留下的问题
@@ -118,4 +118,3 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - 泛型 lambda 转函数指针：审 [temp.deduct] 时做好了，见 `temp.deduct.md`。函数模板当值用（`FP p = twice;`）已经有了，见 `over.over.md`。
 - 默认成员初始化、默认参数里的 lambda，类型别名里的 `decltype([]{...})`：Kern 在使用的地方检查这些写法，每处会造一个新的闭包类型，而 C++ 里它们是同一个类型（比如 lambda 里的 `static` 变量只有一份）。要先定下闭包类型归谁，再做。
 - `D::B::b`（通过派生类找到基类的注入类名）不认，留到 [class] 审计。
-- `<concepts>` 里没有 `std::integral`、`std::floating_point`，留到标准库审计。

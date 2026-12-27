@@ -2,6 +2,7 @@
 
 /// Exchanges two objects by moving them.
 export template <typename T>
+    requires move_constructible<T> && assignable_from<T&, T>
 constexpr void swap(T& a, T& b) {
     T held = std::move(a);
     a = std::move(b);
@@ -16,6 +17,14 @@ export template <typename T, typename U = T>
     return old;
 }
 
+/// The number of an enum value, in the integer type the enum is stored as:
+/// what "int32_t(e)" gives, without saying the type.
+export template <typename E>
+    requires std::is_enum_v<E>
+constexpr underlying_type_t<E> to_underlying(E e) {
+    return __builtin_to_underlying(e);
+}
+
 /// Two values side by side.
 export template <typename A, typename B>
 struct pair {
@@ -28,7 +37,7 @@ struct pair {
     }
     /// first, then second.
     constexpr members_ordering_<A, B> operator<=>(const pair& other) const
-        requires three_way_comparable<A> && three_way_comparable<B> {
+        requires ordered_<A> && ordered_<B> {
         members_ordering_<A, B> r{};
         compare_member_(r, first, other.first) && compare_member_(r, second, other.second);
         return r;

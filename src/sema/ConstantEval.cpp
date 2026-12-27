@@ -434,6 +434,8 @@ const ConstValue *Sema::runConstant(const hir::Expr *E, QualType T,
 
 std::optional<std::pair<uint64_t, QualType>>
 Sema::answerTrait(TypeTraitExpr *E) {
+  bool OfObjects =
+      E->getTrait() == TypeTrait::SizeOf || E->getTrait() == TypeTrait::AlignOf;
   llvm::SmallVector<QualType, 2> Types;
   for (const TypeRepr *Written : E->getTypes()) {
     bool OfFunction = false;
@@ -441,18 +443,16 @@ Sema::answerTrait(TypeTraitExpr *E) {
     QualType T = Decltype && !Decltype->isAuto()
                      ? resolveDecltype(Decltype, &OfFunction)
                      : resolveType(Written, /*AllowAuto=*/false,
-                                   E->getTrait() == TypeTrait::IsSame);
+                                   /*AllowFunction=*/!OfObjects);
     if (!T)
       return std::nullopt;
     // "decltype(f)" is the function's type here, not the pointer it is
     // elsewhere.
-    if (OfFunction && E->getTrait() == TypeTrait::IsSame &&
-        T->isFunctionPointer())
+    if (OfFunction && !OfObjects && T->isFunctionPointer())
       T = T->getPointee();
     // "sizeof(f)": the function, not the pointer that is its value
     // ([expr.sizeof]/3).
-    if (OfFunction && (E->getTrait() == TypeTrait::SizeOf ||
-                       E->getTrait() == TypeTrait::AlignOf)) {
+    if (OfFunction && OfObjects) {
       error(E->getLoc(),
             llvm::Twine("'") + getSpelling(E->getTrait()) +
                 "' needs an object, and this is a function; '&' in front of "
@@ -464,10 +464,35 @@ Sema::answerTrait(TypeTraitExpr *E) {
   }
   QualType T = Types[0];
   const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
-  bool IsObject = !T->isVoid() && !T->isReference();
-  // The answer depends on the members, except whether two types are one.
-  if (E->getTrait() != TypeTrait::IsSame &&
-      !requireComplete(T, E, getSpelling(E->getTrait())))
+  bool IsObject = !T->isVoid() && !T->isReference() && !T->isFunction();
+  // Most answers depend on the members of the class; that of is_base_of_v
+  // on those of the second, unless the two are one.
+  auto Holds = [&](bool Yes) {
+    return std::make_pair(uint64_t(Yes),
+                          Ctx.getBuiltinType(BuiltinTypeKind::Bool));
+  };
+  switch (E->getTrait()) {
+  case TypeTrait::IsSame:
+    return Holds(Types[0] == Types[1]);
+  case TypeTrait::IsEnum:
+    return Holds(T->isEnum());
+  case TypeTrait::IsClass:
+    return Holds(R && !R->isUnion());
+  case TypeTrait::IsUnion:
+    return Holds(R && R->isUnion());
+  case TypeTrait::IsBaseOf: {
+    const RecordDecl *D =
+        Types[1]->isRecord() ? Types[1]->getRecordDecl() : nullptr;
+    if (!R || !D || R->isUnion() || D->isUnion() || R == D)
+      return Holds(R && R == D && !R->isUnion());
+    if (!requireComplete(Types[1], E, getSpelling(E->getTrait())))
+      return std::nullopt;
+    return Holds(D->derivesFrom(R));
+  }
+  default:
+    break;
+  }
+  if (!requireComplete(T, E, getSpelling(E->getTrait())))
     return std::nullopt;
 
   uint64_t Value = 0;
@@ -503,12 +528,25 @@ Sema::answerTrait(TypeTraitExpr *E) {
     if (R && !settleSpecialMembers(R, E))
       return std::nullopt;
     // Not one whose destructor only some code may call, as in C++.
-    Value = !T->isVoid() &&
+    Value = !T->isVoid() && !T->isFunction() &&
             (!R || (!R->needsDestruction() && isDestructibleAnywhere(T)));
     break;
-  case TypeTrait::IsSame:
-    Value = Types[0] == Types[1];
+  case TypeTrait::IsAbstract:
+    if (R && !settleSpecialMembers(R, E))
+      return std::nullopt;
+    Value = R && R->isAbstract();
     break;
+  case TypeTrait::IsEmpty:
+    if (R && !hasLayout(T))
+      return std::nullopt;
+    Value = R && !R->isUnion() && isEmptyClass(T);
+    break;
+  case TypeTrait::IsSame:
+  case TypeTrait::IsEnum:
+  case TypeTrait::IsClass:
+  case TypeTrait::IsUnion:
+  case TypeTrait::IsBaseOf:
+    llvm_unreachable("answered above");
   case TypeTrait::IsPolymorphic:
     // Whether the class has virtual functions, of its own or of a base.
     if (R && !settleSpecialMembers(R, E))
@@ -526,8 +564,13 @@ Sema::answerTrait(TypeTraitExpr *E) {
                        To->getReferent().isConst();
     if (F->isVoid() || To->isVoid()) {
       Value = F->isVoid() && To->isVoid();
+    } else if (F->isFunction() || Target->isFunction()) {
+      // No value has a function type; "f" is a pointer to f.
+      Value = F->isFunction() && To->isPointer() &&
+              isImplicitlyConvertible(Ctx.getPointerType(F), To.withoutConst());
     } else if ((F->isRecord() || Target->isRecord()) &&
-               F.getType() != Target.getType() && ToTemporary) {
+               (F.getType() != Target.getType() || !To->isReference()) &&
+               ToTemporary) {
       // Through an 'implicit' constructor of To or a conversion operator
       // of From, which are looked for with a value of type From standing
       // in for an expression, as std::declval<From>() does in C++.
@@ -535,21 +578,43 @@ Sema::answerTrait(TypeTraitExpr *E) {
           makeTyped<hir::Simple>(hir::Kind::Default, F, E->getLoc());
       StandIn->Cat = FromObject ? hir::Category::Place : hir::Category::Given;
       TypedChecker C(*this, typedBody());
-      Value = bool(C.convert(C.typed(StandIn, nullptr), To));
+      Operand O = C.typed(StandIn, E);
+      if (!Target->isRecord() || To->isReference()) {
+        Value = bool(C.convert(O, To));
+      } else if (!settleSpecialMembers(Target->getRecordDecl(), E)) {
+        return std::nullopt;
+      } else {
+        // A new object of the class, with the constructor that is chosen,
+        // which may be deleted.
+        DiagTrap Quiet;
+        llvm::SaveAndRestore<DiagTrap *> Trapped(Trap, &Quiet);
+        Value = !Target->getRecordDecl()->isAbstract() &&
+                C.initialize(O, To, ConversionSite::Argument) && !Quiet.Errors;
+      }
     } else if (!To->isReference()) {
       Value = isImplicitlyConvertible(F.withoutConst(), To.withoutConst());
     } else {
       QualType Referent = To->getReferent();
       bool Same = F.getType() == Referent.getType();
       bool ConstOk = Referent.isConst() || !F.isConst();
-      if (To->isRValueReference())
-        Value = !FromObject && Same && ConstOk;
+      if (To->isRValueReference() && Same)
+        Value = !FromObject && ConstOk;
+      else if (To->isRValueReference()) // to a new number or pointer
+        Value =
+            isImplicitlyConvertible(F.withoutConst(), Referent.withoutConst());
       else if (Referent.isConst())
         Value = isImplicitlyConvertible(F.withoutConst(),
                                         Referent.withoutConst());
       else
-        Value = FromObject && Same && ConstOk;
+        Value =
+            FromObject && ConstOk && (Same || baseDistance(F, Referent) > 0);
     }
+    // To a base there is more than one of: which one is not known.
+    if (QualType D = F->isPointer() ? F->getPointee() : F,
+        B = Target->isPointer() ? Target->getPointee() : Target;
+        D->isRecord() && B->isRecord() && D.getType() != B.getType() &&
+        D->getRecordDecl()->isAmbiguousBase(B->getRecordDecl()))
+      Value = false;
     break;
   }
   }

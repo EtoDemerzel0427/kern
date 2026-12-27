@@ -1,0 +1,80 @@
+// std::numeric_limits<T>: what the values of a number type are, as in
+// C++'s <limits>, which it takes the place of <climits>, <cstdint> and
+// <cfloat> (INT32_MAX, DBL_EPSILON) as well: Kern has no macros.
+//
+// Differences from C++: only the number types have one, so not bool and
+// char, which are not numbers in Kern (spec §4.2). C++'s has an answer for
+// every type; for a class it is 0. Of the members for floating point there
+// are the ones about values, not those about how the machine computes
+// (traps, tinyness_before, round_style, ...).
+
+export template <typename T>
+struct numeric_limits;
+
+template <typename T>
+    requires integral<T> && (!is_const_v<T>)
+struct numeric_limits<T> {
+    static constexpr bool is_integer = true;
+    static constexpr bool is_signed = signed_integral<T>;
+    /// Going past one end comes back at the other, for the signed ones too
+    /// (spec §4.2). In C++ that is undefined, and this is false for them.
+    static constexpr bool is_modulo = true;
+    static constexpr int32_t radix = 2;
+    /// How many bits there are, without the sign.
+    static constexpr int32_t digits = int32_t(sizeof(T) * 8) - (is_signed ? 1 : 0);
+    /// Every number of so many decimal digits is one of the values.
+    static constexpr int32_t digits10 = digits * 643 / 2136;
+
+    static constexpr T max() { return T(~uint64_t(0) >> (64 - digits)); }
+    static constexpr T min() { return T(~max()); }
+    static constexpr T lowest() { return min(); }
+};
+
+template <typename T>
+    requires floating_point<T> && (!is_const_v<T>)
+struct numeric_limits<T> {
+    static constexpr bool is_integer = false;
+    static constexpr bool is_signed = true;
+    static constexpr bool is_modulo = false;
+    static constexpr bool is_iec559 = true;
+    static constexpr bool has_infinity = true;
+    static constexpr bool has_quiet_NaN = true;
+    static constexpr int32_t radix = 2;
+    /// How many bits the digits have, the 1 that is not stored included.
+    static constexpr int32_t digits = is_double_ ? 53 : 24;
+    /// A number of so many decimal digits comes back unchanged from a T.
+    static constexpr int32_t digits10 = is_double_ ? 15 : 6;
+    /// So many decimal digits tell every two Ts apart.
+    static constexpr int32_t max_digits10 = is_double_ ? 17 : 9;
+    static constexpr int32_t min_exponent = is_double_ ? -1021 : -125;
+    static constexpr int32_t max_exponent = is_double_ ? 1024 : 128;
+    static constexpr int32_t min_exponent10 = is_double_ ? -307 : -37;
+    static constexpr int32_t max_exponent10 = is_double_ ? 308 : 38;
+
+    static constexpr T max() { return from_(0x7fef'ffff'ffff'ffff, 0x7f7f'ffff); }
+    /// The smallest above 0 that has all its digits, as in C++; the one
+    /// furthest below 0 is lowest().
+    static constexpr T min() { return from_(0x0010'0000'0000'0000, 0x0080'0000); }
+    static constexpr T lowest() { return -max(); }
+    /// How far the number after 1 is from it.
+    static constexpr T epsilon() { return from_(0x3cb0'0000'0000'0000, 0x3400'0000); }
+    /// The most rounding to the nearest is off by, in units of the last
+    /// digit.
+    static constexpr T round_error() { return T(0.5); }
+    static constexpr T infinity() { return from_(0x7ff0'0000'0000'0000, 0x7f80'0000); }
+    static constexpr T quiet_NaN() { return from_(0x7ff8'0000'0000'0000, 0x7fc0'0000); }
+    static constexpr T signaling_NaN() { return from_(0x7ff4'0000'0000'0000, 0x7fa0'0000); }
+    /// The smallest above 0, which has one digit.
+    static constexpr T denorm_min() { return from_(1, 1); }
+
+  private:
+    static constexpr bool is_double_ = std::is_same_v<T, double>;
+    /// The number with these bits, of a double or of a float.
+    static constexpr T from_(uint64_t of_double, uint32_t of_float) {
+        if constexpr (is_double_) {
+            return std::bit_cast<double>(of_double);
+        } else {
+            return std::bit_cast<float>(of_float);
+        }
+    }
+};

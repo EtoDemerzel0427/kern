@@ -294,6 +294,7 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
   case BuiltinFn::TargetArch:
+  case BuiltinFn::ToUnderlying:
     break;
   }
   llvm_unreachable("unknown builtin");

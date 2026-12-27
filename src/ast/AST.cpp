@@ -65,6 +65,8 @@ const char *getBuiltinName(BuiltinFn Fn) {
     return "__builtin_target_os";
   case BuiltinFn::TargetArch:
     return "__builtin_target_arch";
+  case BuiltinFn::ToUnderlying:
+    return "__builtin_to_underlying";
   }
   llvm_unreachable("unknown builtin");
 }
@@ -591,6 +593,22 @@ std::optional<kern::BuiltinFn> kern::findBuiltinFn(llvm::StringRef Name) {
       .Case("destroy_at", BuiltinFn::DestroyAt)
       .Case("bit_cast", BuiltinFn::BitCast)
       .Case("is_within_lifetime", BuiltinFn::IsWithinLifetime)
+      .Default(std::nullopt);
+}
+
+std::optional<kern::TypeTrait> kern::findTypeTrait(llvm::StringRef Name) {
+  return llvm::StringSwitch<std::optional<TypeTrait>>(Name)
+      .Case("is_trivially_copyable_v", TypeTrait::IsTriviallyCopyable)
+      .Case("is_trivially_destructible_v", TypeTrait::IsTriviallyDestructible)
+      .Cases({"is_same_v", "same_as"}, TypeTrait::IsSame)
+      .Case("convertible_to", TypeTrait::IsConvertible)
+      .Case("is_polymorphic_v", TypeTrait::IsPolymorphic)
+      .Case("is_abstract_v", TypeTrait::IsAbstract)
+      .Case("is_empty_v", TypeTrait::IsEmpty)
+      .Case("is_enum_v", TypeTrait::IsEnum)
+      .Case("is_class_v", TypeTrait::IsClass)
+      .Case("is_union_v", TypeTrait::IsUnion)
+      .Case("is_base_of_v", TypeTrait::IsBaseOf)
       .Default(std::nullopt);
 }
 

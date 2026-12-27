@@ -228,12 +228,9 @@ struct formatter<tuple<Ts...>> : tuple_formatter_<Ts...> {
 
 //===--- Ranges ----------------------------------------------------------------===//
 
-template <typename T>
-T&& declval_();
-
 /// The type of the elements of R, without const or a reference.
 template <typename R>
-using range_element_ = remove_cvref_t<decltype(*declval_<const R&>().begin())>;
+using range_element_ = remove_cvref_t<decltype(*declval<const R&>().begin())>;
 
 /// How a range is written (C++'s range_format). string and debug_string
 /// are only chosen by specializing format_kind.

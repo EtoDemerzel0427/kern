@@ -35,11 +35,11 @@ Num::Num(auto x) {}
 int32_t need(Only o) { return o.x; }
 void use() {
     Num n{3};
-    // CHECK-DAG: :[[@LINE-1]]:5: note: in the instantiation of 'Num::Num<int32_t>' requested here
+    // CHECK-DAG: :[[@LINE-1]]:9: note: in the instantiation of 'Num::Num<int32_t>' requested here
     Exp e{1, 2};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Exp' takes 1 argument, but 2 were given
+    // CHECK-DAG: :[[@LINE-1]]:9: error: 'Exp' takes 1 argument, but 2 were given
     Only o{2.5};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: no constructor of 'Only' accepts these arguments
+    // CHECK-DAG: :[[@LINE-1]]:10: error: no constructor of 'Only' accepts these arguments
     Only p = 7;
     // CHECK-DAG: :[[@LINE-1]]:14: error: cannot initialize a variable of type 'Only' with a value of type 'int32_t'; 'Only' has a constructor that takes this value, but it is not marked 'implicit', so write 'Only{...}'
     int32_t k = need(int8_t(1));
@@ -47,5 +47,5 @@ void use() {
     Pair2 q{1, true};
     // CHECK-DAG: :[[@LINE-1]]:16: error: template parameter 'U' of 'Pair2' would be 'int32_t' for an earlier argument and 'bool' for this one
     Pair2 r;
-    // CHECK-DAG: :[[@LINE-1]]:5: error: 'Pair2' takes 2 arguments, but 0 were given
+    // CHECK-DAG: :[[@LINE-1]]:11: error: 'Pair2' takes 2 arguments, but 0 were given
 }

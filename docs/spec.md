@@ -875,7 +875,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
     - 只有一种 `format_context`。C++ 的 `formattable` 用一个不指明的迭代器类型去试 `format`，libstdc++ 真的用了另一种，所以在 C++ 里只接受 `std::format_context&` 的 `format` 在 libstdc++ 下不算 formattable（`vector<Point>` 不能格式化），可移植的写法是把 `format` 写成以上下文为参数的模板。Kern 里写 `std::format_context&` 就行，写成模板也可以。
     - 报错是 `ctx.error`，不是 `throw`。
     - `format_to_n` 的 `n` 和返回的 `size` 是 `ptrdiff_t`，C++ 是 `iter_difference_t<Out>`（对这些迭代器也是 `ptrdiff_t`）。
-    - 没有 `std::integral` 这样的概念，`visit` 里分辨整数用 `std::same_as<decltype(v), int64_t>`。
+    - `visit` 里分辨整数用 `std::integral<decltype(v)>`。
   - 程序自己的文件（根模块）里写的特化，成员可以写 `auto` 返回类型，比如 `auto parse(...)`，C++ 的例子大多这样写：没有模块 import 根模块，§6 那条规则的理由不成立。能被 import 的模块里还要写出来（`test/modules/format-user.kn`）。
   - **核对**：同一组用户 formatter（继承 `formatter<int32_t>` 和 `formatter<string_view>`、自己的格式、嵌套 `format_to(ctx.out())`、`vector<Point>`）和 `format_to`（`string`、`vector<char>`、`char*`）、`format_to_n`（`n` 是 -1、3、7、11）、`formatted_size`，在 Kern（-O0、-O2）、libc++、libstdc++ 里输出逐字节比较：Kern 和 libc++ 完全相同；libstdc++ 只有一处不同，`format_to_n` 的 `n` 是负数时它写出了整段，标准说写 `max(0, n)` 个，也就是不写。
   - **速度**（ns 每次调用，-O2，一百万次，九轮取最快；机器上有 iCloud 同步的负载，两组结果相差 3% 以内，下面是后一组）：
@@ -1667,7 +1667,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 转换运算符见 §5.2。
 - **`operator<=>`**（M6）：类的大小比较只写这一个。它必须返回 `std::strong_ordering` 或 `std::partial_ordering`，也可以写 `auto`，推导出来的要是这两个之一。`a < b`、`a <= b`、`a > b`、`a >= b` 都是先调用 `a <=> b` 再看结果，`operator<` 这四个不能自己写。`==` 不从 `<=>` 生成，要另写 `operator==`，和 C++ 对自己写的 `operator<=>` 的规定一样；写了 `= default` 的见下一条。
   - 内置类型也有 `<=>`：两个同类型的整数、`char`、同一个枚举、两个有共同类型的指针（§4.3）得到 `std::strong_ordering`，两个同类型的浮点数得到 `std::partial_ordering`（有一个是 NaN 时是 `unordered`，这时四个关系运算全是 `false`）。两个 `bool` 得到 `std::strong_ordering`，`false` 在前；`bool` 仍然没有 `<`：`a < b < c` 这样的笔误要靠它报错，而写 `<=>` 只能是在排序，含 `bool` 成员的类要能默认排序也需要它。
-  - **两个结果类型是标准库里的枚举**（`lib/std/compare.kn`），存成 `int8_t`：`less` 是 -1，`equal`（`partial_ordering` 里叫 `equivalent`）是 0，`greater` 是 1，`unordered` 是 2。编译器按名字找它们，所以用 `<=>` 的文件要 `import std;`。C++ 里它们是类，值是静态成员，并且可以和字面量 `0` 比较（`(a <=> b) < 0`）。Kern 里写 `c == std::strong_ordering::less`，或者 `std::is_lt(c)`、`is_lteq`、`is_gt`、`is_gteq`、`is_eq`、`is_neq`；因为是枚举，也可以 `switch`。`strong_ordering` 不会隐式转换成 `partial_ordering`。
+  - **两个结果类型是标准库里的枚举**（`lib/std/compare.kn`），存成 `int8_t`：`less` 是 -1，`equal`（`partial_ordering` 里叫 `equivalent`）是 0，`greater` 是 1，`unordered` 是 2。编译器按名字找它们，所以用 `<=>` 的文件要 `import std;`。C++ 里它们是类，值是静态成员，并且可以和字面量 `0` 比较（`(a <=> b) < 0`）；还有第三种 `weak_ordering`，Kern 没有。Kern 里写 `c == std::strong_ordering::less`，或者 `std::is_lt(c)`、`is_lteq`、`is_gt`、`is_gteq`、`is_eq`、`is_neq`；因为是枚举，也可以 `switch`。`strong_ordering` 不会隐式转换成 `partial_ordering`。标准库里还没有的：`compare_three_way`、`strong_order` 这些函数对象、`common_comparison_category_t`。
 - **`==` 和 `<=>` 写一个方向就够**（[over.match.oper]/3.4）：`a == b` 也看 `b == a` 能调用的函数，`a <=> b`、`a < b` 等也看 `b <=> a` 的。
 
   ```cpp
@@ -2138,8 +2138,22 @@ template<typename T> requires Small<T> struct C<T*> { ... };
 
 ### 8.4 类型 trait
 
-- `std::is_trivially_copyable_v<T>`、`std::is_same_v<A, B>` 等名字和 C++ 一样，但由编译器内建实现，不是靠特化写出来的。
-- 已经有的四个：`std::is_trivially_copyable_v<T>`、`std::is_trivially_destructible_v<T>`、`std::is_same_v<A, B>`、`std::is_polymorphic_v<T>`（类有没有虚函数，自己的或基类的），不需要 `import std;`。concept `std::same_as<A, B>` 和 `std::convertible_to<From, To>` 也是内建的。`convertible_to` 和 C++ 一样问的是 `To x = <From 类型的值>;` 行不行，包括 `To` 的 `implicit` 构造函数（含构造函数模板）和 `From` 的 `implicit` 转换运算符。
+- **一个问题只有一个名字。** C++ 先有 `std::is_integral<T>::value`，再有 `is_integral_v<T>`，再有 concept `std::integral<T>`。concept 本身就是 `bool`，哪里都能用，所以 Kern 只留最后一个：有 concept 的问题用 concept，没有的才是 `is_..._v`。`::value` 的写法、`true_type`、`integral_constant`、`enable_if`、`void_t` 都没有。写了 C++ 的名字，报错说出 Kern 的叫什么。`is_same_v` 是例外，和 `same_as` 都留着。
+- **编译器内建的**，不需要 `import std;`：`is_same_v`、`is_enum_v`、`is_class_v`、`is_union_v`、`is_empty_v`、`is_polymorphic_v`（有没有虚函数，自己的或基类的）、`is_abstract_v`、`is_base_of_v<Base, Derived>`、`is_trivially_copyable_v`、`is_trivially_destructible_v`，和 concept `same_as<A, B>`、`convertible_to<From, To>`。
+- **库里写的**（`lib/std/type_traits.kn`）：
+  - 问类型是哪一种：`is_void_v`、`is_const_v`、`is_pointer_v`、`is_reference_v`、`is_lvalue_reference_v`、`is_rvalue_reference_v`、`is_function_v`、`is_object_v`、`is_arithmetic_v`。
+  - 从类型得到类型：`remove_const_t`、`remove_reference_t`、`remove_cvref_t`、`remove_pointer_t`、`conditional_t`、`underlying_type_t`、`make_signed_t`、`make_unsigned_t`、`invoke_result_t`、`type_identity_t`。`std::declval<T>()` 只能写在不求值的地方。`std::to_underlying(e)` 得到枚举值的整数。
+- **concept**（`lib/std/concepts.kn`）：`integral`、`signed_integral`、`unsigned_integral`、`floating_point`、`derived_from`、`destructible`、`constructible_from`、`default_initializable`、`move_constructible`、`copy_constructible`、`assignable_from`、`swappable`、`equality_comparable`、`totally_ordered`、`movable`、`copyable`、`semiregular`、`regular`、`invocable`、`regular_invocable`、`predicate`、`relation`、`strict_weak_order`、`three_way_comparable`。含义和 C++ 一样，不同的只有：
+  - **`integral` 不包括 `bool` 和 `char`**，`is_arithmetic_v` 也是。它们在 Kern 里不是数，`c + 1` 是错误（§4.2），用 `integral` 约束的模板要能做算术。
+  - `convertible_to` 问的是 Kern 的隐式转换，比 C++ 少：`int32_t` 到 `int8_t`、数到 `bool`、派生类对象到基类对象都不行。
+  - `default_initializable` 只要 `T{}` 能写；C++ 还要求 `T x;`，所以 `const int32_t` 在 C++ 里不算。
+- **`std::numeric_limits<T>`**（`lib/std/numeric_limits.kn`）代替 `INT32_MAX`、`SIZE_MAX`、`DBL_EPSILON` 这些宏：`max()`、`min()`、`lowest()`、`digits`、`digits10`、`is_signed`、`is_integer`，浮点数还有 `epsilon()`、`infinity()`、`quiet_NaN()`、`denorm_min()`、`max_digits10` 和指数的范围。
+  - 只有整数和浮点类型有，别的类型报错。C++ 对任何类型都有，问一个类的 `max()` 得到的是 0。
+  - 有符号整数的 `is_modulo` 是 `true`：溢出按补码回绕（§4.2）。
+  - `min()` 对浮点数是最小的正数（有全部精度的），和 C++ 一样；最小的数是 `lowest()`。
+- **还没有的**：`is_standard_layout_v`、`is_aggregate_v`、`is_final_v`、`is_array_v`、`common_type_t`、`common_reference_t`、`is_trivial_v`（C++26 弃用）、`*_with` 的 concept（`equality_comparable_with` 等）。
+- `requires` 里可以直接写 `bool` 的变量模板：`requires std::is_pointer_v<T>`，和 concept 一样按 `&&`、`||` 连接。比较约束谁更严格时，它只等于源码里同一处的自己，和 C++ 一样，要比就起个 concept 的名字。
+- 测试：`test/audit/lib-support.kn`、`test/sema/library-names.kn`。
 - "可平凡拷贝"的定义和 C++ 一样：类有的每个拷贝/移动操作都是编译器生成的（没声明，或者写了 `= default`），至少有一个，析构函数也是编译器生成的，并且每个成员都满足同样的条件。只写了 `~T() = default;` 的类按 §5.4 没有任何拷贝/移动操作，所以不算；它仍然是可平凡析构的。
 
 ### 8.5 变参模板（M4b）
@@ -2489,7 +2503,7 @@ int32_t describe(const T& v) { return 0; }
 - **`requires` 表达式**问"这些写法对不对"，值是 `bool`，不生成任何代码。括号里的参数只是给某个类型的对象起名字，可以是参数包：`requires(F& f, Args&&... args) { f(std::forward<Args>(args)...); }`。花括号里有四种要求：
   - `a + b;`：这个表达式合法。
   - `typename hash<T>;`：这个类型存在。
-  - `{ a == b } -> std::same_as<bool>;`：表达式合法，并且它的类型满足箭头后面的 concept。和 C++ 一样，"它的类型"是 `decltype((a == b))`：表达式是左值时是引用类型，所以 `{ v.x } -> std::same_as<int32_t&>`。箭头后面可以是程序自己的 concept（`{ v.x } -> Small`，这时比的是去掉引用和 `const` 的类型），或者编译器内建的 `std::same_as<T>`、`std::convertible_to<T>`（标准库写出来以前由编译器提供）。
+  - `{ a == b } -> std::same_as<bool>;`：表达式合法，并且它的类型满足箭头后面的 concept。和 C++ 一样，"它的类型"是 `decltype((a == b))`：表达式是左值时是引用类型，所以 `{ v.x } -> std::same_as<int32_t&>`。箭头后面可以是程序自己的 concept 或者标准库的（`{ v.size() } -> std::integral`、`std::convertible_to<T>`），问的都是这个类型：`{ v.x } -> std::integral` 不成立，因为 `int32_t&` 不是整数，要写 `{ v.x } -> std::convertible_to<int64_t>` 或者 `requires std::integral<decltype(v.x)>;`。
   - `requires Small<T>;`：另一个约束成立。
 - **`requires` 子句**写在模板参数表后面。里面用 `&&`、`||`、括号把 concept、`requires` 表达式和别的 `bool` 常量表达式连起来；和 C++ 一样，不加括号时只能写这几样，`requires (sizeof(T) > 4)` 要括号。
 - `&&` 和 `||` 从左到右，左边已经能决定结果时不看右边。右边可以是对这个类型根本不成立的写法。
@@ -2782,7 +2796,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
   - `bool` 只能从 0 和 1 得到。
   - 结果可以做常量。浮点数常量在编译器里存成能读回原值的文字，NaN 存它的全部位，`bit_cast` 得到的 NaN 的符号和载荷在常量里、在生成的代码里都不变（`test/codegen/run-bit.kn`）。
 - **`std::to_chars` 在编译期**（§4.5）：整数和浮点数的每个形式都能在编译期执行，C++23 只允许整数的。`std::bit_cast` 和 `__builtin_mul_high` 解释器都能算。步数很少（比格式化一个整数多出的步数）：`0.1` 的最短形式 86 步，保留 16 位的 `scientific` 78 步；走 Ryu printf 的：`0.1` 保留 20 位的 `scientific` 205 步，`1e70` 的 `fixed` 两位小数 264 步，`0.1` 的 `fixed` 300 位 984 步。默认上限是 1048576 步。
-- **`std::source_location`**（C++20）：`std::source_location::current()` 是 `consteval` 函数，它的默认实参是编译器内建的 `__builtin_source_location()`，和 libc++、libstdc++ 的写法一样。成员有 `file_name()`、`function_name()`、`line()`、`column()`，默认构造的对象是空串和 0。写在默认实参或默认成员初始值里时，按上一条得到使用处的位置，常见用法是日志函数 `void log(std::string_view msg, std::source_location at = std::source_location::current())`；标准库的检查也这样报告调用处（§9）。
+- **`std::source_location`**（C++20）：`std::source_location::current()` 是 `consteval` 函数，它的默认实参是编译器内建的 `__builtin_source_location()`，和 libc++、libstdc++ 的写法一样。成员有 `file_name()`、`function_name()`、`line()`、`column()`，默认构造的对象是空串和 0。写在默认实参或默认成员初始值里时，按上一条得到使用处的位置，常见用法是日志函数 `void log(std::string_view msg, std::source_location at = std::source_location::current())`；标准库的检查也这样报告调用处（§9）。声明变量时构造函数里的位置是变量名那一列（`C c{1};` 是 `c`），和 clang 一样；这种声明的错误也指向变量名。
   - 表示：和 libc++、libstdc++ 一样，`source_location` 只有一个指针，指向编译器在只读数据里放的常量 `{文件, 函数, 行, 列}`（`std::source_place`），所以传它只传一个指针。这个常量是"没有名字的常量对象"（`ConstValue::Object`）：编译期执行时它是解释器里的只读对象，可以放进常量（`constexpr std::source_location here = ...;`）；生成代码时每处位置一个私有常量，文件名的字符串在一个模块里只放一份。
   - 行和列与 clang 相同；gcc 的行相同，列的取法不一样。`function_name()` 用 Kern 报错时的名字：`b::S::m`、`twice<int32_t>`、`V::operator+`、`V::~V`、`main::(lambda)`，编译器写的构造函数是 `Point::Point`，命名空间作用域里是空串。clang、gcc 给出完整签名（`int main()`），C++ 标准没有规定格式。
   - 跨模块：值只取决于使用它的文件。别的模块里的默认实参用的是调用方的位置，不增加依赖；被调用的模块改了、行号变了，只重新编译它自己（`test/modules/source-location.kn`）。

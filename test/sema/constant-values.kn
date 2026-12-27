@@ -13,19 +13,19 @@ static_assert(fine.v == 3);
 constexpr int32_t k = 1;
 struct Writes { const int32_t* p; constexpr ~Writes() { *const_cast<int32_t*>(p) = 0; } };
 constexpr Writes writes{&k};
-// CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'writes' has to be a constant, and destroying it while compiling modifies 'k', which is a constant
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:18: error: the value of 'writes' has to be a constant, and destroying it while compiling modifies 'k', which is a constant
 // CHECK-DAG: constant-values.kn:[[@LINE-3]]:57: note: the computation stops here
-// CHECK-DAG: constant-values.kn:[[@LINE-3]]:1: note: in the call 'Writes::~Writes()'
+// CHECK-DAG: constant-values.kn:[[@LINE-3]]:18: note: in the call 'Writes::~Writes()'
 struct Keeps {
   int32_t* p;
   constexpr Keeps() : p(std::allocate<int32_t>(1)) {}
   constexpr ~Keeps() {}
 };
 constexpr Keeps keeps{};
-// CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'keeps' has to be a constant, and computing it allocates memory and does not free it
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:17: error: the value of 'keeps' has to be a constant, and computing it allocates memory and does not free it
 struct Loud { int32_t v; ~Loud() { std::println("bye"); } };
 constexpr Loud loud{1};
-// CHECK-DAG: constant-values.kn:[[@LINE-1]]:1: error: the value of 'loud' has to be a constant, and destroying it while compiling calls 'Loud::~Loud', which is not constexpr
+// CHECK-DAG: constant-values.kn:[[@LINE-1]]:16: error: the value of 'loud' has to be a constant, and destroying it while compiling calls 'Loud::~Loud', which is not constexpr
 
 struct Pair { int32_t a; int32_t b; };
 constexpr const int32_t& part = Pair{7, 8}.b;

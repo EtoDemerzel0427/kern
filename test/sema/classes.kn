@@ -89,7 +89,7 @@ void bad(Point p, Point* pp, const Point* cp, int32_t n) {
     s.hidden = 1;
     // CHECK: classes.kn:[[@LINE-1]]:7: error: 'hidden' is a private member of 'Secret'
     Secret t{1, 2};
-    // CHECK: classes.kn:[[@LINE-1]]:5: error: 'Secret' cannot be initialized from a list because its member 'hidden' is not public
+    // CHECK: classes.kn:[[@LINE-1]]:12: error: 'Secret' cannot be initialized from a list because its member 'hidden' is not public
     Frozen fr{1, 2};
     fr = fr;
     // CHECK: classes.kn:[[@LINE-1]]:8: error: cannot assign to an object of type 'Frozen' because its member 'id' is const

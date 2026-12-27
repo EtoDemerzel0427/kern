@@ -124,5 +124,5 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 还没有的
 
-- `std::is_standard_layout_v`、`std::is_trivial_v`，留到审 [type.traits] 时。
+- `std::is_standard_layout_v`、`std::is_trivial_v` 没有（`lib.support.md`）。
 - 函数里的类留到审 [class.local] 时，就在这一章后面。

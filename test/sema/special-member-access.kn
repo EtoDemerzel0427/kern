@@ -77,7 +77,7 @@ void base() { Base b; }
 // CHECK-DAG: :[[@LINE-1]]:20: error: an object of type 'Base' cannot be destroyed here: its destructor is protected
 // Initialized member by member, by code that is not Derived's.
 void aggregate() { Derived d{}; }
-// CHECK-DAG: :[[@LINE-1]]:20: error: an object of type 'Base' cannot be destroyed here: its destructor is protected
+// CHECK-DAG: :[[@LINE-1]]:28: error: an object of type 'Base' cannot be destroyed here: its destructor is protected
 
 class Hidden { virtual ~Hidden() {} };
 struct Shown : Hidden {};
@@ -98,7 +98,7 @@ struct D2 { NoDefault m; D2() {} };
 void d1() { D1 d; }
 // CHECK-DAG: :[[@LINE-1]]:16: error: variable 'd' must be initialized: the default constructor of its member 'm' is private
 void d2() { D1 d{}; }
-// CHECK-DAG: :[[@LINE-1]]:13: error: what this leaves out is made with the default constructor of 'NoDefault', which is private
+// CHECK-DAG: :[[@LINE-1]]:16: error: what this leaves out is made with the default constructor of 'NoDefault', which is private
 
 class NoCopy {
   NoCopy(const NoCopy& o) {}

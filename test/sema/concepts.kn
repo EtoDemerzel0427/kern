@@ -56,7 +56,7 @@ void calls() {
     field(p);
     // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'field' is not satisfied: 'Point' does not satisfy 'Field', because 'v.x' has type 'int32_t&', which is not 'int64_t&'
     small_field(w);
-    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'small_field' is not satisfied: 'Wide' does not satisfy 'SmallField', because the type of 'v.a': 'int64_t' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'small_field' is not satisfied: 'Wide' does not satisfy 'SmallField', because the type of 'v.a': 'int64_t&' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
     nested(w);
     // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'nested' is not satisfied: 'Wide' does not satisfy 'Nested', because 'Wide' does not satisfy 'Small', because 'sizeof(T) <= 4' is false
     big(p);
@@ -121,7 +121,7 @@ void misuse() {
     bool r = requires(Point q) { { q.x } -> Point; };
     // CHECK-DAG: :[[@LINE-1]]:45: error: 'Point' is not a concept; what follows '->' says which concept the type of the expression satisfies
     bool s = requires(Point q) { { q.x } -> std::derived_from<Point>; };
-    // CHECK-DAG: :[[@LINE-1]]:45: error: after '->' the compiler knows 'std::same_as<T>' and 'std::convertible_to<T>' from the standard library
+    // CHECK-DAG: :[[@LINE-1]]:45: error: 'derived_from' is not a concept; what follows '->' says which concept the type of the expression satisfies
 }
 
 // The shorter ways to write a requires-clause report like one.

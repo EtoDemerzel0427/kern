@@ -432,6 +432,19 @@ void TypedChecker::CallReport::noOperator() {
     return S.error(At.Loc, Msg + ": no '" + C.Name + "' is declared for it",
                    First);
   Msg += " and " + TypeOf(Args[1]) + ": ";
+  // "(a <=> b) < 0", as in C++.
+  if (QualType Ord = Args[0].type();
+      Written != Asked && Ord && Ord->isEnum() &&
+      Ord->getEnumDecl()->getName().ends_with("_ordering")) {
+    llvm::StringRef Fn = llvm::StringSwitch<llvm::StringRef>(Written)
+                             .Case("<", "is_lt")
+                             .Case("<=", "is_lteq")
+                             .Case(">", "is_gt")
+                             .Default("is_gteq");
+    S.error(At.Loc, Msg + "write 'std::" + Fn + "(...)'",
+            {First, Args[1].Syntax->getRange()});
+    return;
+  }
   Msg += Written == Asked ? "no '" + C.Name.str() + "' is declared for them"
                           : "'" + Written.str() + "' is worked out from '" +
                                 C.Name.str() +

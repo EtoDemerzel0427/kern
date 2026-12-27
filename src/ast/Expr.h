@@ -773,6 +773,9 @@ enum class BuiltinFn : uint8_t {
   /// compiled for, an int32_t. What std::target is made with.
   TargetOS,
   TargetArch,
+  /// __builtin_to_underlying(e): the number of enum value e, of the type
+  /// the enum is stored as.
+  ToUnderlying,
 };
 
 /// The name of builtin Fn as it is written: "std::bit_cast",
@@ -827,16 +830,42 @@ enum class TypeTrait : uint8_t {
   IsSame,                  // std::is_same_v<A, B>, std::same_as<A, B>
   IsConvertible,           // std::convertible_to<From, To>
   IsPolymorphic,           // std::is_polymorphic_v<T>
+  IsAbstract,              // std::is_abstract_v<T>
+  IsEmpty,                 // std::is_empty_v<T>
+  IsEnum,                  // std::is_enum_v<T>
+  IsClass,                 // std::is_class_v<T>
+  IsUnion,                 // std::is_union_v<T>
+  IsBaseOf,                // std::is_base_of_v<Base, Derived>
 };
 
 /// The spelling of a trait, as in source.
 inline const char *getSpelling(TypeTrait T) {
-  static const char *const Names[] = {
-      "sizeof", "alignof", "std::is_trivially_copyable_v",
-      "std::is_trivially_destructible_v", "std::is_same_v",
-      "std::convertible_to", "std::is_polymorphic_v"};
+  static const char *const Names[] = {"sizeof",
+                                      "alignof",
+                                      "std::is_trivially_copyable_v",
+                                      "std::is_trivially_destructible_v",
+                                      "std::is_same_v",
+                                      "std::convertible_to",
+                                      "std::is_polymorphic_v",
+                                      "std::is_abstract_v",
+                                      "std::is_empty_v",
+                                      "std::is_enum_v",
+                                      "std::is_class_v",
+                                      "std::is_union_v",
+                                      "std::is_base_of_v"};
   return Names[static_cast<unsigned>(T)];
 }
+
+/// How many types the trait is asked about.
+inline unsigned getNumTypes(TypeTrait T) {
+  return T == TypeTrait::IsSame || T == TypeTrait::IsConvertible ||
+                 T == TypeTrait::IsBaseOf
+             ? 2
+             : 1;
+}
+
+/// Which trait "is_same_v" is, for the ones named after "std::".
+std::optional<TypeTrait> findTypeTrait(llvm::StringRef Name);
 
 /// sizeof(T), alignof(T) and the type traits of the standard library
 /// (spec §8.4). The value is a constant; semantic analysis records it.

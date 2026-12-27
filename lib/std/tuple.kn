@@ -66,7 +66,7 @@ struct tuple {
     }
     /// Element by element, up to the first two that differ.
     constexpr members_ordering_<Ts...> operator<=>(const tuple& other) const
-        requires (three_way_comparable<Ts> && ...) {
+        requires (ordered_<Ts> && ...) {
         members_ordering_<Ts...> r{};
         (compare_member_(r, elems, other.elems) && ...);
         return r;

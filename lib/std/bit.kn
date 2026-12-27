@@ -4,19 +4,6 @@
 // them out itself while compiling. std::bit_cast is built into the
 // compiler.
 
-/// The unsigned integer types: what the functions here take, as C++'s
-/// <bit> takes "unsigned integer types" (no bool, no char).
-template <typename T>
-concept unsigned_integer = std::same_as<T, uint8_t> || std::same_as<T, uint16_t> ||
-                           std::same_as<T, uint32_t> || std::same_as<T, uint64_t> ||
-                           std::same_as<T, size_t>;
-
-/// Every integer type, signed or not: what byteswap takes.
-template <typename T>
-concept integer = unsigned_integer<T> || std::same_as<T, int8_t> ||
-                  std::same_as<T, int16_t> || std::same_as<T, int32_t> ||
-                  std::same_as<T, int64_t> || std::same_as<T, ptrdiff_t>;
-
 /// How many bits a T has.
 template <typename T>
 constexpr int32_t digits_of() { return int32_t(sizeof(T) * 8); }
@@ -27,42 +14,42 @@ export enum class endian { little = 0, big = 1, native = 0 };
 
 /// How many bits of x are 1.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr int32_t popcount(T x) { return __builtin_popcountg(x); }
 
 /// How many 0 bits come before the highest 1; all of them for 0.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr int32_t countl_zero(T x) { return __builtin_clzg(x); }
 
 /// How many 0 bits come after the lowest 1; all of them for 0.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr int32_t countr_zero(T x) { return __builtin_ctzg(x); }
 
 /// How many 1 bits come before the highest 0.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr int32_t countl_one(T x) { return __builtin_clzg(T(~x)); }
 
 /// How many 1 bits come after the lowest 0.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr int32_t countr_one(T x) { return __builtin_ctzg(T(~x)); }
 
 /// How many bits it takes to write x: 0 for 0, 3 for 5 (101).
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr int32_t bit_width(T x) { return digits_of<T>() - __builtin_clzg(x); }
 
 /// Whether x is a power of 2.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr bool has_single_bit(T x) { return __builtin_popcountg(x) == 1; }
 
 /// The largest power of 2 that is not greater than x; 0 for 0.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr T bit_floor(T x) {
     if (x == T(0)) {
         return T(0);
@@ -73,7 +60,7 @@ constexpr T bit_floor(T x) {
 /// The smallest power of 2 that is not less than x; 1 for 0. One that
 /// does not fit in T stops the program (C++ leaves it undefined).
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr T bit_ceil(T x, source_location at = source_location::current()) {
     if (x <= T(1)) {
         return T(1);
@@ -89,7 +76,7 @@ constexpr T bit_ceil(T x, source_location at = source_location::current()) {
 /// the top come back at the bottom. A negative s moves them the other
 /// way.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr T rotl(T x, int32_t s) {
     // The width is a power of 2, so "& mask" is s modulo it, negative s
     // included, and both shifts are by less than the width: no check is
@@ -102,7 +89,7 @@ constexpr T rotl(T x, int32_t s) {
 /// x with its bits moved s places towards the bottom, as rotl does the
 /// other way.
 export template <typename T>
-    requires unsigned_integer<T>
+    requires unsigned_integral<T>
 constexpr T rotr(T x, int32_t s) {
     int32_t mask = digits_of<T>() - 1;
     int32_t r = s & mask;
@@ -111,5 +98,5 @@ constexpr T rotr(T x, int32_t s) {
 
 /// x with its bytes in reverse order (C++23).
 export template <typename T>
-    requires integer<T>
+    requires integral<T>
 constexpr T byteswap(T x) { return __builtin_bswapg(x); }

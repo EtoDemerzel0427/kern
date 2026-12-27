@@ -74,4 +74,4 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 留下的问题
 
 - `enum class E { E, F }; using enum E;` 之后单独写 `E`，C++ 是那个名字，Kern 当成类型，报错并说明。枚举和它的名字同名才会遇到。
-- 标准库里和枚举有关的 `std::to_underlying`、`std::underlying_type_t`、`std::is_enum_v` 还没有，`std::hash` 也不支持枚举（§4.5），审标准库时补。
+- `std::hash` 不支持枚举（§4.5），审容器时补。`std::to_underlying`、`std::underlying_type_t`、`std::is_enum_v` 在审标准库时加上了（`lib.support.md`）。

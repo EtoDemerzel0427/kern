@@ -69,7 +69,7 @@ int32_t of_constrained() { return constrained(1); }
 // CHECK: note: in the instantiation of 'inner<int32_t>' requested here
 // CHECK: note: in the instantiation of 'lambda::operator()<int32_t>' requested here
 // CHECK: note: in the instantiation of 'middle<int32_t>' requested here
-// CHECK: :58:19: note: the constructor of 'Box<int32_t>' is used here
+// CHECK: :58:32: note: the constructor of 'Box<int32_t>' is used here
 // CHECK: error: instantiating 'called' here is more than 512
 // CHECK-COUNT-5: 'called<{{[0-9][0-9][0-9]}}>' requested here
 // CHECK: (502 steps not shown;

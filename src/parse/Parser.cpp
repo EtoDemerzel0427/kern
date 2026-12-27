@@ -1140,6 +1140,47 @@ bool Parser::peekQualifiedName(QualifiedName &Out, unsigned Offset) const {
   return true;
 }
 
+/// What Kern has for std::Name, a name of <type_traits>, <limits> or
+/// <cstddef> that std does not have (spec §8.4).
+static std::string insteadOfTrait(llvm::StringRef Name) {
+  if (Name == "enable_if" || Name == "enable_if_t" || Name == "void_t")
+    return "; a template says what it needs with 'requires'";
+  if (Name == "integral_constant" || Name == "bool_constant" ||
+      Name == "true_type" || Name == "false_type")
+    return "; write a 'constexpr' variable, or a variable template";
+  if (Name == "weak_ordering")
+    return "; '<=>' gives a 'std::strong_ordering', or for floating-point "
+           "numbers a 'std::partial_ordering'";
+  if (Name == "byte")
+    return "; write 'uint8_t'";
+  if (Name == "remove_cv" || Name == "remove_cv_t")
+    return "; write 'std::remove_const_t'";
+  if (Name == "decay" || Name == "decay_t")
+    return "; write 'std::remove_cvref_t'";
+  if (!Name.consume_front("is_"))
+    return "";
+  bool IsValue = Name.consume_back("_v");
+  llvm::StringRef Concept =
+      llvm::StringSwitch<llvm::StringRef>(Name)
+          .Cases({"integral", "floating_point", "constructible",
+                  "copy_constructible", "move_constructible", "destructible",
+                  "swappable", "invocable"},
+                 Name == "constructible" ? "constructible_from" : Name)
+          .Case("signed", "signed_integral")
+          .Case("unsigned", "unsigned_integral")
+          .Case("convertible", "convertible_to")
+          .Case("default_constructible", "default_initializable")
+          .Case("assignable", "assignable_from")
+          .Case("copy_assignable", "assignable_from<T&, const T&>")
+          .Case("move_assignable", "assignable_from<T&, T>")
+          .Default("");
+  if (!Concept.empty())
+    return ("; it is the concept 'std::" + Concept + "'").str();
+  if (Name.starts_with("nothrow_"))
+    return "; no function can throw";
+  return IsValue ? "" : ("; write 'std::is_" + Name + "_v'").str();
+}
+
 void Parser::reportNotAType(const QualifiedName &Q) {
   llvm::StringRef Name = Q.Name.getText();
   // The ordered containers of C++ that are trees (spec §4.5). Kern has the
@@ -1151,7 +1192,8 @@ void Parser::reportNotAType(const QualifiedName &Q) {
     error(Q.Name.getLocation(),
           "'" + Name + "' is not a type in " +
               (Q.Qualifier == "::" ? std::string("the root module")
-                                   : "'" + Q.Qualifier + "'"));
+                                   : "'" + Q.Qualifier + "'") +
+              (Q.Qualifier == "std" ? insteadOfTrait(Name) : ""));
     return;
   }
   bool Multi = Name.starts_with("multi");

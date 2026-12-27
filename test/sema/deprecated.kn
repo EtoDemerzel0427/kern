@@ -73,7 +73,7 @@ int32_t main() {
     // CHECK-DAG: :[[@LINE-1]]:10: warning: 'K' is deprecated
     // CHECK-DAG: :[[@LINE-2]]:14: warning: 'Global' is deprecated
     P p{4};
-    // CHECK-DAG: :[[@LINE-1]]:5: warning: this constructor of 'P' is deprecated
+    // CHECK-DAG: :[[@LINE-1]]:7: warning: this constructor of 'P' is deprecated
     a += p.a + P::s;
     // CHECK-DAG: :[[@LINE-1]]:12: warning: 'a' is deprecated: use b
     // CHECK-DAG: :[[@LINE-2]]:16: warning: 's' is deprecated

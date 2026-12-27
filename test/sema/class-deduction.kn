@@ -42,7 +42,7 @@ int32_t main() {
     std::expected x{5};
     // CHECK-DAG: :[[@LINE-1]]:5: error: the template arguments of 'expected' cannot be worked out from this value; write them: 'expected<...>'
     std::optional o{std::nullopt};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to a constructor of 'optional' is ambiguous: more than one fits equally well
+    // CHECK-DAG: :[[@LINE-1]]:19: error: this call to a constructor of 'optional' is ambiguous: more than one fits equally well
     Box<Box> inner{Box{1}};
     // CHECK-DAG: :[[@LINE-1]]:9: error: 'Box' is a class template; say which one: 'Box<...>'
     Box* p = nullptr;

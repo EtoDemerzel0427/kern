@@ -127,7 +127,7 @@ constexpr void make_room(S& s, size_t n) {
 /// Whether keys that are equivalent are the same in every way, and
 /// comparing them is cheap and has no effects.
 template <typename K, typename C>
-concept plain_order = (integer<K> || std::is_same_v<K, char>) &&
+concept plain_order = (integral<K> || std::is_same_v<K, char>) &&
     (std::is_same_v<C, less> || std::is_same_v<C, greater>);
 
 /// Puts keys in order. Of equivalent ones the first stays first, and with

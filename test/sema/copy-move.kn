@@ -54,7 +54,7 @@ void g() {
     // CHECK-DAG: copy-move.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Mov' because 'Mov' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Mov c = std::move(a);
     Mov d{a};
-    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:5: error: no constructor of 'Mov' accepts these arguments
+    // CHECK-DAG: copy-move.kn:[[@LINE-1]]:9: error: no constructor of 'Mov' accepts these arguments
     Mov e{std::move(a)};
     take(a);
     // CHECK-DAG: copy-move.kn:[[@LINE-1]]:10: error: cannot bind a reference of type 'Mov&&' to an object that is still in use

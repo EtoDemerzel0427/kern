@@ -342,7 +342,7 @@ extern "C" void __kern_keep_branch();
 
 /// Numbers and pointers: comparing two takes a cycle or so.
 template <typename K>
-constexpr bool compares_fast = integer<K> ||
+constexpr bool compares_fast = integral<K> ||
     std::is_same_v<K, char> || std::is_same_v<K, float> || std::is_same_v<K, double>;
 
 /// How many of the n elements at first are before the place looked for,

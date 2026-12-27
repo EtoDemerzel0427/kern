@@ -585,6 +585,20 @@ const Decl *Sema::findObjectMember(const RecordDecl *R, llvm::StringRef Name) {
 /// What Kern has for Name, a macro of C++ ([cpp.predefined], <cassert>) or
 /// __func__.
 static llvm::StringRef insteadOfMacro(llvm::StringRef Name) {
+  // <climits>, <cstdint>, <cfloat>: INT32_MAX, DBL_EPSILON.
+  auto [Type, What] = Name.rsplit('_');
+  if ((What == "MAX" || What == "MIN" || What == "EPSILON") &&
+      llvm::StringSwitch<bool>(Type)
+          .Cases({"INT8", "INT16", "INT32", "INT64", "UINT8", "UINT16",
+                  "UINT32", "UINT64"},
+                 true)
+          .Cases({"INT", "UINT", "LONG", "ULONG", "LLONG", "ULLONG", "SHRT",
+                  "USHRT", "SCHAR", "UCHAR", "SIZE", "PTRDIFF", "FLT", "DBL"},
+                 true)
+          .Default(false))
+    return What == "MAX"   ? "; write 'std::numeric_limits<T>::max()'"
+           : What == "MIN" ? "; write 'std::numeric_limits<T>::min()'"
+                           : "; write 'std::numeric_limits<T>::epsilon()'";
   return llvm::StringSwitch<llvm::StringRef>(Name)
       .Cases({"__func__", "__FUNCTION__", "__PRETTY_FUNCTION__"},
              "; the name of the function is "
@@ -7155,7 +7169,8 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
     case VarDecl::InitStyle::Direct:
       if (Ty->isRecord()) {
         // "T x{a, b};" is checked, and later compiled, as "T x = T{a, b};".
-        auto *List = Ctx.create<InitListExpr>(nullptr, Args, V->getRange());
+        auto *List = Ctx.create<InitListExpr>(
+            nullptr, Args, llvm::SMRange(V->getNameLoc(), V->getRange().End));
         Init = C.finish(C.created(List, Ty));
         if (!Init)
           return nullptr;

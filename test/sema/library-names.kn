@@ -1,0 +1,29 @@
+// Names of C++'s <type_traits>, <limits> and <compare> that Kern has under
+// another name (spec §8.4), std::declval where a value is needed, and what is
+// said of a constraint that is a variable template.
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+import std;
+template <typename T> constexpr bool small_v = sizeof(T) <= 4;
+template <typename T> requires small_v<T> int32_t f(T t) { return 1; }
+template <typename T> requires no_such_v<T> int32_t g(T t) { return 1; }
+// CHECK-DAG: :[[@LINE-1]]:32: error: in a requires-clause, put this in parentheses
+struct S { std::true_type t; };
+// CHECK-DAG: :[[@LINE-1]]:17: error: 'true_type' is not a type in 'std'; write a 'constexpr' variable, or a variable template
+struct U { std::decay_t<int32_t> t; };
+// CHECK-DAG: :[[@LINE-1]]:17: error: 'decay_t' is not a type in 'std'; write 'std::remove_cvref_t'
+static_assert(std::is_convertible_v<int32_t, int32_t>);
+// CHECK-DAG: :[[@LINE-1]]:20: error: 'is_convertible_v' is not a type in 'std'; it is the concept 'std::convertible_to'
+static_assert(std::is_default_constructible<int32_t>::value);
+// CHECK-DAG: :[[@LINE-1]]:20: error: 'is_default_constructible' is not a type in 'std'; it is the concept 'std::default_initializable'
+int32_t main() {
+    f(1.5);
+    // CHECK-DAG: :[[@LINE-1]]:5: error: the constraint of 'f' is not satisfied: 'small_v<T>' is false
+    bool a = std::is_lt((1 <=> 2)) || (1.0 <=> 2.0) >= 0;
+    // CHECK-DAG: :[[@LINE-1]]:53: error: operator '>=' cannot be applied to 'std::partial_ordering' and 'int32_t': write 'std::is_gteq(...)'
+    uint32_t m = UINT32_MAX;
+    // CHECK-DAG: :[[@LINE-1]]:18: error: use of undeclared name 'UINT32_MAX'; write 'std::numeric_limits<T>::max()'
+    int32_t x = std::declval<int32_t>();
+    // CHECK-DAG: type_traits.kn:{{.*}}: error: static assertion failed: 'std::declval' makes no object; it is for 'decltype'
+    // CHECK-DAG: :[[@LINE-2]]:17: note: in the instantiation of 'declval<int32_t>' requested here
+    return 0;
+}

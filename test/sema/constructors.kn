@@ -70,9 +70,9 @@ void g() {
     Res b = a;
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:13: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Res c;
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Res' has no default constructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:9: error: 'Res' has no default constructor
     Res d{1, 2};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: 'Res' has no constructor taking 2 arguments
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:9: error: 'Res' has no constructor taking 2 arguments
     Res e = make();
     a = make();
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:7: error: cannot assign to an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
@@ -85,11 +85,11 @@ void g() {
     Holder h2 = h;
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:17: error: cannot copy an object of type 'Holder' because its member 'r' cannot be copied
     Holder h3{};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: no value is given for member 'r', and 'Res' has no default constructor
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:12: error: no value is given for member 'r', and 'Res' has no default constructor
     Buf p{'c'};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this constructor of 'Buf' is private
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:9: error: this constructor of 'Buf' is private
     Two t{1, 2};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this call to a constructor of 'Two' is ambiguous: more than one fits equally well
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:9: error: this call to a constructor of 'Two' is ambiguous: more than one fits equally well
     Two u{1};
     Two v{c"x"};
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:11: error: cannot pass a value of type 'const char*' to a parameter of type 'int32_t'
@@ -97,7 +97,7 @@ void g() {
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:10: error: 'w(...)' is not a valid initializer
     int8_t small = 1;
     Buf q{small};
-    // CHECK-DAG: constructors.kn:[[@LINE-1]]:5: error: this call to a constructor of 'Buf' is ambiguous: more than one fits equally well
+    // CHECK-DAG: constructors.kn:[[@LINE-1]]:9: error: this call to a constructor of 'Buf' is ambiguous: more than one fits equally well
     Res r = true ? a : Res{1};
     // CHECK-DAG: constructors.kn:[[@LINE-1]]:20: error: cannot copy an object of type 'Res' because 'Res' declares a destructor or a copy or move operation, and then gets only the ones it declares (spec §5.4)
     Res s = make().fd;

@@ -95,21 +95,8 @@ public:
   /// The names after "std::" that the compiler itself provides, with or
   /// without "import std;". Every other one is a name of the module std.
   static bool isBuiltinStdName(llvm::StringRef Name) {
-    static const char *const Names[] = {"move",
-                                        "forward",
-                                        "allocate",
-                                        "deallocate",
-                                        "construct_at",
-                                        "destroy_at",
-                                        "is_trivially_copyable_v",
-                                        "is_trivially_destructible_v",
-                                        "is_same_v",
-                                        "same_as",
-                                        "convertible_to",
-                                        "is_polymorphic_v",
-                                        "is_within_lifetime",
-                                        "bit_cast"};
-    return llvm::is_contained(Names, Name);
+    return Name == "move" || Name == "forward" || findBuiltinFn(Name) ||
+           findTypeTrait(Name);
   }
   /// Adds the names of those that the using-declarations of this parser's
   /// file, S, bring in: "using std::move;".

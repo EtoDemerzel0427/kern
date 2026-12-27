@@ -47,10 +47,10 @@ int32_t main() {
     // CHECK-DAG: :[[@LINE-1]]:11: error: cannot bind a reference of type 'P&&' to a const object; that would allow modifying it
 
     Two a;
-    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to a constructor of 'Two' is ambiguous: more than one fits equally well
+    // CHECK-DAG: :[[@LINE-1]]:9: error: this call to a constructor of 'Two' is ambiguous: more than one fits equally well
     HoldsTwo h{};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: no value is given for member 't', and 'Two' has more than one constructor that can be called without arguments, and none fits better than the others
+    // CHECK-DAG: :[[@LINE-1]]:14: error: no value is given for member 't', and 'Two' has more than one constructor that can be called without arguments, and none fits better than the others
     Deleted e;
-    // CHECK-DAG: :[[@LINE-1]]:5: error: this call to a constructor of 'Deleted' is ambiguous: more than one fits equally well
+    // CHECK-DAG: :[[@LINE-1]]:13: error: this call to a constructor of 'Deleted' is ambiguous: more than one fits equally well
     return 0;
 }

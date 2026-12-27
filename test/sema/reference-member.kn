@@ -40,17 +40,17 @@ int32_t main() {
     r = r2;
     // CHECK-DAG: :[[@LINE-1]]:7: error: cannot assign to an object of type 'R' because its member 'r' is a reference, which cannot be bound again (a pointer can be changed)
     R r3{};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: reference member 'r' of 'R' is not bound to an object; give it one
+    // CHECK-DAG: :[[@LINE-1]]:7: error: reference member 'r' of 'R' is not bound to an object; give it one
     R r4{k};
     // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'S&' to a const object; that would allow modifying it
     R r5{make()};
     // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'S&' to a temporary value; it needs an object to refer to. Use 'const S&' to accept temporaries
     Deep d{};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: reference member 'r' of 'CR' is not bound to an object; give it one
+    // CHECK-DAG: :[[@LINE-1]]:10: error: reference member 'r' of 'CR' is not bound to an object; give it one
     Deep d2;
     // CHECK-DAG: :[[@LINE-1]]:10: error: variable 'd2' must be initialized: reference member 'r' has to be bound to an object
     std::array<CR, 2> arr{};
-    // CHECK-DAG: :[[@LINE-1]]:5: error: reference member 'r' of 'CR' is not bound to an object; give it one
+    // CHECK-DAG: :[[@LINE-1]]:23: error: reference member 'r' of 'CR' is not bound to an object; give it one
     RR m{a};
     // CHECK-DAG: :[[@LINE-1]]:10: error: cannot bind a reference of type 'S&&' to an object that is still in use; write 'std::move(...)' to give its value up
     RR m2{std::move(a)};
