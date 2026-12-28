@@ -644,7 +644,7 @@ import std;
 struct P { int32_t x; };
 int32_t main() {
     P p{{1}}; // expect-error: 'T{{...}}' makes a container from a list of elements
-    std::vector<int32_t> v{1, 2, 3}; // expect-error: 'vector' has no constructor taking 3 arguments
+    std::vector<int32_t> v{1, 2, 3}; // expect-error: 'vector' has none that takes these values
     return 0;
 }
 // differs: 3.2

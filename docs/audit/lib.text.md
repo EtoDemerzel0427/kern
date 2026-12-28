@@ -51,7 +51,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 比 C++ 弱的地方
 
 - **没有读标准输入的函数**：没有 `cin`、`getline`。C++ 的在 [iostreams]，不在这一块，但是写程序会碰到。
-- 从任意范围或迭代器构造 `string`、`append_range`、`cbegin`、`rbegin`：审容器和迭代器时和 `vector` 一起定。
+- 从范围构造 `string`、`append_range`、`rbegin` 在审容器时加了（`docs/audit/lib.containers.md`）；`cbegin` 不加，写 `std::as_const(s).begin()`。
 - 没有 `copy`、`max_size`、`"..."s`、`"..."sv`。
 - `s += {'a', 'b'}` 不行，花括号不能做实参（§3.2）。
 - 没有内存时停止程序，但是没有消息。

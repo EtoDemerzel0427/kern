@@ -590,9 +590,10 @@ size_t count(const std::array<T, N>& a) { return N; }
 - 设计上考虑过把 `array` 做成新的一种内建类型（规范原来就是这么写的，不需要 `std::`）。没有采用：那样成员函数、模板实参推导、符号名、模块接口都要在编译器里各写一遍；现在只有存储是特殊的，其余都是现成的类模板机制，比如 `const std::array<T, N>&` 推导 `N` 不需要任何新代码。
 - **初始化**：`std::array` 没有构造函数，是聚合。`a{1, 2, 3}` 和 `a = {1, 2, 3}` 都按顺序给元素赋值，值少于 N 时其余元素按没有值的方式创建（数字为零，类用默认构造函数，没有就报错），多于 N 在编译时报错。`= {...}` 里写成 `{...}` 的元素和列表里的一样，是元素的内容（§3.2）。`std::array<int32_t, 3> a;` 报错，提示写 `a{}`：Kern 的变量都要有值（§3.2），C++ 在这里留下的是不确定的值。
 - **类模板实参推导**：`std::array a{1, 2, 3}` 和 `std::array a = {1, 2, 3}` 是 `array<int32_t, 3>`，和 C++ 的推导指引一样，元素类型必须一致。
-- 可以做命名空间作用域的 `constexpr` 常量（查表用），放在只读数据段里。还不能在常量表达式里读元素，因为还没有 `constexpr` 函数。
+- 可以做命名空间作用域的 `constexpr` 常量（查表用），放在只读数据段里，元素也能在常量表达式里读：`static_assert(weights[1] == 10);`。
 - `array<T, 0>` 占一个字节，`front()`、`back()` 报错。
-- 和 C++ 的差别：没有 `at`（§4.5 开头说过）、`rbegin`/`rend`、`std::get<I>`、`to_array`。`auto& [x, y] = a;` 给每个元素一个名字（§3.5）。
+- `rbegin`/`rend`、`std::get<I>(a)`、`std::tuple_size_v`、`std::apply`、`<=>` 都有，和 C++ 一样。
+- 和 C++ 的差别：没有 `at`（`[]` 就检查）；没有 `to_array`，`std::array a = {1, 2, 3};` 自己推出个数；`{{{1, 2}, {3, 4}}}` 里多出来的那层花括号不接受，写 `{{1, 2}, {3, 4}}`。`auto& [x, y] = a;` 给每个元素一个名字（§3.5）。
 
 #### `std::span<T>`（M6b）
 
@@ -605,10 +606,11 @@ std::span<int32_t> s = v;
 sum(s.subspan(1, 2));
 ```
 
-- 源码在 `lib/std/span.kn`：一个指针和一个元素个数。可以从指针加个数构造，也可以从任何 `data()` 给出 `T*`、`size()` 给出 `size_t` 的对象隐式构造（`std::vector`、`std::array`、另一个 `span`），这个构造函数是构造函数模板，条件写在 `requires` 上。
+- 源码在 `lib/std/span.kn`：一个指针和一个元素个数。可以从指针加个数构造（`span{p, n}`），从头尾两个指针构造（`span{v.begin(), v.end()}`），也可以从任何 `data()` 给出 `T*`、`size()` 给出 `size_t` 的对象隐式构造（`std::vector`、`std::array`、另一个 `span`），这个构造函数是构造函数模板，条件写在 `requires` 上。
 - 和 C++ 一样，能改元素的 `span<T>` 只能从有名字的对象（或另一个 `span`）构造；`span<const T>` 也接受临时对象，所以 `sum(make_vector())` 可以写。从临时对象造 `span<T>` 时报错会说明原因。`std::span<const int32_t> s = make_vector();` 得到的是悬空的视图，和 C++、和 `string_view` 一样，Kern 现在不查。
-- 成员：`size`、`size_bytes`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`first(n)`、`last(n)`、`subspan(offset)`、`subspan(offset, count)`。`[]`、`front`、`back`、`first`、`last`、`subspan` 都检查，C++ 里后三个越界是 UB。
-- 和 C++ 的差别：**没有静态长度** `span<T, N>`。C++ 靠偏特化让静态长度的 `span` 只存一个指针。Kern 写 `span` 时还没有偏特化，现在有了（§8.3），但 `span<T, N>` 还没写；要编译期长度就传 `std::array<T, N>&`。没有类模板实参推导（`std::span s = v;` 要写成 `std::span<int32_t> s = v;`），C++ 靠推导指引，Kern 没有。没有 `as_bytes`。
+- 成员：`size`、`size_bytes`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`first(n)`、`last(n)`、`subspan(offset)`、`subspan(offset, count)`、`rbegin`/`rend`，还有 `std::as_bytes(s)`、`std::as_writable_bytes(s)`，得到 `span<const uint8_t>`、`span<uint8_t>`（C++ 是 `std::byte`）。`[]`、`front`、`back`、`first`、`last`、`subspan` 都检查，C++ 里后三个越界是 UB。
+- 和 C++ 的差别：**没有静态长度** `span<T, N>`。它省下一个存长度的字段，代价是 `span` 从此有两种，报错里的 `span<int32_t>` 都要写成 `span<int32_t, 18446744073709551615>`；要编译期长度就传 `std::array<T, N>&`。不能从容器推导模板实参（`std::span s{v};` 要写成 `std::span<int32_t> s = v;`），C++ 靠推导指引，Kern 没有（§8.8）；从两个指针可以推。
+
 #### 边界检查
 
 ```cpp
@@ -635,10 +637,10 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 
 源码在 `lib/std/string_view.kn` 和 `lib/std/string.kn`。字符是 UTF-8 的字节，`size()` 是字节数。
 
-- **`string_view`**：一个指针加一个长度，16 字节，不拥有字符，末尾没有 `\0`。有 `size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`==`、`<=>`（按字节的无符号值比，再比长度）、`substr`、`remove_prefix`、`remove_suffix`、`starts_with`、`ends_with`、`contains`、`find`、`rfind`、`find_first_of`、`find_last_of`、`find_first_not_of`、`find_last_not_of`。可以从 `const char*` 隐式转换过来（数到 `\0`），也可以写 `std::string_view{p, n}` 或者 `std::string_view{first, last}`（`{buf.data(), r.ptr}`，`to_chars` 之后常用）。
+- **`string_view`**：一个指针加一个长度，16 字节，不拥有字符，末尾没有 `\0`。有 `size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`rbegin`/`rend`、`==`、`<=>`（按字节的无符号值比，再比长度）、`substr`、`remove_prefix`、`remove_suffix`、`starts_with`、`ends_with`、`contains`、`find`、`rfind`、`find_first_of`、`find_last_of`、`find_first_not_of`、`find_last_not_of`。可以从 `const char*` 隐式转换过来（数到 `\0`），也可以写 `std::string_view{p, n}` 或者 `std::string_view{first, last}`（`{buf.data(), r.ptr}`，`to_chars` 之后常用）。
 - **`string`**：24 字节。不超过 23 个字符的串放在对象自己里面，更长的放在堆上；末尾总是留着一个 `\0`，所以 `c_str()` 不花时间。最后一个字节区分两种情况：在对象里时它是 `23 - size`（长度 23 时它正好是 `\0`），在堆上时它是容量的最高字节，最高位置 1。这是 folly `fbstring` 的布局。libc++ 同样是 24 字节，放 22 个字符；libstdc++ 是 32 字节，放 15 个字符，对象里总有一个指向字符的指针，`data()` 不用判断，代价是对象更大、移动时要修指针。两种情况是一个 union 的两个成员（堆上的三个成员；`std::array<char, 24>`）。程序通过 `char*` 读最后一个字节来区分；编译期执行（§10）时内存里是带类型的对象，不能按字节读，用 `std::is_within_lifetime` 问现在放的是哪个成员。所以编译期短串也放在对象里，可以做常量：`constexpr std::string name = "Kern";`，最多 23 个字符（libc++ 22 个，libstdc++ 15 个）。
   - **代价**：`data()`、`size()`、`[]` 每次都要先判断在不在堆上。只支持小端机器（Kern 目前只生成 arm64 和 x86-64）。
-  - 有的成员：`string_view` 的那些，加上 `capacity`、`c_str`、`push_back`、`pop_back`、`append`、`+=`、`assign`、`insert`、`erase`、`replace`、`clear`、`reserve`、`shrink_to_fit`、`resize`、`resize_and_overwrite`（C++23）、`swap`、`substr`（返回 `string`；在右值上用原来那块内存），非成员的 `+`、`std::erase`、`std::erase_if`，以及 `std::to_string`。
+  - 有的成员：`string_view` 的那些，加上 `capacity`、`c_str`、`push_back`、`pop_back`、`append`、`+=`、`assign`、`insert`、`erase`、`replace`、`clear`、`reserve`、`shrink_to_fit`、`resize`、`resize_and_overwrite`（C++23）、`swap`、`append_range`、从字符的范围构造（`string{std::from_range, v}`）、`substr`（返回 `string`；在右值上用原来那块内存），非成员的 `+`、`std::erase`、`std::erase_if`，以及 `std::to_string`。
   - `s.append(s)`、`s.insert(0, s)`、`s.replace(0, 2, s)`、`s = std::string_view(s).substr(2)` 这种实参是自己的字符的调用是对的。
   - **取另一个串的一段，总是用 `substr`**：`s.append(t.substr(1, 2))` 里的 `t` 是 `string_view` 就不拷贝。C++ 的 `append`、`assign`、`insert`、`replace`、构造函数另有"串、位置、个数"和"指针、个数"的重载，而且 `std::string(s, 2)` 是从 2 开始的全部，`std::string("abc", 2)` 是前 2 个，两个写法一样意思相反。Kern 没有前一种；后一种只有构造函数有，`std::string{p, n}`，`p` 是 `const char*`。
   - **`std::to_string(x)` 写的和 `std::format("{}", x)` 一样**：`std::to_string(1.5)` 是 `1.5`。C++26 是这样；C++23 照 `printf` 的 `%f` 写 `1.500000`，`1e-7` 写成 `0.000000`。
@@ -981,15 +983,19 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
     - 表大到出了缓存（10 万以上），按组比较让查找快 2 到 3 倍：逐字节在 7/8 满时要走很长一串，按组一次跳过 8 个。
     - **代价**：表在缓存里、负载低（n = 1000）时，找到的查找比逐字节慢（1.52 对 1.21 ns），也比 libstdc++ 慢（1.26 ns）。这时逐字节第一个字节多半就对上了，两步就到键；按组要先做一串整数运算（异或、减、与非、数尾零）才知道去比较哪个位置，多了约 8 条指令，都在比较键之前。absl 的不用 SIMD 的版本有同样的开销，它在 ARM 上用 NEON 指令做这一步；Kern 还没有向量类型。逐字节的 Kern 和 libstdc++ 这里一样快，所以这一点差距就是按组比较的代价。找不到的查找在 n = 1000 时按组比逐字节快（1.47 对 2.31 ns），但仍比 libstdc++ 慢一点（1.35 ns）；这一项没有再细查原因。
     - 插入和"删一个插一个"快得多，主要因为不用每个元素分配一次内存；表大的时候 C++ 的节点散在堆上，插入和遍历都多一次缓存缺失。
-- 有的成员：默认构造、拷贝、移动、赋值、`size`、`empty`、`[]`（没有就插入 `V{}`，要求 `std::default_initializable<V>`）、`at`（没有就 panic；C++ 抛 `out_of_range`）、`contains`、`count`、`find`、`insert(key, value)`、`insert(pair)`、`insert_or_assign`、`erase(key)`、`erase(iterator)`（返回下一个元素的位置）、`clear`、`reserve`、`swap`、`begin`/`end`。遍历的顺序没有规定。
+- 有的成员：默认构造、拷贝、移动、赋值、`size`、`empty`、`[]`（没有就插入 `V{}`，要求 `std::default_initializable<V>`）、`at`（没有就 panic；C++ 抛 `out_of_range`）、`contains`、`count`、`find`、`insert(key, value)`、`insert(pair)`、`insert_or_assign`、`try_emplace`、`emplace`、`insert_range(r)`、从范围构造（`{std::from_range, r}`）、`erase(key)`、`erase(iterator)`（返回下一个元素的位置；给它 `end()` 时程序停止，报告调用处，C++ 里是 UB）、`std::erase_if(m, pred)`、`clear`、`reserve`、`swap`、`hash_function`、`begin`/`end`。遍历的顺序没有规定。
+- **hash 可以是有状态的对象**：`unordered_map<K, V, H> m{h}`，它跟着元素一起拷贝、移动、交换。C++ 的构造函数里排在它前面的是桶数，Kern 没有桶。
+- **用另一种类型查找**：`H` 里有成员类型 `is_transparent` 时，`find`、`contains`、`count`、`at`、`[]`、`erase`、`try_emplace` 直接接受 `H` 能算、能和 `K` 比较的类型。`std::hash<std::string>` 就是这样的，所以 `m.find("abc")` 不造 `string`，`m["abc"]` 只在要插入时才造。C++ 要自己写一个 hash，再加上 `std::equal_to<>`。
+- **键和值可以是表自己的一部分**：`m[m[k]]`、`m.try_emplace(k, m.at(j))` 在表扩容时也是对的：先分配新表，把新元素直接造在里面，再搬旧元素。`m[b] = m[a]` 不在此列：右边是 `V&`，左边的 `[]` 让表扩容后它就悬空了，编译器查不出来；写 `V old = m[a]; m[b] = old;`。C++ 的节点不动，那样写是对的。
+- 拷贝一张表时元素留在原来的位置，控制字节整块拷贝，不重新算 hash；原表很空时才重新插入。
 - `K` 必须能用 `==` 比较，这是写在类模板上的约束，`std::unordered_map<NoEq, int32_t>` 在写出这个类型的地方报错。`hash<K>` 没有特化时，报错指向第三个模板参数的默认值被用到的地方。
 - 元素里的键是 `const` 的：`for (auto& e : m) { e.first = 3; }` 报错。表自己在重建时要把键移到新位置，这一处用了 `const_cast`，移完紧接着就销毁旧元素。
 - `emplace(args...)` 先用实参造出一个条目 `pair<const K, V>{args...}`，再看键在不在，所以键已经在的时候也造了一次，和 C++ 一样。`try_emplace(key, args...)` 先查键，键不在时才用 `args` 造值，值直接造在表里，不经过临时对象的移动；键在的时候什么也不造，`args` 原样留着。值写成 `V{args...}`，所以聚合也能这样放进去。
 - `==`：`unordered_map` 要求 `V` 能用 `==` 比较（写在成员函数上的约束），键相同、对应的值相等就相等，和顺序无关，和 C++ 一样。
-- 和 C++ 的差别（除了上面的）：没有 `KeyEqual` 模板参数和分配器；没有用另一种类型查找（`m.find("abc")` 对 `string` 键会先造一个 `string`）；没有 `unordered_multimap`、`unordered_multiset`。遍历可以写 `for (auto& [k, v] : m)`（§3.5）。
-- **`unordered_set<K, H>`**：和 `unordered_map` 用同一张表，元素就是键。有的成员：默认构造、`= {...}` 列表构造（相同的键留第一个）、拷贝、移动、赋值、`size`、`empty`、`contains`、`count`、`find`、`insert`（返回位置和"是不是这次放进去的"）、`emplace(args...)`（先造出 `K{args...}` 再查，和 C++ 一样）、`erase(key)`、`erase(iterator)`、`clear`、`reserve`、`swap`、`==`、`begin`/`end`。`std::format` 把它格式化成 `{1, 2}`，和 C++23 一样。
+- 和 C++ 的差别（除了上面的）：没有 `KeyEqual` 模板参数和分配器；没有接受一对迭代器的 `insert`，用 `insert_range`；没有 `equal_range` 和一段的 `erase`；放进去的值必须能移动，因为扩容要搬；没有 `unordered_multimap`、`unordered_multiset`。遍历可以写 `for (auto& [k, v] : m)`（§3.5）。
+- **`unordered_set<K, H>`**：和 `unordered_map` 用同一张表，元素就是键。有的成员：默认构造、`= {...}` 列表构造（相同的键留第一个）、拷贝、移动、赋值、`size`、`empty`、`contains`、`count`、`find`、`insert`（返回位置和"是不是这次放进去的"）、`emplace(args...)`（先造出 `K{args...}` 再查，和 C++ 一样）、`erase(key)`、`erase(iterator)`、`insert_range`、`std::erase_if`、`clear`、`reserve`、`swap`、`==`、`begin`/`end`。`std::format` 把它格式化成 `{1, 2}`，和 C++23 一样。
   - 键不能就地修改：`iterator` 和 `const_iterator` 是同一个类型，都给出 `const K&`，和 C++ 一样；`*s.find(1) = 4;` 报错。
-  - 对 `K` 的要求、扩容后迭代器失效、没有桶接口、没有用另一种类型查找，都和上面的 `unordered_map` 一样。
+  - 对 `K` 的要求、有状态的 hash、用另一种类型查找、扩容后迭代器失效、没有桶接口，都和上面的 `unordered_map` 一样。
 - 测试：`test/codegen/run-unordered-map.kn`、`run-unordered-map-at.kn`、`test/sema/unordered-map.kn`；`test/codegen/run-unordered-set.kn`（在 5000 个键的范围里随机插入、删除、查找 20 万次，让大量位置被删除又重用，再加上用迭代器删光、拷贝、`==`、字符串和自定义类型做键、`unordered_map` 的同样操作；输出和 libc++、libstdc++ 编出的同一个程序一样，-O0 和 -O2）、`test/sema/unordered-set.kn`。
 
 #### `std::flat_map`、`std::flat_set`、`flat_multimap`、`flat_multiset`（M9）
@@ -1003,8 +1009,8 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 - 默认的比较器是 `std::less`，它在 Kern 里能比较不同类型，所以 `flat_map<string, V>` 直接就能用 `string_view` 查找，不造 `string`。C++ 的默认比较器不行，要写 `std::less<>`。自己写的比较器要有成员类型 `is_transparent` 才这样用。新增 `std::greater`。
 - **比 C++ 多保证的**：从容器构造和 `insert_range` 时，等价的键留下最先的一个，multi 版本保持放入的顺序。标准没有规定，libc++ 和 libstdc++ 的结果互相也不同。带值一起排序时每个值只移动一次。
 - 能在编译期用（C++ 要到 C++26）。`flat_map<K, bool>` 能用（Kern 的 `vector<bool>` 是普通的 `vector`），C++ 要换容器。
-- `at` 的键不在、键和值的个数不一样，程序停止并报位置。
-- 和 C++ 的差别：没有接受一对迭代器的构造和插入，没有分配器、`rbegin`，没有从容器推导模板参数（`std::flat_set s{v};`）。多一个 `flat_map::insert(key, value)`，和 `unordered_map` 一样。
+- `at` 的键不在、`erase` 给的是 `end()`、键和值的个数不一样，程序停止并报位置。
+- 和 C++ 的差别：没有接受一对迭代器的构造和插入，没有分配器，没有从容器推导模板参数（`std::flat_set s{v};`）。多一个 `flat_map::insert(key, value)`，和 `unordered_map` 一样。
 - **查找有两种写法**，`std::lower_bound`、`upper_bound` 用的是同一段。整数和浮点数的键不用分支：比较只要一个周期，而分支预测一半会错。其他的键（比如 `string`）留着分支：比较慢，猜对了就能提前去读下一个键。LLVM 会把这个分支合成 `select`，因为它做这一步时还看不见别的模块里的 `string` 比较，所以编译器认得标准库内部的一个名字 `__kern_keep_branch`，生成一条空的内联汇编把分支留住。十万个字符串键时快约 20%。
 - **键唯一的两个容器，比较器是 `std::less` 或 `std::greater`、键比较起来慢时，用 `<=>` 查找**：一次比较分出小于、等于、大于，相等就停，走到底也不用再比一次确认。`find`、`contains`、`at`、`[]`、插入、删除都走它；对 `string` 键快 6% 到 10%。multi 版本要找第一个相等的，不能提前停。自己写的比较器只有"小于"，也照旧。
 - **速度**（`bench/sorted-maps/run.py`，`-O2`，键和值都是 `uint64_t`，每次操作的纳秒数，7 轮交替运行取最快；每轮用不同的键，查找的位置随机）：
@@ -1101,7 +1107,9 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 
 源码在 `lib/std/vector.kn`，用 Kern 写的普通类模板。三个成员：指针、元素个数、容量，24 字节。
 
-- 有的成员：默认构造、`vector{n}`（n 个 `T{}`）、`vector{n, value}`、拷贝和移动、赋值、`size`、`capacity`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`（迭代器就是指针）、`push_back`（拷贝和移动两个版本）、`pop_back`、`reserve`、`shrink_to_fit`、`clear`、`resize`（两个版本）、`insert`、`erase`（一个位置或一段）、`swap`、`==`、`<=>`（逐个元素比，都相等时短的在前）。
+- 有的成员：默认构造、`vector{n}`（n 个 `T{}`）、`vector{n, value}`、拷贝和移动、赋值、`size`、`capacity`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`（迭代器就是指针）、`push_back`（拷贝和移动两个版本）、`pop_back`、`reserve`、`shrink_to_fit`、`clear`、`resize`（两个版本）、`insert`（一个、`n` 个、一段）、`emplace`、`erase`（一个位置或一段）、`assign(n, value)`、`rbegin`/`rend`、`swap`、`==`、`<=>`（逐个元素比，都相等时短的在前），以及 `std::erase(v, x)`、`std::erase_if(v, pred)`。
+- **放进一段元素用范围**：`{std::from_range, r}`、`append_range(r)`、`insert_range(pos, r)`、`assign_range(r)`，`r` 是元素能转换过来的任何范围，可以是这个 vector 自己。两个指针的写法只留了 `vector{first, last}` 和 `insert(pos, first, last)`，用在连续的元素上；别的迭代器对不接受，C++ 里它们和 `vector(n, value)` 抢同一次调用。
+- 要的元素个数超过地址空间时程序停止并说明，C++ 抛 `length_error`。
 - 检查的有 `[]`、`front`、`back`、`pop_back`，以及 `insert`、`erase` 的位置。失败时往标准错误写一行（`std::vector: index 5 is out of range, the size is 3`）然后 `abort()`。迭代器是指针，和指针一样不检查，扩容之后失效。
 - **扩容**：容量翻倍。元素可平凡拷贝时用 `memcpy` 搬，否则逐个移动构造再析构。C++ 的 `vector` 在元素的移动构造函数可能抛异常时改用拷贝（`move_if_noexcept`），Kern 没有异常，一律移动。
 - `v.push_back(v[0])`、`v.insert(pos, v[i])`、`v.resize(n, v[0])` 这种实参是自己的元素的调用是对的：扩容时先造新元素，再搬旧元素。
@@ -1109,7 +1117,7 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 - 拷贝构造函数和拷贝赋值没有约束，和 C++ 一样，原因是 `struct Node { std::vector<Node> children; };`：判断 `Node` 能不能拷贝要先知道 `vector<Node>` 能不能拷贝，如果后者又去问 `Node`，就绕回来了。所以拷贝一个元素不能拷贝的 `vector` 时，错误报在库的函数体里，后面的 note 指回用户的那一行（§8.6）。
 - `v.push_back("text")`（`v` 是 `vector<string>`）调用的是 `push_back(T&&)`：实参要先转换成一个临时对象时，`T&&` 的参数比 `const T&` 的更合适，和不需要转换的临时对象一样（§6）。
 - `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
-- 和 C++ 的差别：没有分配器参数；没有 `emplace(pos, args...)`；没有 `assign`、`rbegin`/`rend`、`<`；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。
+- 和 C++ 的差别：没有分配器参数；没有 `at`（`[]` 就检查）、`cbegin` 这一组；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。`emplace_back(3)` 不能造"3 个元素的 vector"：字面量传过去时已经是 `int32_t`，不能转成 `size_t`，写 `size_t(3)`。
 
 #### 算法（M7）
 
@@ -1855,6 +1863,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   和 C++ 比，少了"提升"一级：`int8_t` 传给 `f(int32_t)` 和 `f(int64_t)`，C++ 选前者（整数提升），Kern 报歧义，因为 Kern 没有提升，两个都只是拓宽。
 
   最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
+- 模板都因为别的原因（不是参数个数）被排除、只剩一个普通函数而它也不合适时，不把错误算在它头上：`std::erase_if(v, pred)` 的 `pred` 写错时，说的是 `vector` 那个模板的条件为什么不成立，不是"`vector` 不能传给 `std::string&`"。
 - 没有候选能接受时，每个候选一条 note，说出原因：参数个数不对时说它接受几个（"candidate: 'h(int32_t)': it takes 1 argument"），否则说哪个实参转换不过去（"argument 1 has type 'const char*', which does not convert to 'int32_t'"，运算符说 operand），因为约束不成立而不是候选的模板说是哪个约束。clang 也是每个候选说一个原因。有模板因为约束被排除时，错误不说"没有接受 N 个实参的重载"，因为那些模板可能正好接受 N 个（`test/sema/overloads.kn`、`operators.kn`）。
 - 同一级里再比这几条，都和 C++ 一样（[over.ics.rank]/3.2）：
   - 实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；
@@ -1864,7 +1873,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   按值的参数和引用之间不比：`f(T)` 和 `f(const T&)` 同时存在时，用 `T` 调用报歧义。以前实参不是 `const` 时会悄悄选 `f(T)`。
 - 实参是派生类、参数是基类的引用时，先比基类远近，再比引用的种类，和 C++ 的先后一样（[over.ics.rank]/4.4 在 3.2.6 之前）：`g(const Circle&)` 和 `g(Shape&)` 用一个非 `const` 的 `Square`（派生自 `Circle`）调用，选前者，因为 `Circle` 更近，虽然后者少一个 `const`。基类一样近时，`Shape&` 优先于 `const Shape&`，右值时 `Shape&&` 优先于 `const Shape&`，和实参就是 `Shape` 时一样。从派生类推导 `V<T>&` 和 `const V<T>&` 的两个模板也这样选（`test/codegen/run-overload-base-ref.kn`）。以前派生类实参在 `Shape&` 和 `const Shape&` 之间报歧义。
 - 实参要先转换（数值变宽，或者经过 `implicit` 的构造函数、转换运算符）才能绑定到引用时，绑定的是转换出来的临时对象。这时 `T&&` 也优先于 `const T&`，和 C++ 一样（[over.ics.rank]/3.2.3）：`void f(const string&); void f(string&&);`，`f("text")` 调用第二个。
-- 整数字面量本身没有类型（§1），在重载里它只可能传给整数类型的参数（或者能从整数隐式构造的类）。造对象时，本类的拷贝和移动构造函数不算：`G g{3}` 只看 `G(int8_t)`。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
+- 整数字面量本身没有类型（§1），在重载里它只可能传给整数类型的参数（或者能从整数隐式构造的类）。造对象时，本类的拷贝和移动构造函数不算：`G g{3}` 只看 `G(int8_t)`。别的实参传不进去的候选也不算：`v.insert(p, 3, x)` 里的 `x` 不是 `source_location`，所以 `3` 是剩下那个 `insert(p, count, value)` 的 `size_t`。这样筛完只剩一个候选，或者所有候选在这个位置的参数类型相同时，字面量取这个类型；否则按 `int32_t` 参加比较。
 - 同名函数的参数表必须不同（成员函数还可以只差一个 `const`）。只有返回类型不同是错误。`extern "C"` 函数不能重载。
 - 模板实参推导完以后，传给"不是模板参数"的那些参数的整数字面量照样取参数的类型：`template<typename T> T f(T a, uint8_t b)` 可以写 `f(x, 6)`。
 - **默认参数**和 C++ 一样：`int32_t parse(std::string_view s, int32_t base = 10);`，调用时可以从后往前省略有默认值的实参。

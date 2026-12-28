@@ -34,6 +34,7 @@ struct map_policy {
         std::construct_at(to, std::move(*key), std::move(from->second));
         std::destroy_at(from);
     }
+    static const char* name() { return c"std::unordered_map"; }
 };
 
 export template <typename K, typename V, typename H = hash<K>>
@@ -48,161 +49,153 @@ public:
     using hasher = H;
     using iterator = table_iterator<map_entry<K, V>>;
     using const_iterator = table_iterator<const map_entry<K, V>>;
+    using difference_type = ptrdiff_t;
+    using reference = map_entry<K, V>&;
+    using const_reference = const map_entry<K, V>&;
     unordered_map() {}
+    /// With a hash that has something to remember: a lambda that captures,
+    /// or a seed that is different in every run.
+    unordered_map(H hasher) : table_{std::move(hasher)} {}
     /// "unordered_map<string, int32_t> m = {{"a", 1}, {"b", 2}};". Of two
     /// entries with the same key the first is kept, as in C++.
-    unordered_map(initializer_list<map_entry<K, V>> entries)
-        requires copy_constructible<K> && copy_constructible<V> {
+    unordered_map(initializer_list<map_entry<K, V>> entries, H hasher = H{})
+        requires copy_constructible<K> && copy_constructible<V>
+        : table_{std::move(hasher)} {
         table_.reserve(entries.size());
-        for (const map_entry<K, V>& e : entries) {
-            size_t h = table_.mixed(e.first);
-            if (table_.locate(e.first, h) == table_.capacity()) {
-                size_t at = table_.claim(h); // can move entries() elsewhere
-                std::construct_at(table_.entries() + at, e.first, e.second);
-            }
-        }
+        insert_range(entries);
+    }
+    /// From a range of pairs.
+    template <typename R> requires range<R>
+    unordered_map(from_range_t tag, R&& entries, H hasher = H{}) : table_{std::move(hasher)} {
+        insert_range(std::forward<R>(entries));
     }
 
     size_t size() const { return table_.size(); }
     bool empty() const { return table_.size() == 0; }
+    H hash_function() const { return table_.hasher(); }
 
-    table_iterator<map_entry<K, V>> begin() { return table_.at(0); }
-    table_iterator<map_entry<K, V>> end() { return table_.at(table_.capacity()); }
-    table_iterator<const map_entry<K, V>> begin() const { return table_.at(0); }
-    table_iterator<const map_entry<K, V>> end() const { return table_.at(table_.capacity()); }
+    iterator begin() { return table_.at(0); }
+    iterator end() { return table_.at(table_.capacity()); }
+    const_iterator begin() const { return table_.at(0); }
+    const_iterator end() const { return table_.at(table_.capacity()); }
 
     /// The value for key; a key that is not there is put in with V{}.
-    V& operator[](const K& key) requires default_initializable<V> {
-        size_t h = table_.mixed(key);
-        size_t at = table_.locate(key, h);
-        if (at == table_.capacity()) {
-            at = table_.claim(h);
-            std::construct_at(table_.entries() + at, key, V{});
-        }
-        return table_.entries()[at].second;
+    V& operator[](const K& key) requires default_initializable<V> && copy_constructible<K> {
+        return value_of(key);
     }
+    V& operator[](K&& key) requires default_initializable<V> { return value_of(std::move(key)); }
+    template <typename Q> requires hashes_as<Q, H, K>
+    V& operator[](const Q& key) requires default_initializable<V> { return value_of(key); }
+
     /// The value for key, which has to be there: otherwise the program
     /// stops.
-    V& at(const K& key,
-          source_location place = source_location::current()) {
-        size_t where = table_.locate(key, table_.mixed(key));
-        if (where == table_.capacity()) {
-            fail(c"std::unordered_map::at: the key is not in the map\n", 50, place);
-        }
-        return table_.entries()[where].second;
+    V& at(const K& key, source_location where = source_location::current()) {
+        return table_.entries()[require(key, where)].second;
     }
-    const V& at(const K& key,
-          source_location place = source_location::current()) const {
-        size_t where = table_.locate(key, table_.mixed(key));
-        if (where == table_.capacity()) {
-            fail(c"std::unordered_map::at: the key is not in the map\n", 50, place);
-        }
-        return table_.entries()[where].second;
+    const V& at(const K& key, source_location where = source_location::current()) const {
+        return table_.entries()[require(key, where)].second;
     }
-    bool contains(const K& key) const {
-        return table_.locate(key, table_.mixed(key)) != table_.capacity();
+    template <typename Q> requires hashes_as<Q, H, K>
+    V& at(const Q& key, source_location where = source_location::current()) {
+        return table_.entries()[require(key, where)].second;
     }
+    template <typename Q> requires hashes_as<Q, H, K>
+    const V& at(const Q& key, source_location where = source_location::current()) const {
+        return table_.entries()[require(key, where)].second;
+    }
+    bool contains(const K& key) const { return locate(key) != table_.capacity(); }
+    template <typename Q> requires hashes_as<Q, H, K>
+    bool contains(const Q& key) const { return locate(key) != table_.capacity(); }
     size_t count(const K& key) const { return contains(key) ? 1 : 0; }
+    template <typename Q> requires hashes_as<Q, H, K>
+    size_t count(const Q& key) const { return contains(key) ? 1 : 0; }
     /// Where key is, or end().
-    table_iterator<map_entry<K, V>> find(const K& key) {
-        return table_.at(table_.locate(key, table_.mixed(key)));
-    }
-    table_iterator<const map_entry<K, V>> find(const K& key) const {
-        return table_.at(table_.locate(key, table_.mixed(key)));
-    }
+    iterator find(const K& key) { return table_.at(locate(key)); }
+    const_iterator find(const K& key) const { return table_.at(locate(key)); }
+    template <typename Q> requires hashes_as<Q, H, K>
+    iterator find(const Q& key) { return table_.at(locate(key)); }
+    template <typename Q> requires hashes_as<Q, H, K>
+    const_iterator find(const Q& key) const { return table_.at(locate(key)); }
 
     /// Puts key and value in unless key is there already. The answer is
     /// where key is, and whether this call put it there.
-    pair<table_iterator<map_entry<K, V>>, bool> insert(K key, V value) {
+    pair<iterator, bool> insert(K key, V value) {
         size_t h = table_.mixed(key);
         size_t at = table_.locate(key, h);
         bool fresh = at == table_.capacity();
         if (fresh) {
-            at = table_.claim(h);
+            at = table_.make_room(h);
             std::construct_at(table_.entries() + at, std::move(key), std::move(value));
         }
-        return pair<table_iterator<map_entry<K, V>>, bool>{table_.at(at), fresh};
+        return pair<iterator, bool>{table_.at(at), fresh};
     }
-    pair<table_iterator<map_entry<K, V>>, bool> insert(map_entry<K, V> entry) {
-        return insert(entry.first, std::move(entry.second));
+    /// The entry is copied only if it is put in.
+    pair<iterator, bool> insert(const map_entry<K, V>& entry)
+        requires copy_constructible<K> && copy_constructible<V> {
+        return put(entry.first, entry.second);
+    }
+    pair<iterator, bool> insert(map_entry<K, V>&& entry) {
+        // The entry is about to go: its key can be moved from.
+        return put(std::move(*const_cast<K*>(&entry.first)), std::move(entry.second));
     }
     /// Makes an entry from args, as in "map_entry<K, V>{args...}", and puts
     /// it in unless its key is there already. The entry is made before
     /// the key can be looked for, so it is made even when it is not put
     /// in; try_emplace does not do that.
     template <typename... Args>
-    pair<table_iterator<map_entry<K, V>>, bool> emplace(Args&&... args) {
-        map_entry<K, V> entry{std::forward<Args>(args)...};
-        size_t h = table_.mixed(entry.first);
-        size_t at = table_.locate(entry.first, h);
-        bool fresh = at == table_.capacity();
-        if (fresh) {
-            at = table_.claim(h);
-            // The entry is about to go: its key can be moved from.
-            K* key = const_cast<K*>(&entry.first);
-            std::construct_at(table_.entries() + at, std::move(*key), std::move(entry.second));
-        }
-        return pair<table_iterator<map_entry<K, V>>, bool>{table_.at(at), fresh};
+    pair<iterator, bool> emplace(Args&&... args) {
+        return insert(map_entry<K, V>{std::forward<Args>(args)...});
     }
     /// Puts key in with a value made from args, unless key is there
     /// already: then nothing is made, and args are left as they are.
     template <typename... Args>
-    pair<table_iterator<map_entry<K, V>>, bool> try_emplace(const K& key, Args&&... args) {
-        size_t h = table_.mixed(key);
-        size_t at = table_.locate(key, h);
-        bool fresh = at == table_.capacity();
-        if (fresh) {
-            at = table_.claim(h);
-            std::construct_at(table_.entries() + at, key, V{std::forward<Args>(args)...});
-        }
-        return pair<table_iterator<map_entry<K, V>>, bool>{table_.at(at), fresh};
+    pair<iterator, bool> try_emplace(const K& key, Args&&... args) {
+        return put(key, std::forward<Args>(args)...);
     }
     template <typename... Args>
-    pair<table_iterator<map_entry<K, V>>, bool> try_emplace(K&& key, Args&&... args) {
-        size_t h = table_.mixed(key);
-        size_t at = table_.locate(key, h);
-        bool fresh = at == table_.capacity();
-        if (fresh) {
-            at = table_.claim(h);
-            std::construct_at(table_.entries() + at, std::move(key),
-                              V{std::forward<Args>(args)...});
-        }
-        return pair<table_iterator<map_entry<K, V>>, bool>{table_.at(at), fresh};
+    pair<iterator, bool> try_emplace(K&& key, Args&&... args) {
+        return put(std::move(key), std::forward<Args>(args)...);
+    }
+    template <typename Q, typename... Args> requires hashes_as<Q, H, K>
+    pair<iterator, bool> try_emplace(const Q& key, Args&&... args) {
+        return put(key, std::forward<Args>(args)...);
     }
 
     /// Puts key and value in, over the value key had if it was there.
-    pair<table_iterator<map_entry<K, V>>, bool> insert_or_assign(K key, V value) {
+    pair<iterator, bool> insert_or_assign(K key, V value) {
         size_t h = table_.mixed(key);
         size_t at = table_.locate(key, h);
         bool fresh = at == table_.capacity();
         if (fresh) {
-            at = table_.claim(h);
+            at = table_.make_room(h);
             std::construct_at(table_.entries() + at, std::move(key), std::move(value));
         } else {
             table_.entries()[at].second = std::move(value);
         }
-        return pair<table_iterator<map_entry<K, V>>, bool>{table_.at(at), fresh};
+        return pair<iterator, bool>{table_.at(at), fresh};
+    }
+    /// Puts in the entries of a range of pairs whose keys are not there.
+    template <typename R> requires range<R>
+    void insert_range(R&& entries) {
+        for (auto&& e : entries) {
+            put(e.first, e.second);
+        }
     }
 
     /// Takes key out; the answer is how many entries that was, 0 or 1.
-    size_t erase(const K& key) {
-        size_t at = table_.locate(key, table_.mixed(key));
-        if (at == table_.capacity()) {
-            return 0;
-        }
-        table_.vacate(at);
-        return 1;
-    }
-    /// Takes out the entry at position, which has to be one; the answer
-    /// is the place of the next entry.
-    table_iterator<map_entry<K, V>> erase(table_iterator<map_entry<K, V>> position) {
-        size_t at = size_t(&*position - table_.entries());
-        table_.vacate(at);
-        return table_.at(at);
+    size_t erase(const K& key) { return erase_(key); }
+    template <typename Q> requires hashes_as<Q, H, K>
+    size_t erase(const Q& key) { return erase_(key); }
+    /// Takes out the entry at position; the answer is the place of the next
+    /// entry. end() is not an entry: the program stops.
+    iterator erase(const_iterator position, source_location where = source_location::current()) {
+        return table_.remove(position, where);
     }
     void clear() { table_.clear(); }
     /// Room for count entries without growing.
-    void reserve(size_t count) { table_.reserve(count); }
+    void reserve(size_t count, source_location where = source_location::current()) {
+        table_.reserve(count, where);
+    }
     void swap(unordered_map& other) { table_.swap(other.table_); }
 
     /// The same keys with equal values, in whatever order.
@@ -211,7 +204,7 @@ public:
             return false;
         }
         for (const map_entry<K, V>& e : *this) {
-            size_t at = other.table_.locate(e.first, other.table_.mixed(e.first));
+            size_t at = other.locate(e.first);
             if (at == other.table_.capacity() || !(other.table_.entries()[at].second == e.second)) {
                 return false;
             }
@@ -219,6 +212,72 @@ public:
         return true;
     }
 
+    /// What std::erase_if does.
+    template <typename F>
+    size_t remove_if_(F& pred) { return table_.remove_if(pred); }
+
 private:
+    /// The place of key, or the capacity.
+    template <typename Q>
+    size_t locate(const Q& key) const { return table_.locate(key, table_.mixed(key)); }
+    template <typename Q>
+    size_t require(const Q& key, source_location where) const {
+        size_t at = locate(key);
+        if (at == table_.capacity()) {
+            fail(c"std::unordered_map::at: the key is not in the map\n", 50, where);
+        }
+        return at;
+    }
+    /// Puts key in with V{args...} unless it is there.
+    template <typename Q, typename... Args>
+    pair<iterator, bool> put(Q&& key, Args&&... args) {
+        size_t h = table_.mixed(key);
+        size_t at = table_.locate(key, h);
+        bool fresh = at == table_.capacity();
+        if (fresh) {
+            at = add(h, std::forward<Q>(key), std::forward<Args>(args)...);
+        }
+        return pair<iterator, bool>{table_.at(at), fresh};
+    }
+    /// The same for "[]", which needs no iterator.
+    template <typename Q>
+    V& value_of(Q&& key) {
+        size_t h = table_.mixed(key);
+        size_t at = table_.locate(key, h);
+        if (at == table_.capacity()) {
+            if constexpr (std::is_trivially_copyable_v<K>) {
+                K held{std::forward<Q>(key)}; // it can be a value in the map
+                at = table_.make_room(h);
+                std::construct_at(table_.entries() + at, std::move(held), V{});
+            } else {
+                at = add(h, std::forward<Q>(key));
+            }
+        }
+        return table_.entries()[at].second;
+    }
+    /// Makes the entry of a key that is not there, in its place.
+    template <typename Q, typename... Args>
+    size_t add(size_t h, Q&& key, Args&&... args) {
+        return table_.add(h, [&](map_entry<K, V>* at) {
+            std::construct_at(at, K{std::forward<Q>(key)}, V{std::forward<Args>(args)...});
+        });
+    }
+    template <typename Q>
+    size_t erase_(const Q& key) {
+        size_t at = locate(key);
+        if (at == table_.capacity()) {
+            return 0;
+        }
+        table_.vacate(at);
+        return 1;
+    }
+
     hash_table<map_policy<K, V>, H> table_;
 };
+
+/// Takes out the entries pred holds for; the answer is how many.
+export template <typename K, typename V, typename H, typename F>
+    requires accepts_<F, map_entry<K, V>>
+size_t erase_if(unordered_map<K, V, H>& map, F pred) {
+    return map.remove_if_(pred);
+}

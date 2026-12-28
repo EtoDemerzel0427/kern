@@ -1685,6 +1685,8 @@ private:
     bool NoteDecl = false;
     /// An error was reported already.
     bool Reported = false;
+    /// It takes more or fewer arguments, whatever they are.
+    bool WrongCount = false;
   };
   /// The template arguments of "f(a, b)" or "f<T>(a, b)": what is written,
   /// and the rest from the types of the arguments, which have been

@@ -10,15 +10,20 @@
 // CHECK-NEXT: make 7 8
 // CHECK-NEXT: 1 0 7
 // CHECK-NEXT: 0 3
+// CHECK-NEXT: copy
+// CHECK-COUNT-7: move
+// CHECK-NEXT: 3
 
 import std;
 
+struct Quiet {};
 struct Loud {
     int32_t a;
     int32_t b;
     Loud(int32_t a, int32_t b) : a{a}, b{b} { std::println("make {} {}", a, b); }
     Loud(const Loud& o) : a{o.a}, b{o.b} { std::println("copy"); }
     Loud(Loud&& o) : a{o.a}, b{o.b} { std::println("move"); }
+    Loud(int32_t a, Quiet q) : a{a}, b{0} {}
     ~Loud() {}
 };
 
@@ -47,5 +52,15 @@ int32_t main() {
     n.emplace(1, "one");
     auto e = n.emplace(1, "uno");
     std::println("{} {}", int32_t(e.second), n.at(1).size());
+
+    // The eighth entry makes the table grow. It is made from one that is in
+    // it, in the new table, before the seven are moved there.
+    std::unordered_map<int32_t, Loud> g;
+    g.reserve(7);
+    for (int32_t i = 0; i < 7; ++i) {
+        g.try_emplace(i, i, Quiet{});
+    }
+    g.try_emplace(7, g.at(3));
+    std::println("{}", g.at(7).a);
     return 0;
 }

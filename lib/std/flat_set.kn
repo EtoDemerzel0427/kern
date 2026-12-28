@@ -11,8 +11,7 @@
 // those sort them, instead of making room n times.
 //
 // Differences from C++23: the algorithms here take ranges, so there are no
-// constructors or inserts from a pair of iterators; no allocators; no
-// rbegin and rend, as in the other containers.
+// constructors or inserts from a pair of iterators; no allocators.
 
 /// What both have that does not depend on whether equivalent keys are
 /// kept; Unique says which it is, as looking for a key is simpler without.
@@ -31,12 +30,16 @@ public:
     using difference_type = ptrdiff_t;
     using iterator = const K*;
     using const_iterator = const K*;
+    using reverse_iterator = std::reverse_iterator<const K*>;
+    using const_reverse_iterator = std::reverse_iterator<const K*>;
     using container_type = S;
 
     constexpr size_t size() const { return size_t(keys_.end() - keys_.begin()); }
     constexpr bool empty() const { return size() == 0; }
     constexpr const K* begin() const { return keys_.begin(); }
     constexpr const K* end() const { return keys_.end(); }
+    constexpr reverse_iterator rbegin() const { return reverse_iterator{end()}; }
+    constexpr reverse_iterator rend() const { return reverse_iterator{begin()}; }
     constexpr C key_comp() const { return comp_; }
     constexpr C value_comp() const { return comp_; }
 
@@ -69,10 +72,17 @@ public:
 
     /// Takes out the key at position, which has to be one; the answer is
     /// where the next one is now.
-    constexpr const K* erase(const K* position) {
+    constexpr const K* erase(const K* position,
+                             source_location where = source_location::current()) {
+        size_t at = size_t(position - begin());
+        check_erase(name(), at, at + 1, size(), where);
         return keys_.erase(position, position + 1);
     }
-    constexpr const K* erase(const K* first, const K* last) { return keys_.erase(first, last); }
+    constexpr const K* erase(const K* first, const K* last,
+                             source_location where = source_location::current()) {
+        check_erase(name(), size_t(first - begin()), size_t(last - begin()), size(), where);
+        return keys_.erase(first, last);
+    }
     /// Takes out the keys equivalent to key; the answer is how many.
     constexpr size_t erase(const K& key) { return erase_(key); }
     template <typename Q> requires looks_up<Q, C, K>
@@ -87,6 +97,9 @@ public:
     }
 
 protected:
+    static constexpr const char* name() {
+        return Unique ? c"std::flat_set" : c"std::flat_multiset";
+    }
     constexpr flat_set_base() : keys_{}, comp_{} {}
     constexpr flat_set_base(S keys, C comp) : keys_{std::move(keys)}, comp_{std::move(comp)} {}
 
@@ -312,6 +325,7 @@ public:
 
 /// Takes out the keys pred holds for; the answer is how many.
 export template <typename K, typename C, typename S, typename F>
+    requires accepts_<F, K>
 constexpr size_t erase_if(flat_set<K, C, S>& set, F pred) {
     S keys = std::move(set).extract();
     size_t n = size_t(keys.end() - keys.begin());
@@ -322,6 +336,7 @@ constexpr size_t erase_if(flat_set<K, C, S>& set, F pred) {
     return n - left;
 }
 export template <typename K, typename C, typename S, typename F>
+    requires accepts_<F, K>
 constexpr size_t erase_if(flat_multiset<K, C, S>& set, F pred) {
     S keys = std::move(set).extract();
     size_t n = size_t(keys.end() - keys.begin());

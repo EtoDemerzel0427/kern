@@ -49,6 +49,8 @@ public:
     using size_type = size_t;
     using iterator = char*;
     using const_iterator = const char*;
+    using reverse_iterator = std::reverse_iterator<char*>;
+    using const_reverse_iterator = std::reverse_iterator<const char*>;
     using reference = char&;
     using const_reference = const char&;
     using difference_type = ptrdiff_t;
@@ -75,6 +77,11 @@ public:
     }
     /// "string s = {'a', 'b'};"
     constexpr string(initializer_list<char> chars) { build(chars.begin(), chars.size()); }
+    /// From the characters of a range: "string{std::from_range, vector}".
+    template <typename R> requires range_of_<R, char>
+    constexpr string(from_range_t tag, R&& chars) {
+        append_range(std::forward<R>(chars));
+    }
     constexpr string(const string& other) { build(other.data(), other.size()); }
     constexpr string(string&& other) : rep_{other.rep_} { other.forget(); }
     constexpr ~string() { release(); }
@@ -167,6 +174,10 @@ public:
     constexpr char* end() { return data() + size(); }
     constexpr const char* begin() const { return data(); }
     constexpr const char* end() const { return data() + size(); }
+    constexpr reverse_iterator rbegin() { return reverse_iterator{end()}; }
+    constexpr reverse_iterator rend() { return reverse_iterator{begin()}; }
+    constexpr const_reverse_iterator rbegin() const { return const_reverse_iterator{end()}; }
+    constexpr const_reverse_iterator rend() const { return const_reverse_iterator{begin()}; }
 
     constexpr void push_back(char c) {
         size_t old = size();
@@ -183,6 +194,19 @@ public:
         set_size(size() - 1);
     }
     /// The characters may be this string's own: "s += s;".
+    /// The characters of a range, at the end.
+    template <typename R> requires range_of_<R, char>
+    constexpr string& append_range(R&& chars) {
+        if constexpr (std::is_same_v<decltype(chars.begin()), char*> ||
+                      std::is_same_v<decltype(chars.begin()), const char*>) {
+            return append(string_view{chars.begin(), chars.end()});
+        } else {
+            for (char c : chars) {
+                push_back(c);
+            }
+            return *this;
+        }
+    }
     constexpr string& append(string_view text) {
         size_t old = size();
         size_t count = text.size();
@@ -478,7 +502,7 @@ private:
     /// capacity says something else, and there is a '\0' to store.
     static constexpr void check_length(size_t count, source_location at) {
         if (count > 0x7ffffffffffffffe) {
-            fail_length(count, at);
+            fail_length(c"std::string", c"characters", count, at);
         }
     }
     /// The size with count more characters, if there can be that many.

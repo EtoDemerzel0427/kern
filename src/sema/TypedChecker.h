@@ -281,6 +281,8 @@ private:
         ReversedTemplates;
     /// The templates that make no function for these arguments, and why.
     llvm::SmallVector<std::pair<const TemplateDecl *, std::string>, 0> Refused;
+    /// One of those takes this many arguments, and may be what was meant.
+    bool RefusedOne = false;
     /// One of the name that is not exported.
     const Decl *Hidden = nullptr;
     llvm::ArrayRef<TypeRepr *> Written;
@@ -413,6 +415,9 @@ private:
   };
   static Places placesOf(const Candidates &C);
   std::string nameOf(const Candidates &C);
+  /// "vector<int32_t>{1, 2, 3}": what C++ takes for a list of elements is a
+  /// call of a constructor here (spec §3.2).
+  bool areElements(const Candidates &C, const Operands &Args);
   struct CallReport;
   void explain(const Candidates &C, const Choice &Failed, const Operands &Args);
   void explainList(QualType T, InitListExpr *E,

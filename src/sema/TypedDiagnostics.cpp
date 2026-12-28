@@ -136,11 +136,13 @@ struct TypedChecker::CallReport {
   void object(const std::string &Why);
   void arguments();
   void nothingFits();
+  bool elements();
 
   // The notes after them.
   using Detail = llvm::function_ref<std::string(const Candidate &)>;
   void noteCandidates(Detail Of = nullptr);
   void noteOthers();
+  void noteTemplates();
   void noteHidden();
   /// The one that is to blame.
   void noteFirst() {
@@ -160,6 +162,8 @@ void TypedChecker::explain(const Candidates &C, const Choice &Failed,
 void TypedChecker::CallReport::say() {
   if (Failed.K == Choice::Ambiguous)
     return ambiguous();
+  if (elements())
+    return;
   if (C.Made && C.Templates.empty() &&
       (Failed.All.empty() || Failed.Reached == Stage::Count))
     return noConstructor();
@@ -249,12 +253,16 @@ void TypedChecker::CallReport::noTemplate() {
 }
 
 void TypedChecker::CallReport::constraint() {
-  if (Closest.size() == 1) {
+  // One for "const K&" and one for "K&&" are refused for the same reason.
+  std::string Why = T.whyRefused(Closest[0]->F);
+  if (llvm::all_of(Closest, [&](const Candidate *Other) {
+        return Other == Closest[0] || T.whyRefused(Other->F) == Why;
+      })) {
     S.error(At.Loc,
-            Name + " cannot be called: its constraint is not satisfied: " +
-                T.whyRefused(Closest[0]->F),
+            Name + " cannot be called: its constraint is not satisfied: " + Why,
             At.Range);
-    return noteFirst();
+    noteFirst();
+    return noteTemplates();
   }
   S.error(At.Loc,
           Name + " cannot be called: the constraint of none of its overloads "
@@ -320,6 +328,10 @@ void TypedChecker::CallReport::noteOthers() {
                                               : "this member function") +
                  " is not a candidate: its constraint is not satisfied: " +
                  T.whyRefused(F.F));
+  noteTemplates();
+}
+
+void TypedChecker::CallReport::noteTemplates() {
   for (const auto &[Template, Why] : C.Refused)
     S.note(Template->getNameLoc(),
            "this template is not a candidate: " + withoutAdvice(Why));
@@ -409,6 +421,33 @@ void TypedChecker::CallReport::noConstructor() {
            "'" + R->getName() + "' has a virtual base, so it is not an "
            "aggregate: its members are not given one by one, and only "
            "constructors make its objects (spec §5.7)");
+}
+
+bool TypedChecker::areElements(const Candidates &C, const Operands &Args) {
+  if (!C.Made || Args.empty() || !isa<InitListExpr>(C.Site) ||
+      cast<InitListExpr>(C.Site)->isParenthesized())
+    return false;
+  QualType Element;
+  for (const FunctionDecl *F : C.Made->getUsableConstructors())
+    if (QualType T = S.listConstructorElement(F))
+      Element = T.withoutConst();
+  return Element && llvm::all_of(Args, [&](const Operand &O) {
+           return O.Plain ? Element->isArithmetic()
+                          : O.K == Operand::Typed && bool(convert(O, Element));
+         });
+}
+
+bool TypedChecker::CallReport::elements() {
+  if (!T.areElements(C, Args))
+    return false;
+  bool One = Args.size() == 1;
+  S.error(C.Site->getLoc(),
+          "'T{...}' calls a constructor, and '" + C.Made->getName() +
+              "' has none that takes " + (One ? "this value" : "these values") +
+              "; if " + (One ? "it is an element" : "they are elements") +
+              ", write 'T x = {...}' or 'T{{...}}'",
+          C.Site->getRange());
+  return true;
 }
 
 /// There is no operator function of the name at all.

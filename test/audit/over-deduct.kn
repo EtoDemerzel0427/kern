@@ -348,7 +348,7 @@ int32_t main() { std::vector v = {1, 2, 3}; static_assert(std::same_as<decltype(
 
 //--- ct-vector-braces.kn
 import std;
-int32_t main() { std::vector v{1, 2, 3}; std::println("{}", v.size()); } // expect-error: the template arguments of 'vector' cannot be worked out
+int32_t main() { std::vector v{1, 2, 3}; std::println("{}", v.size()); } // expect-error: if they are elements, write 'T x = {...}'
 // differs: §3.2 'T{...}' is the constructor, '= {...}' and 'T{{...}}' the list
 
 //--- ct-vector-copy.kn
@@ -358,8 +358,8 @@ int32_t main() { std::vector v = {1, 2, 3}; std::vector w = v; auto x = std::vec
 
 //--- ct-vector-iterators.kn
 import std;
-int32_t main() { std::vector v = {1, 2, 3}; auto w = std::vector(v.begin(), v.end()); static_assert(std::same_as<decltype(w), std::vector<int32_t>>); std::println("{}", w.size()); } // expect-error: cannot pass a value of type 'int32_t*' to a parameter of
-// differs: §4.5 a vector is not made from two iterators
+int32_t main() { std::vector v = {1, 2, 3}; auto w = std::vector(v.begin(), v.end()); static_assert(std::same_as<decltype(w), std::vector<int32_t>>); std::println("{}", w.size()); }
+//> 3
 
 //--- ct-vector-count.kn
 import std;

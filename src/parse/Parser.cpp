@@ -1020,6 +1020,17 @@ bool Parser::parseTemplateArgs(llvm::SmallVectorImpl<TypeRepr *> &Args) {
     TypeRepr *Arg = parseTemplateArg();
     if (!Arg)
       return false;
+    // "map<K, V, std::less<K>>", as C++ writes it.
+    const char *Text = ArgStart.getPointer();
+    if (llvm::StringRef Name(Text, PrevEnd.getPointer() - Text);
+        cur().is(tok::less) &&
+        (Name == "std::less" || Name == "std::greater")) {
+      error(cur().getLocation(),
+            "'" + Name +
+                "' is not a template: it compares whatever it "
+                "is given; write it without '<...>'");
+      return false;
+    }
     // "tuple<Ts...>": an argument for each element of the pack.
     if (cur().is(tok::ellipsis)) {
       llvm::SMLoc Ellipsis = consume().getLocation();

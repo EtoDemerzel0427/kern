@@ -133,11 +133,15 @@ constexpr void write_place(source_location where) {
 }
 
 // "std::string: 18446744073709551615 characters are too many"
-[[noreturn]] constexpr void fail_length(size_t count, source_location where) {
+[[noreturn]] constexpr void fail_length(const char* container, const char* what, size_t count,
+                                        source_location where) {
     message text{};
-    size_t n = append(text, 0, c"std::string: ");
+    size_t n = append(text, 0, container);
+    n = append(text, n, c": ");
     n = append_number(text, n, count);
-    n = append(text, n, c" characters are too many\n");
+    n = append(text, n, c" ");
+    n = append(text, n, what);
+    n = append(text, n, c" are too many\n");
     fail(text.data(), n, where);
 }
 
@@ -150,6 +154,26 @@ constexpr void write_place(source_location where) {
     n = append_number(text, n, asked);
     n = append(text, n, c"\n");
     fail(text.data(), n, where);
+}
+
+// "std::unordered_map::erase: the position is end()"
+[[noreturn]] constexpr void fail_erase_end(const char* container, source_location where) {
+    message text{};
+    size_t n = append(text, 0, container);
+    n = append(text, n, c"::erase: the position is end()\n");
+    fail(text.data(), n, where);
+}
+
+/// Stops the program unless from to to are places of the entries of a flat
+/// container with size of them; to erase one, from has to be an entry.
+constexpr void check_erase(const char* container, size_t from, size_t to, size_t size,
+                           source_location where) {
+    if (from == size && to == size + 1) {
+        fail_erase_end(container, where);
+    }
+    if (to > size || from > to) {
+        fail_index(container, from > to ? from : to, size, where);
+    }
 }
 
 // "std::vector: back() of an empty container"

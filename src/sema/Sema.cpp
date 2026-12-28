@@ -7175,6 +7175,9 @@ hir::Declare *Sema::checkLocalVar(VarDecl *V, QualType ListType) {
           return nullptr;
         break;
       }
+      // "T x{args...};"
+      if (!expandArgs(Args))
+        return nullptr;
       if (Args.empty())
         break; // T x{}; is zero-initialization
       if (Args.size() > 1) {

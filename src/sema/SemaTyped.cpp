@@ -69,8 +69,12 @@ hir::Declare *Sema::typedVariable(const VarDecl *V, hir::Expr *Init) {
     D->Constant = Var.Constant;
   if (V->isStaticLocal())
     D->Static = typedBody().staticLocal(V);
-  // Without a first value it is zero, "T x{}".
-  bool IsZero = V->getInitArgs().empty() && !Var.Ty->isRecord();
+  // Without a first value it is zero, "T x{}", or "T x{args...}" where args
+  // is empty.
+  bool IsZero = !Var.Ty->isRecord() &&
+                llvm::all_of(V->getInitArgs(), [](const Expr *Arg) {
+                  return Arg->getKind() == Expr::K_PackExpansion;
+                });
   return Init || D->Constant || Var.StaticInit || IsZero ? D : nullptr;
 }
 

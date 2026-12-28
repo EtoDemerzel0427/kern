@@ -2655,18 +2655,18 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
               (AtLeast ? NumArgs >= MinNeeded
                        : NumArgs >= MinNeeded && NumArgs <= Needed);
   NumArgs -= Call.MarkerParams;
-  if (!Fits)
-    return Fail(Call.Loc, Call.Range,
-                "'" + T->getName().str() + "' takes " +
-                    (AtLeast ? "at least " : "") +
-                    (!AtLeast && MinNeeded != Needed
-                         ? llvm::utostr(MinNeeded) + " to "
-                         : std::string()) +
-                    llvm::utostr(AtLeast ? MinNeeded : Needed) +
-                    " argument" + (Needed == 1 ? "" : "s") + ", but " +
-                    llvm::utostr(NumArgs) +
-                    (NumArgs == 1 ? " was" : " were") + " given",
-                /*NoteDecl=*/true);
+  if (!Fits) {
+    Fail(Call.Loc, Call.Range,
+         "'" + T->getName().str() + "' takes " + (AtLeast ? "at least " : "") +
+             (!AtLeast && MinNeeded != Needed ? llvm::utostr(MinNeeded) + " to "
+                                              : std::string()) +
+             llvm::utostr(AtLeast ? MinNeeded : Needed) + " argument" +
+             (Needed == 1 ? "" : "s") + ", but " + llvm::utostr(NumArgs) +
+             (NumArgs == 1 ? " was" : " were") + " given",
+         /*NoteDecl=*/true);
+    Failure.WrongCount = true;
+    return false;
+  }
   if (Complete && !Interior)
     return Constrained();
 

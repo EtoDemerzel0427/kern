@@ -98,6 +98,9 @@ struct hash<E> {
 template <> struct hash<string_view> {
     size_t operator()(string_view v) const { return hash_bytes(v.data(), v.size()); }
 };
+/// Of any text, so that a key is looked for as a string_view, without
+/// making a string of it.
 template <> struct hash<string> {
-    size_t operator()(const string& v) const { return hash_bytes(v.data(), v.size()); }
+    using is_transparent = void;
+    size_t operator()(string_view v) const { return hash_bytes(v.data(), v.size()); }
 };

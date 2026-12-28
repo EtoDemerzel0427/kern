@@ -17,8 +17,9 @@
 // eight bytes from any place can be read in one go.
 //
 // Policy says what an entry is: Policy::key_type, Policy::entry_type,
-// Policy::key(entry), and Policy::relocate(to, from), which makes an
-// entry at to out of the one at from, and destroys that one.
+// Policy::key(entry), Policy::relocate(to, from), which makes an entry at
+// to out of the one at from, and destroys that one, and Policy::name(),
+// what a message calls the container.
 
 /// Places in a table. E is the entry, const in a table that is.
 ///
@@ -33,6 +34,11 @@
 export template <typename E>
 class table_iterator {
 public:
+    using value_type = remove_const_t<E>;
+    using reference = E&;
+    using pointer = E*;
+    using difference_type = ptrdiff_t;
+    table_iterator() {}
     /// At place i of a table of capacity places, or at its end when i is
     /// capacity.
     table_iterator(const uint8_t* state, size_t capacity, E* entries, size_t i)
@@ -44,6 +50,14 @@ public:
             settle();
         }
     }
+    /// An iterator is also one that cannot change the entries.
+    implicit operator table_iterator<const E>() const requires (!std::is_same_v<E, const E>) {
+        return table_iterator<const E>{group_, stop_, entries_, full_};
+    }
+    /// The members as they are.
+    table_iterator(const uint8_t* group, const uint8_t* stop, E* entries, uint64_t full)
+        : group_{group}, stop_{stop}, entries_{entries}, full_{full} {}
+
     E& operator*() const { return entries_[place()]; }
     E* operator->() const { return entries_ + place(); }
     table_iterator& operator++() {
@@ -51,6 +65,13 @@ public:
         settle();
         return *this;
     }
+    table_iterator operator++(int32_t) {
+        table_iterator old = *this;
+        ++*this;
+        return old;
+    }
+    /// Whether this is an entry, and not the end of the table.
+    bool at_entry() const { return full_ != 0; }
     bool operator==(const table_iterator& other) const {
         return group_ == other.group_ && full_ == other.full_;
     }
@@ -75,10 +96,10 @@ private:
             full_ = full_places(group_);
         }
     }
-    const uint8_t* group_;
-    const uint8_t* stop_;
-    E* entries_; // the entry of the first place of the group
-    uint64_t full_;
+    const uint8_t* group_ = nullptr;
+    const uint8_t* stop_ = nullptr;
+    E* entries_ = nullptr; // the entry of the first place of the group
+    uint64_t full_ = 0;
 };
 
 /// Eight control bytes, the first in the lowest byte. The masks have bit
@@ -104,8 +125,26 @@ struct table_group {
     uint64_t open() const { return word & msbs; }
 };
 
+/// The blocks of a table that is being replaced by another one.
+export template <typename E>
+struct table_blocks {
+    uint8_t* state;
+    E* entries;
+    size_t capacity;
+};
+
 /// Which place of a group the lowest bit of mask is.
 size_t lowest_place(uint64_t mask) { return size_t(countr_zero(mask)) >> 3; }
+
+/// A Q can be looked for among Ks without making a K of it: H says it
+/// hashes different types alike, with a member type is_transparent
+/// (hash<string> does), and "==" compares the two.
+export template <typename Q, typename H, typename K>
+concept hashes_as = requires { typename H::is_transparent; } &&
+    requires(const H& h, const Q& q, const K& k) {
+        { h(q) } -> std::convertible_to<size_t>;
+        { k == q } -> std::convertible_to<bool>;
+    };
 
 export template <typename Policy, typename H>
 class hash_table {
@@ -114,11 +153,30 @@ public:
     using E = typename Policy::entry_type;
 
     hash_table() {}
+    hash_table(H hasher) : hasher_{std::move(hasher)} {}
+    /// The copy has the entries at the same places, so no key is hashed
+    /// again; of a table that is mostly empty it is a smaller one.
     hash_table(const hash_table& other) : hasher_{other.hasher_} {
+        if (other.size_ == 0) {
+            return;
+        }
+        if (other.size_ * 4 >= other.capacity_) {
+            state_ = std::allocate<uint8_t>(other.capacity_ + 8);
+            entries_ = std::allocate<E>(other.capacity_);
+            capacity_ = other.capacity_;
+            size_ = other.size_;
+            deleted_ = other.deleted_;
+            memcpy(state_, other.state_, capacity_ + 8);
+            for (size_t i = 0; i < capacity_; i += 1) {
+                if (state_[i] < 0x80) {
+                    std::construct_at(entries_ + i, other.entries_[i]);
+                }
+            }
+            return;
+        }
         reserve(other.size_);
         for (size_t i = 0; i < other.capacity_; i += 1) {
             if (other.state_[i] < 0x80) {
-                // claim first: it can move entries_ elsewhere.
                 size_t at = claim(mixed(Policy::key(other.entries_[i])));
                 std::construct_at(entries_ + at, other.entries_[i]);
             }
@@ -145,6 +203,7 @@ public:
             capacity_ = other.capacity_;
             size_ = other.size_;
             deleted_ = other.deleted_;
+            hasher_ = other.hasher_;
             other.forget();
         }
         return *this;
@@ -161,12 +220,14 @@ public:
 
     /// The hash of key with its bits spread: the low ones choose the
     /// place, the top seven are kept in the control byte.
-    size_t mixed(const K& key) const {
+    template <typename Q>
+    size_t mixed(const Q& key) const {
         size_t h = hasher_(key) * 0x9e3779b97f4a7c15;
         return h ^ (h >> 32);
     }
     /// Where key is, or capacity().
-    size_t locate(const K& key, size_t h) const {
+    template <typename Q>
+    size_t locate(const Q& key, size_t h) const {
         if (capacity_ == 0) {
             return 0;
         }
@@ -191,30 +252,32 @@ public:
             at = (at + step) & mask;
         }
     }
-    /// A free place for a key with hash h that is not in the table, now
-    /// marked as holding it; the caller makes the entry there. Grows the
-    /// table first if it is full enough.
-    size_t claim(size_t h) {
-        if ((size_ + deleted_ + 1) * 8 > capacity_ * 7) {
-            // Mostly deleted entries: the same size without them will do.
-            rebuild(capacity_ == 0 ? 8 : size_ * 2 < capacity_ ? capacity_ : capacity_ * 2);
+    const H& hasher() const { return hasher_; }
+    /// Puts in an entry whose key has hash h and is not in the table;
+    /// make(at) makes it at that address. If the table has to grow, the
+    /// entry is made in the new one while the others are still where they
+    /// were, so it can be made from one of them, as in "m[m[1]]".
+    template <typename F>
+    size_t add(size_t h, F make) {
+        if (!full()) {
+            size_t at = claim(h);
+            make(entries_ + at);
+            return at;
         }
-        size_t mask = capacity_ - 1;
-        size_t at = h & mask;
-        size_t step = 0;
-        uint64_t open = group(at).open();
-        while (open == 0) {
-            step += 8;
-            at = (at + step) & mask;
-            open = group(at).open();
+        table_blocks<E> old = start_over(next_capacity());
+        size_t at = claim(h);
+        make(entries_ + at);
+        move_in(old);
+        return at;
+    }
+    /// A place for an entry whose key has hash h and is not in the table;
+    /// the caller makes it there, of nothing that is in the table, since
+    /// the entries may have moved. Less code around the call than add().
+    size_t make_room(size_t h) {
+        if (full()) {
+            rebuild(next_capacity());
         }
-        size_t i = (at + lowest_place(open)) & mask;
-        if (state_[i] == 0xfe) {
-            deleted_ -= 1;
-        }
-        set_state(i, uint8_t(h >> 57));
-        size_ += 1;
-        return i;
+        return claim(h);
     }
     /// Destroys the entry at i. The place becomes empty again if no
     /// lookup can have walked past it: the group of eight a lookup would
@@ -237,6 +300,28 @@ public:
         }
         size_ -= 1;
     }
+    /// Takes out the entry position is at; the answer is the place of the
+    /// next one. The end of the table is not an entry: the program stops,
+    /// reported at where.
+    table_iterator<E> remove(table_iterator<const E> position, source_location where) {
+        if (!position.at_entry()) {
+            fail_erase_end(Policy::name(), where);
+        }
+        size_t i = size_t(&*position - entries_);
+        vacate(i);
+        return at(i);
+    }
+    /// Takes out the entries pred holds for; the answer is how many.
+    template <typename F>
+    size_t remove_if(F& pred) {
+        size_t before = size_;
+        for (size_t i = 0; i < capacity_; i += 1) {
+            if (state_[i] < 0x80 && pred(static_cast<const E&>(entries_[i]))) {
+                vacate(i);
+            }
+        }
+        return before - size_;
+    }
     void clear() {
         if (capacity_ == 0) { // nothing allocated, not even the control bytes
             return;
@@ -252,10 +337,14 @@ public:
         size_ = 0;
         deleted_ = 0;
     }
-    /// Room for count entries without growing.
-    void reserve(size_t count) {
+    /// Room for count entries without growing. More than there can ever be
+    /// stops the program, reported at where.
+    void reserve(size_t count, source_location where = source_location::current()) {
         if (count == 0) { // nothing to make room for: no allocation either
             return;
+        }
+        if (count > numeric_limits<size_t>::max() / 4 / sizeof(E)) {
+            fail_length(Policy::name(), c"entries", count, where);
         }
         size_t wanted = 8;
         while (wanted * 7 < count * 8) {
@@ -271,6 +360,7 @@ public:
         std::swap(capacity_, other.capacity_);
         std::swap(size_, other.size_);
         std::swap(deleted_, other.deleted_);
+        std::swap(hasher_, other.hasher_);
     }
 
 private:
@@ -287,11 +377,37 @@ private:
             state_[capacity_ + i] = value;
         }
     }
+    /// A free place for a key with hash h, now marked as holding it. There
+    /// has to be one.
+    size_t claim(size_t h) {
+        size_t mask = capacity_ - 1;
+        size_t at = h & mask;
+        size_t step = 0;
+        uint64_t open = group(at).open();
+        while (open == 0) {
+            step += 8;
+            at = (at + step) & mask;
+            open = group(at).open();
+        }
+        size_t i = (at + lowest_place(open)) & mask;
+        if (state_[i] == 0xfe) {
+            deleted_ -= 1;
+        }
+        set_state(i, uint8_t(h >> 57));
+        size_ += 1;
+        return i;
+    }
+    /// Whether one more entry makes the table grow.
+    bool full() const { return (size_ + deleted_ + 1) * 8 > capacity_ * 7; }
+    size_t next_capacity() const {
+        // Mostly deleted entries: the same size without them will do.
+        return capacity_ == 0 ? 8 : size_ * 2 < capacity_ ? capacity_ : capacity_ * 2;
+    }
     /// Moves every entry to a new table of room places.
-    void rebuild(size_t room) {
-        uint8_t* old_state = state_;
-        E* old_entries = entries_;
-        size_t old_capacity = capacity_;
+    void rebuild(size_t room) { move_in(start_over(room)); }
+    /// Makes this an empty table of room places; the answer is what it was.
+    table_blocks<E> start_over(size_t room) {
+        table_blocks<E> old{state_, entries_, capacity_};
         // Seven copies of the first bytes, and one more so that the
         // group read at the last place stays in the block.
         state_ = std::allocate<uint8_t>(room + 8);
@@ -302,15 +418,19 @@ private:
         for (size_t i = 0; i < room + 8; i += 1) {
             state_[i] = 0x80;
         }
-        for (size_t i = 0; i < old_capacity; i += 1) {
-            if (old_state[i] < 0x80) {
-                size_t at = claim(mixed(Policy::key(old_entries[i])));
-                Policy::relocate(entries_ + at, old_entries + i);
+        return old;
+    }
+    /// Moves the entries of old in, and gives its memory back.
+    void move_in(table_blocks<E> old) {
+        for (size_t i = 0; i < old.capacity; i += 1) {
+            if (old.state[i] < 0x80) {
+                size_t at = claim(mixed(Policy::key(old.entries[i])));
+                Policy::relocate(entries_ + at, old.entries + i);
             }
         }
-        if (old_capacity != 0) {
-            std::deallocate(old_state, old_capacity + 8);
-            std::deallocate(old_entries, old_capacity);
+        if (old.capacity != 0) {
+            std::deallocate(old.state, old.capacity + 8);
+            std::deallocate(old.entries, old.capacity);
         }
     }
     void release() {

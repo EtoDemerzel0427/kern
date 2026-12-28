@@ -10,7 +10,7 @@
 // RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=INSERT
 // INSERT: {{.*}}run-std-vector-checks.kn:31:15: std::vector::insert: index 5 is out of range, the size is 3
 // RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=ERASE
-// ERASE: {{.*}}run-std-vector-checks.kn:32:15: std::vector::erase: index 4 is out of range, the size is 3
+// ERASE: {{.*}}run-std-vector-checks.kn:32:15: std::vector::erase: the position is end()
 // RUN: not --crash %t 2 3 4 5 6 2>&1 | FileCheck %s --check-prefix=FRONT
 // FRONT: {{.*}}run-std-vector-checks.kn:33:25: std::vector: front() of an empty container
 // RUN: not %t 2 3 4 5 6 7 | FileCheck %s --check-prefix=UNCHECKED

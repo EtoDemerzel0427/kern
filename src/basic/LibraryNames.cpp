@@ -29,6 +29,8 @@ static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
           {"stoi", "stol", "stoll", "stoul", "stoull", "stof", "stod"},
           "; 'std::from_chars' reads a number and says whether there was one")
       .Cases({"cout", "cerr", "clog"}, "; write 'std::print' or 'std::println'")
+      .Case("to_array", "; write 'std::array a = {...}', which works out the "
+                        "type and the size")
       .Case("unreachable", "; 'std::panic' says that the program got to where "
                            "it should not")
       .Cases({"cmp_equal", "cmp_not_equal", "cmp_less", "cmp_greater",
@@ -61,6 +63,17 @@ std::string kern::insteadOfStdName(llvm::StringRef Name) {
            "'std::string_view'";
   if (Name == "format_error")
     return "; a formatter says what is wrong with 'ctx.error(...)'";
+  if (Name == "stack")
+    return "; a 'std::vector' is one: 'push_back', 'back' and 'pop_back'";
+  if (Name == "list" || Name == "forward_list")
+    return "; write a 'std::vector': going through a list follows a pointer "
+           "for every element";
+  if (Name == "unordered_multimap")
+    return "; write 'std::unordered_map<K, std::vector<V>>', or "
+           "'std::flat_multimap'";
+  if (Name == "unordered_multiset")
+    return "; write 'std::unordered_map<K, size_t>' to count, or "
+           "'std::flat_multiset'";
   if (Name == "byte")
     return "; write 'uint8_t'";
   if (Name == "remove_cv" || Name == "remove_cv_t")
@@ -97,6 +110,17 @@ std::string kern::insteadOfStdMember(llvm::StringRef Class,
   if (Name == "at" &&
       (IsText || Class == "vector" || Class == "array" || Class == "span"))
     return "; '[]' checks the index";
+  if (Name == "cbegin" || Name == "cend" || Name == "crbegin" ||
+      Name == "crend")
+    return "; write 'std::as_const(x)." + Name.drop_front().str() + "()'";
+  bool IsHashed = Class == "unordered_map" || Class == "unordered_set";
+  if (IsHashed && (Name == "merge" || Name == "extract"))
+    return "; there are no nodes to hand over: 'insert_range' puts in the "
+           "entries of another container";
+  if (IsHashed && (Name.contains("bucket") || Name.contains("load_factor") ||
+                   Name == "rehash"))
+    return "; the table has no buckets, and 'reserve' makes room for so many "
+           "entries";
   if (IsText && Name == "npos")
     return "; a search gives a 'std::optional', which is empty when nothing "
            "is found";

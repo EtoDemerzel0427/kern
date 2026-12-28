@@ -907,6 +907,7 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
           S.note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
         return false;
       }
+      C.RefusedOne |= !Failure.WrongCount;
       C.Refused.push_back({T, std::move(Failure.Message)});
       continue;
     }
@@ -1052,6 +1053,27 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
   if (Left.empty())
     return;
 
+  // Nor does it have to do with those the other arguments do not fit:
+  // "v.insert(p, 3, x)" is not insert(p, value, source_location), and the 3
+  // is the size_t of the one that is left.
+  auto IsLiteral = [](const Operand &O) {
+    return O.K == Operand::Number && O.Plain;
+  };
+  if (Left.size() > 1 && llvm::any_of(Args, IsLiteral)) {
+    llvm::SmallVector<Candidate *, 4> Fitting;
+    llvm::copy_if(Left, std::back_inserter(Fitting), [&](const Candidate *F) {
+      return llvm::all_of(llvm::seq<size_t>(0, Args.size()), [&](size_t I) {
+        if (Args[I].K == Operand::Number || Args[I].K == Operand::Functions ||
+            C.isObject(*F, I))
+          return true;
+        QualType P = C.paramOf(*F, I);
+        return !P || bool(convert(Args[I], P));
+      });
+    });
+    if (!Fitting.empty())
+      Left.assign(Fitting.begin(), Fitting.end());
+  }
+
   // An argument without a type gets that of its parameter, if there is only
   // one it can be.
   bool Only = Left.size() == 1;
@@ -1107,9 +1129,15 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
   auto KeptOut = [](const Candidate &F) {
     return F.Reached == Stage::Constraint;
   };
-  if (Only &&
-      (Left[0]->Reached == Stage::Fits || !C.Made ||
-       !Left[0]->F->isSpecialMember() || llvm::none_of(Result.All, KeptOut)))
+  // Nor where what is wrong is the braces, and not the arguments. And of a
+  // function it is only said if no template was left out, which may be the
+  // one that was meant: "erase_if(v, 3)" is not about the one for strings.
+  bool Alone = !C.Made && (C.As == Candidates::Operator || !C.RefusedOne);
+  if (Only && (Left[0]->Reached == Stage::Fits || Alone ||
+               (C.Made &&
+                (!Left[0]->F->isSpecialMember() ||
+                 llvm::none_of(Result.All, KeptOut)) &&
+                !areElements(C, Args))))
     return Choose(*Left[0]);
 
   // The best is worse than no other on any argument, and better on one.

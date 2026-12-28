@@ -64,6 +64,8 @@ public:
     using size_type = size_t;
     using iterator = const char*;
     using const_iterator = const char*;
+    using reverse_iterator = std::reverse_iterator<const char*>;
+    using const_reverse_iterator = std::reverse_iterator<const char*>;
     using reference = const char&;
     using const_reference = const char&;
     using difference_type = ptrdiff_t;
@@ -109,6 +111,8 @@ public:
     }
     constexpr const char* begin() const { return data_; }
     constexpr const char* end() const { return data_ + size_; }
+    constexpr reverse_iterator rbegin() const { return reverse_iterator{end()}; }
+    constexpr reverse_iterator rend() const { return reverse_iterator{begin()}; }
 
     constexpr bool operator==(const string_view& other) const {
         return size_ == other.size_ &&

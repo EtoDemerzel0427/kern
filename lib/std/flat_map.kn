@@ -111,6 +111,8 @@ public:
     using difference_type = ptrdiff_t;
     using iterator = flat_map_iterator<K, V>;
     using const_iterator = flat_map_iterator<K, const V>;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
     using key_container_type = KS;
     using mapped_container_type = VS;
     using containers = flat_map_containers<KS, VS>;
@@ -121,6 +123,10 @@ public:
     constexpr iterator end() { return place(size()); }
     constexpr const_iterator begin() const { return place(0); }
     constexpr const_iterator end() const { return place(size()); }
+    constexpr reverse_iterator rbegin() { return reverse_iterator{end()}; }
+    constexpr reverse_iterator rend() { return reverse_iterator{begin()}; }
+    constexpr const_reverse_iterator rbegin() const { return const_reverse_iterator{end()}; }
+    constexpr const_reverse_iterator rend() const { return const_reverse_iterator{begin()}; }
     constexpr C key_comp() const { return comp_; }
     /// The keys and the values on their own, in the same order.
     constexpr const KS& keys() const { return keys_; }
@@ -163,8 +169,15 @@ public:
 
     /// Takes out the entry at position, which has to be one; the answer is
     /// where the next one is now.
-    constexpr iterator erase(const_iterator position) { return cut(at_(position), at_(position) + 1); }
-    constexpr iterator erase(const_iterator first, const_iterator last) {
+    constexpr iterator erase(const_iterator position,
+                             source_location where = source_location::current()) {
+        size_t at = at_(position);
+        check_erase(name(), at, at + 1, size(), where);
+        return cut(at, at + 1);
+    }
+    constexpr iterator erase(const_iterator first, const_iterator last,
+                             source_location where = source_location::current()) {
+        check_erase(name(), at_(first), at_(last), size(), where);
         return cut(at_(first), at_(last));
     }
     /// Takes out the entries with key; the answer is how many.
@@ -192,6 +205,9 @@ public:
     }
 
 protected:
+    static constexpr const char* name() {
+        return Unique ? c"std::flat_map" : c"std::flat_multimap";
+    }
     constexpr flat_map_base() : keys_{}, values_{}, comp_{} {}
     constexpr flat_map_base(KS keys, VS values, C comp)
         : keys_{std::move(keys)}, values_{std::move(values)}, comp_{std::move(comp)} {}
@@ -610,10 +626,12 @@ constexpr size_t erase_entries_if(M& map, F& pred) {
     return n - kept;
 }
 export template <typename K, typename V, typename C, typename KS, typename VS, typename F>
+    requires accepts_<F, pair<const K&, const V&>>
 constexpr size_t erase_if(flat_map<K, V, C, KS, VS>& map, F pred) {
     return erase_entries_if(map, pred);
 }
 export template <typename K, typename V, typename C, typename KS, typename VS, typename F>
+    requires accepts_<F, pair<const K&, const V&>>
 constexpr size_t erase_if(flat_multimap<K, V, C, KS, VS>& map, F pred) {
     return erase_entries_if(map, pred);
 }

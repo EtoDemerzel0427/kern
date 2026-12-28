@@ -1,5 +1,6 @@
-// Output iterators, as far as std::format_to needs them (C++'s
-// <iterator>): the concept, and back_inserter.
+// Iterators that are made from something else (C++'s <iterator>): the one
+// that goes backwards, for rbegin() and rend(), and back_inserter, with the
+// concept std::format_to needs.
 //
 // Differences from C++: output_iterator asks only for what writing needs,
 // *it = value and ++it (and *it++ = value); C++'s also asks for
@@ -45,3 +46,93 @@ export template <typename C>
 constexpr back_insert_iterator<C> back_inserter(C& c) {
     return back_insert_iterator<C>{c};
 }
+
+/// What "->" of an It gives.
+template <typename It>
+struct arrow_ {
+    using result = decltype(declval<const It&>().operator->());
+};
+template <typename T>
+struct arrow_<T*> {
+    using result = T*;
+};
+
+/// Goes through what It goes through from the back to the front. It holds
+/// the place behind the one it stands for, so that rend() is a place that
+/// exists, as in C++: "it.base()" is that one.
+export template <typename It>
+class reverse_iterator {
+public:
+    using iterator_type = It;
+    using value_type = remove_cvref_t<decltype(*declval<It&>())>;
+    using reference = decltype(*declval<It&>());
+    using difference_type = ptrdiff_t;
+    constexpr reverse_iterator() : behind_{} {}
+    constexpr reverse_iterator(It behind) : behind_{behind} {}
+    /// The one of a const container from the one that can change it.
+    template <typename Other>
+        requires (!std::is_same_v<Other, It>) && std::convertible_to<const Other&, It>
+    implicit constexpr reverse_iterator(const reverse_iterator<Other>& other)
+        : behind_{other.base()} {}
+
+    constexpr It base() const { return behind_; }
+    constexpr reference operator*() const {
+        It at = behind_;
+        --at;
+        return *at;
+    }
+    constexpr typename arrow_<It>::result operator->() const {
+        It at = behind_;
+        --at;
+        if constexpr (std::is_pointer_v<It>) {
+            return at;
+        } else {
+            return at.operator->();
+        }
+    }
+    constexpr reference operator[](ptrdiff_t n) const { return *(*this + n); }
+    constexpr reverse_iterator& operator++() {
+        --behind_;
+        return *this;
+    }
+    constexpr reverse_iterator operator++(int32_t) {
+        reverse_iterator old = *this;
+        --behind_;
+        return old;
+    }
+    constexpr reverse_iterator& operator--() {
+        ++behind_;
+        return *this;
+    }
+    constexpr reverse_iterator operator--(int32_t) {
+        reverse_iterator old = *this;
+        ++behind_;
+        return old;
+    }
+    constexpr reverse_iterator& operator+=(ptrdiff_t n) {
+        behind_ -= n;
+        return *this;
+    }
+    constexpr reverse_iterator& operator-=(ptrdiff_t n) {
+        behind_ += n;
+        return *this;
+    }
+    constexpr reverse_iterator operator+(ptrdiff_t n) const {
+        return reverse_iterator{behind_ - n};
+    }
+    constexpr reverse_iterator operator-(ptrdiff_t n) const {
+        return reverse_iterator{behind_ + n};
+    }
+    constexpr ptrdiff_t operator-(const reverse_iterator& other) const {
+        return other.behind_ - behind_;
+    }
+    constexpr bool operator==(const reverse_iterator& other) const {
+        return behind_ == other.behind_;
+    }
+    constexpr strong_ordering operator<=>(const reverse_iterator& other) const {
+        return other.behind_ <=> behind_;
+    }
+
+private:
+    It behind_;
+};

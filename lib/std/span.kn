@@ -26,9 +26,16 @@ public:
     using size_type = size_t;
     using reference = T&;
     using pointer = T*;
+    using const_pointer = const T*;
+    using const_reference = const T&;
+    using difference_type = ptrdiff_t;
     using iterator = T*;
+    using reverse_iterator = std::reverse_iterator<T*>;
     constexpr span() : data_{nullptr}, size_{0} {}
     constexpr span(T* data, size_t size) : data_{data}, size_{size} {}
+
+    /// The elements from first up to, not including, last.
+    constexpr span(T* first, T* last) : data_{first}, size_{size_t(last - first)} {}
 
     /// "std::span<const int32_t> s = v;": a std::vector, a std::array,
     /// another span.
@@ -69,6 +76,8 @@ public:
     }
     constexpr T* begin() const { return data_; }
     constexpr T* end() const { return data_ + size_; }
+    constexpr reverse_iterator rbegin() const { return reverse_iterator{end()}; }
+    constexpr reverse_iterator rend() const { return reverse_iterator{begin()}; }
 
     /// The first count elements.
     constexpr span first(size_t count,
@@ -108,3 +117,15 @@ private:
     T* data_;
     size_t size_;
 };
+
+/// The bytes the elements are stored as.
+export template <typename T>
+span<const uint8_t> as_bytes(span<T> s) {
+    return span<const uint8_t>{reinterpret_cast<const uint8_t*>(s.data()), s.size_bytes()};
+}
+/// The same to write to, for elements that are bytes and nothing more.
+export template <typename T>
+    requires (!std::is_same_v<T, const T>) && std::is_trivially_copyable_v<T>
+span<uint8_t> as_writable_bytes(span<T> s) {
+    return span<uint8_t>{reinterpret_cast<uint8_t*>(s.data()), s.size_bytes()};
+}

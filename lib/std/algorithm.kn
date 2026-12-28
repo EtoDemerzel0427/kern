@@ -24,6 +24,28 @@ concept random_access_range = range<R> && requires(R& r) {
     r.begin()[0];
 };
 
+/// One whose elements can be made into Ts without saying so: what a
+/// container of Ts can be filled from.
+export template <typename R, typename T>
+concept range_of_ = range<R> && requires(R& r) {
+    { *r.begin() } -> std::convertible_to<T>;
+};
+/// One that knows how many elements it has.
+export template <typename R>
+concept counted_range_ = range<R> && (requires(R& r) {
+    { r.size() } -> std::same_as<size_t>;
+} || requires(R& r) {
+    { r.end() - r.begin() } -> std::same_as<ptrdiff_t>;
+});
+template <typename R> requires counted_range_<R>
+constexpr size_t length_of_range_(R& r) {
+    if constexpr (requires { { r.size() } -> std::same_as<size_t>; }) {
+        return r.size();
+    } else {
+        return size_t(r.end() - r.begin());
+    }
+}
+
 /// "a < b", for whatever a and b can be compared so: the comparison the
 /// algorithms use unless told otherwise. Like C++'s std::ranges::less it
 /// is constrained, so "std::sort" of elements without "<" says so.
@@ -58,6 +80,12 @@ export struct identity {
     constexpr T&& operator()(T&& t) const {
         return std::forward<T>(t);
     }
+};
+
+/// F says yes or no to one A.
+export template <typename F, typename A>
+concept accepts_ = requires(F& f, const A& a) {
+    { f(a) } -> std::convertible_to<bool>;
 };
 
 /// What a predicate on the elements of R, seen through P, has to be.

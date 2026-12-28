@@ -1,0 +1,32 @@
+// An integer literal is what the overloads take that the other arguments
+// fit (spec §6), and a variable made from a pack is made from an empty one
+// too.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+import std;
+void put(int32_t* at, size_t count, int32_t value) { std::println("count {} {}", count, value); }
+void put(int32_t* at, int32_t value, std::string_view name) { std::println("value {} {}", value, name); }
+
+template <typename T, typename... As>
+T made(As... args) {
+    T x{args...};
+    return x;
+}
+template <typename T, typename... As>
+constexpr T constant(As... args) {
+    T x{args...};
+    return x;
+}
+constexpr int32_t zero = constant<int32_t>();
+constexpr int32_t nine = constant<int32_t>(9);
+int32_t main() {
+    int32_t n = 7;
+    put(&n, 3, n);
+    // CHECK: count 3 7
+    put(&n, 3, "three");
+    // CHECK-NEXT: value 3 three
+    std::println("{} {} {} {}", made<int32_t>(), made<int32_t>(8), made<bool>(), made<double>(1.5));
+    // CHECK-NEXT: 0 8 false 1.5
+    std::println("{} {} {}", made<int32_t*>() == nullptr, zero, nine);
+    // CHECK-NEXT: true 0 9
+    return 0;
+}

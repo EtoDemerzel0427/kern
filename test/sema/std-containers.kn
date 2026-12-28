@@ -1,0 +1,22 @@
+// What the containers say when a call does not fit them.
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+struct Plain { int32_t v; };
+int32_t main() {
+    // The one for strings is not a template, and is left when the others are
+    // ruled out; it is not what was meant.
+    std::vector<Plain> p = {Plain{1}};
+    std::erase_if(p, [](int32_t x) { return x == 1; });
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'std::erase_if' accepts these arguments
+    // CHECK: vector.kn:{{.*}}: note: this template is not a candidate: {{.*}}cannot pass a value of type 'Plain' to a parameter of type 'int32_t'
+    std::erase(p, Plain{1});
+    // CHECK: :[[@LINE-1]]:5: error: no overload of 'std::erase' accepts these arguments
+    // CHECK: vector.kn:{{.*}}: note: this template is not a candidate: {{.*}}operator '==' cannot be applied to 'Plain' and 'Plain'
+
+    std::vector<int32_t> v{1, 2, 3};
+    // CHECK: :[[@LINE-1]]:{{.*}}: error: 'T{...}' calls a constructor, and 'vector' has none that takes these values; if they are elements, write 'T x = {...}' or 'T{{[{][{]}}...}}'
+    std::unordered_map<int32_t, int32_t> u;
+    u.rehash(3);
+    // CHECK: :[[@LINE-1]]:{{.*}}: error: {{.*}}'reserve' makes room
+    return 0;
+}
