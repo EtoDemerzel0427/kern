@@ -5326,7 +5326,7 @@ bool Sema::resolveStaticMember(EnumeratorExpr *E, const RecordDecl *R,
   }
   error(E->getNameLoc(),
         "'" + R->getQualifiedName() + "' has no static member '" +
-            E->getName() + "'",
+            E->getName() + "'" + insteadOfMember(R, E->getName()),
         E->getRange());
   note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
   return false;

@@ -1,0 +1,620 @@
+// <charconv>: std::from_chars, numbers read from text, as in C++17 and
+// C++23. Every form is constexpr; in C++23 only the integer ones are.
+//
+// A decimal is w × 10^q, w its first 19 digits. Small ones are exact as
+// doubles and take one multiplication or division (Clinger, 1990). For the
+// others w is multiplied by a power of 10 known to 128 bits, the table of
+// to_chars, as Daniel Lemire's algorithm does ("Number Parsing at a
+// Gigabyte per Second", 2021). That gives two numbers with the decimal
+// between them, a few units of the 128 bits apart, and nearly always both
+// round to the same double. If they do not, the decimal is next to the
+// middle of two doubles, and integers as long as it takes decide.
+
+/// Where the number ends, or where the text begins and
+/// errc::invalid_argument when there is none. A number that T cannot hold
+/// is errc::result_out_of_range, with ptr behind it. Unless ec is errc{},
+/// the value is left as it was.
+export struct from_chars_result {
+    const char* ptr;
+    errc ec;
+
+    constexpr bool operator==(const from_chars_result& other) const {
+        return ptr == other.ptr && ec == other.ec;
+    }
+    /// Whether it worked (C++26).
+    constexpr operator bool() const { return ec == errc{}; }
+};
+
+/// What the character stands for as a digit, or 255.
+constexpr uint32_t digit_value(char c) {
+    uint32_t x = uint32_t(uint8_t(c));
+    if (x - 48 < 10) {
+        return x - 48;
+    }
+    // A letter with its case bit set; the others stay out of a to z.
+    uint32_t letter = (x | 32) - 97;
+    return letter < 26 ? letter + 10 : 255;
+}
+
+/// Reads an integer in the given base, from 2 to 36: a '-' if T has
+/// negative numbers, then digits, a to z past 9 in either case. No '+',
+/// no space in front, no "0x". Any other base stops the program.
+export template <typename T>
+    requires integral<T>
+constexpr from_chars_result from_chars(const char* first, const char* last, T& value,
+                                       int32_t base = 10,
+                                       source_location at = source_location::current()) {
+    if (base < 2 || base > 36) {
+        fail_base(c"std::from_chars", base, at);
+    }
+    const char* p = first;
+    bool negative = false;
+    if constexpr (signed_integral<T>) {
+        negative = p != last && *p == '-';
+        p += ptrdiff_t(negative);
+    }
+    const char* digits = p;
+    uint64_t b = uint64_t(base);
+    // No sum overflows while n is at most this.
+    uint64_t safe = (~uint64_t(0) - 35) / b;
+    uint64_t n = 0;
+    bool fits = true;
+    while (p != last) {
+        uint64_t d = uint64_t(digit_value(*p));
+        if (d >= b) {
+            break;
+        }
+        if (n > safe) {
+            // The last digit there can be, if there can be one.
+            fits = fits && n <= (~uint64_t(0) - d) / b;
+        }
+        n = n * b + d;
+        p += 1;
+    }
+    if (p == digits) {
+        return from_chars_result{first, errc::invalid_argument};
+    }
+    uint64_t largest = uint64_t(numeric_limits<T>::max()) + uint64_t(negative);
+    if (!fits || n > largest) {
+        return from_chars_result{p, errc::result_out_of_range};
+    }
+    value = T(negative ? ~n + 1 : n);
+    return from_chars_result{p, errc{}};
+}
+
+//===--- Floating-point numbers --------------------------------------------===//
+
+/// What differs between double and float: the bits of a number that are
+/// kept, and the exponent of the smallest normal one.
+template <typename T>
+constexpr int32_t precision_of() { return is_double<T>() ? 53 : 24; }
+template <typename T>
+constexpr int32_t lowest_exponent() { return is_double<T>() ? -1022 : -126; }
+/// The bits of infinity.
+template <typename T>
+constexpr uint64_t infinite_bits() {
+    return is_double<T>() ? uint64_t(0x7ff) << 52 : uint64_t(0xff) << 23;
+}
+
+template <typename T>
+constexpr T from_bits(uint64_t bits, bool negative) {
+    if constexpr (is_double<T>()) {
+        return std::bit_cast<double>(bits | (uint64_t(negative) << 63));
+    } else {
+        return std::bit_cast<float>(uint32_t(bits) | (uint32_t(negative) << 31));
+    }
+}
+
+/// high × 2^64 + low.
+struct wide {
+    uint64_t high;
+    uint64_t low;
+};
+
+constexpr wide times(uint64_t a, uint64_t b) {
+    return wide{__builtin_mul_high(a, b), a * b};
+}
+
+/// The bits of the T nearest to x × 2^e, ties to even; "more" says that
+/// the number is a little more than that. x is not 0.
+template <typename T>
+constexpr uint64_t round_to(wide x, int32_t e, bool more) {
+    int32_t length = x.high != 0 ? 64 + bit_width(x.high) : bit_width(x.low);
+    int32_t top = length - 1 + e;
+    int32_t keep = precision_of<T>();
+    bool normal = top >= lowest_exponent<T>();
+    if (!normal) {
+        keep -= lowest_exponent<T>() - top;
+        if (keep < 0) {
+            return 0;
+        }
+    }
+    // The bits to keep go to the top of the high half, the ones below
+    // them follow.
+    int32_t up = 128 - length;
+    if (up >= 64) {
+        x = wide{x.low << (up - 64), 0};
+    } else if (up != 0) {
+        x = wide{(x.high << up) | (x.low >> (64 - up)), x.low << up};
+    }
+    // keep is below 64, so the bit after the last one kept is in the high
+    // half too.
+    uint64_t kept = keep == 0 ? 0 : x.high >> (64 - keep);
+    uint64_t rest = x.high << keep;
+    uint64_t half = uint64_t(1) << 63;
+    bool below = (rest & (half - 1)) != 0 || x.low != 0 || more;
+    if (rest >= half && (below || (kept & 1) != 0)) {
+        kept += 1;
+    }
+    if (!normal) {
+        // 2^52 here is the smallest normal number, as it should be.
+        return kept;
+    }
+    // The top bit of kept is not stored; it adds the 1 that is missing in
+    // the exponent, and one more if rounding made a 2^53.
+    uint64_t exponent = uint64_t(top - lowest_exponent<T>());
+    if (exponent > 2 * uint64_t(-lowest_exponent<T>()) + 1) {
+        return infinite_bits<T>();
+    }
+    return (exponent << (precision_of<T>() - 1)) + kept;
+}
+
+/// 10^q = power × 2^(floor_log2_pow10(q) - 127), power being within
+/// error of the real one.
+struct power_of_10 {
+    wide power;
+    uint64_t error;
+};
+
+constexpr power_of_10 power_for(int32_t q) {
+    if (q >= -292) {
+        size_t i = size_t(q + 292) * 2;
+        return power_of_10{wide{double_cache.unchecked(i), double_cache.unchecked(i + 1)},
+                           uint64_t(1)};
+    }
+    // Below the table, and only for numbers that are subnormal or nearly:
+    // the product of two entries.
+    power_of_10 a = power_for(-292);
+    power_of_10 b = power_for(q + 292);
+    wide middle1 = times(a.power.high, b.power.low);
+    wide middle2 = times(a.power.low, b.power.high);
+    wide result = times(a.power.high, b.power.high);
+    uint64_t low = result.low + middle1.high;
+    result.high += uint64_t(low < result.low);
+    result.low = low + middle2.high;
+    result.high += uint64_t(result.low < low);
+    if (result.high >> 63 == 0) {
+        result = wide{(result.high << 1) | (result.low >> 63), result.low << 1};
+    }
+    return power_of_10{result, uint64_t(12)};
+}
+
+constexpr array<double, 23> exact_powers = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+constexpr array<float, 11> exact_powers_float = {1e0f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f, 1e10f};
+
+/// A whole number of up to 3200 bits, for the middle between two doubles:
+/// one takes 767 digits to write.
+struct big_number {
+    array<uint64_t, 50> limb{};
+    size_t size = 0;
+
+    constexpr void multiply_add(uint64_t factor, uint64_t add) {
+        uint64_t carry = add;
+        for (size_t i = 0; i < size; i += 1) {
+            wide p = times(limb[i], factor);
+            limb[i] = p.low + carry;
+            carry = p.high + uint64_t(limb[i] < p.low);
+        }
+        if (carry != 0) {
+            limb[size] = carry;
+            size += 1;
+        }
+    }
+    constexpr void multiply_pow5(int64_t n) {
+        while (n >= 27) {
+            multiply_add(7450580596923828125, 0);
+            n -= 27;
+        }
+        while (n > 0) {
+            multiply_add(5, 0);
+            n -= 1;
+        }
+    }
+    constexpr void shift_up(int64_t bits) {
+        size_t whole = size_t(bits / 64);
+        if (whole != 0 && size != 0) {
+            for (size_t i = size; i != 0; i -= 1) {
+                limb[i - 1 + whole] = limb[i - 1];
+            }
+            for (size_t i = 0; i < whole; i += 1) {
+                limb[i] = 0;
+            }
+            size += whole;
+        }
+        multiply_add(uint64_t(1) << (bits % 64), 0);
+    }
+    constexpr strong_ordering operator<=>(const big_number& other) const {
+        if (size != other.size) {
+            return size <=> other.size;
+        }
+        for (size_t i = size; i != 0; i -= 1) {
+            if (limb[i - 1] != other.limb[i - 1]) {
+                return limb[i - 1] <=> other.limb[i - 1];
+            }
+        }
+        return strong_ordering::equal;
+    }
+};
+
+/// A decimal as it is written: the digits in [first, last), among them
+/// perhaps a point, times 10^exponent if there were no point.
+struct written_decimal {
+    const char* first;
+    const char* last;
+    int64_t exponent;
+};
+
+/// The number is between the T with these bits and the next one up. Which
+/// is nearer is found exactly; ties go to the even one.
+template <typename T>
+constexpr uint64_t round_exactly(uint64_t bits, const written_decimal& text) {
+    big_number number{};
+    int64_t q = text.exponent;
+    // The middle has at most 767 digits, so with this many of the number
+    // the rest only says that it is more than they are.
+    int32_t room = 780;
+    bool more = false;
+    for (const char* p = text.first; p != text.last; p += 1) {
+        if (*p == '.') {
+            continue;
+        }
+        uint64_t d = uint64_t(digit_value(*p));
+        if (room != 0) {
+            number.multiply_add(10, d);
+            room -= int32_t(number.size != 0);
+        } else {
+            q += 1;
+            more = more || d != 0;
+        }
+    }
+    // The middle is (2m + 1) × 2^k.
+    int32_t stored = precision_of<T>() - 1;
+    uint64_t m = bits & ((uint64_t(1) << stored) - 1);
+    int64_t k = int64_t(lowest_exponent<T>() - stored - 1);
+    if (uint64_t exponent = bits >> stored; exponent != 0) {
+        m |= uint64_t(1) << stored;
+        k += int64_t(exponent) - 1;
+    }
+    big_number middle{};
+    middle.multiply_add(0, 2 * m + 1);
+    // number × 5^q × 2^q against middle × 2^k, with no negative powers.
+    if (q >= 0) {
+        number.multiply_pow5(q);
+    } else {
+        middle.multiply_pow5(-q);
+    }
+    if (q >= k) {
+        number.shift_up(q - k);
+    } else {
+        middle.shift_up(k - q);
+    }
+    strong_ordering order = number <=> middle;
+    bool up = order == strong_ordering::equal ? more || (bits & 1) != 0
+                                              : order == strong_ordering::greater;
+    return bits + uint64_t(up);
+}
+
+/// The bits of the T nearest to w × 10^q, or if more to a number between
+/// that and (w + 1) × 10^q, which is what the text says.
+template <typename T>
+constexpr uint64_t decimal_bits(uint64_t w, int64_t q64, bool more,
+                                const written_decimal& text) {
+    // w is below 10^19: nothing else can be in range.
+    if (w == 0 || q64 < -343) {
+        return 0;
+    }
+    if (q64 > 308) {
+        return infinite_bits<T>();
+    }
+    int32_t q = int32_t(q64);
+    int32_t up = countl_zero(w);
+    uint64_t n = w << up;
+    power_of_10 ten = power_for(q);
+    // The product's top 128 bits of 192.
+    wide upper = times(n, ten.power.high);
+    wide lower = times(n, ten.power.low);
+    wide x{upper.high, upper.low + lower.high};
+    x.high += uint64_t(x.low < upper.low);
+    int32_t e = 64 - up + floor_log2_pow10(q) - 127;
+    if (q >= 0 && q <= 55 && !more) {
+        // The power is exact, and so is this.
+        return round_to<T>(x, e, lower.low != 0);
+    }
+    if (!more && x.low > 16 && x.low < ~uint64_t(16)) {
+        // Nearly always: the error does not reach the high half, and the low
+        // one is not 0 either way, which is all that rounding asks of it.
+        return round_to<T>(x, e, true);
+    }
+    // The number is more than x - error and less than x + error + 1, and
+    // with digits left out less than 2^up more in the high half.
+    wide least{x.high - uint64_t(x.low < ten.error), x.low - ten.error};
+    wide most{x.high, x.low + ten.error + 1};
+    uint64_t carry = uint64_t(most.low < x.low) + (more ? uint64_t(1) << up : uint64_t(0));
+    most.high += carry;
+    if (most.high < carry) {
+        // All ones round as 2^128 does.
+        most = wide{~uint64_t(0), ~uint64_t(0)};
+    }
+    uint64_t bits = round_to<T>(least, e, false);
+    if (bits == round_to<T>(most, e, true)) {
+        return bits;
+    }
+    return round_exactly<T>(bits, text);
+}
+
+/// Whether [p, last) begins with the word, in either case.
+constexpr bool begins_with_word(const char* p, const char* last, string_view word) {
+    if (last - p < ptrdiff_t(word.size())) {
+        return false;
+    }
+    for (size_t i = 0; i < word.size(); i += 1) {
+        if ((uint8_t(p[i]) | 32) != uint8_t(word.unchecked(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// "inf", "infinity", "nan" or "nan(...)" at p; first is where the sign is.
+template <typename T>
+constexpr from_chars_result word_from_chars(const char* first, const char* p,
+                                            const char* last, bool negative, T& value) {
+    if (begins_with_word(p, last, "inf")) {
+        value = from_bits<T>(infinite_bits<T>(), negative);
+        return from_chars_result{p + (begins_with_word(p, last, "infinity") ? 8 : 3), errc{}};
+    }
+    if (!begins_with_word(p, last, "nan")) {
+        return from_chars_result{first, errc::invalid_argument};
+    }
+    // The quiet one: the top bit of the fraction.
+    value = from_bits<T>(infinite_bits<T>() | (uint64_t(1) << (precision_of<T>() - 2)),
+                         negative);
+    p += 3;
+    if (p != last && *p == '(') {
+        const char* end = p + 1;
+        while (end != last && (digit_value(*end) != 255 || *end == '_')) {
+            end += 1;
+        }
+        if (end != last && *end == ')') {
+            p = end + 1;
+        }
+    }
+    return from_chars_result{p, errc{}};
+}
+
+/// Reads "e+05" or "p-3", if it is there, adding it to exponent; where
+/// it ends, or p. The letter alone is not part of the number.
+constexpr const char* read_exponent(const char* p, const char* last, char letter,
+                                    int64_t& exponent) {
+    if (p == last || (uint8_t(*p) | 32) != uint8_t(letter)) {
+        return p;
+    }
+    const char* q = p + 1;
+    bool negative = q != last && *q == '-';
+    if (q != last && (*q == '-' || *q == '+')) {
+        q += 1;
+    }
+    if (q == last || digit_value(*q) > 9) {
+        return p;
+    }
+    int64_t n = 0;
+    while (q != last && digit_value(*q) <= 9) {
+        // More than any number of digits can make up for.
+        if (n < 100000000000000000) {
+            n = n * 10 + int64_t(digit_value(*q));
+        }
+        q += 1;
+    }
+    exponent += negative ? -n : n;
+    return q;
+}
+
+template <typename T>
+constexpr from_chars_result finish(const char* end, uint64_t bits, bool negative,
+                                   bool is_zero, T& value) {
+    if (bits == infinite_bits<T>() || (bits == 0 && !is_zero)) {
+        return from_chars_result{end, errc::result_out_of_range};
+    }
+    value = from_bits<T>(bits, negative);
+    return from_chars_result{end, errc{}};
+}
+
+/// "1.8p+3", without "0x".
+template <typename T>
+constexpr from_chars_result hex_from_chars(const char* first, const char* p,
+                                           const char* last, bool negative, T& value) {
+    uint64_t m = 0;
+    int64_t e = 0;
+    bool more = false;
+    bool any = false;
+    bool point = false;
+    while (p != last) {
+        if (*p == '.' && !point) {
+            point = true;
+            p += 1;
+            continue;
+        }
+        uint32_t d = digit_value(*p);
+        if (d > 15) {
+            break;
+        }
+        any = true;
+        if (m >> 60 == 0) {
+            m = m * 16 + uint64_t(d);
+            e -= point ? 4 : 0;
+        } else {
+            more = more || d != 0;
+            e += point ? 0 : 4;
+        }
+        p += 1;
+    }
+    if (!any) {
+        return word_from_chars(first, p - ptrdiff_t(point), last, negative, value);
+    }
+    p = read_exponent(p, last, 'p', e);
+    uint64_t bits = 0;
+    if (m != 0) {
+        // Far past what any T holds, and an int32_t again.
+        e = e < -5000 ? -5000 : e > 5000 ? 5000 : e;
+        bits = round_to<T>(wide{0, m}, int32_t(e), more);
+    }
+    return finish(p, bits, negative, m == 0, value);
+}
+
+/// The number that the eight characters at p write, if they are all digits.
+/// They are read as one integer, the first in the lowest byte, and their
+/// values joined to pairs, fours and eight (the machine is little-endian).
+constexpr bool read_eight(const char* p, const char* last, uint64_t& n) {
+    if consteval {
+        return false;
+    } else {
+        if (last - p < 8) {
+            return false;
+        }
+        uint64_t x = 0;
+        memcpy(&x, p, 8);
+        // A digit is 0x30 to 0x39: its high half is 3, also with 6 added.
+        uint64_t high_halves = 0xf0f0f0f0f0f0f0f0;
+        uint64_t threes = 0x3030303030303030;
+        if ((x & high_halves) != threes ||
+            ((x + 0x0606060606060606) & high_halves) != threes) {
+            return false;
+        }
+        x -= threes;
+        x = x * 10 + (x >> 8);
+        x = ((x & 0x00ff00ff00ff00ff) * 100 + ((x >> 16) & 0x00ff00ff00ff00ff));
+        n = ((x & 0x0000ffff0000ffff) * 10000 + ((x >> 32) & 0x0000ffff0000ffff)) &
+            0xffffffff;
+        return true;
+    }
+}
+
+template <typename T>
+constexpr from_chars_result floating_from_chars(const char* first, const char* last,
+                                                T& value, chars_format format,
+                                                source_location at) {
+    int32_t f = int32_t(format);
+    if (f < 1 || f > 4) {
+        fail_chars_format(c"std::from_chars", f, at);
+    }
+    const char* p = first;
+    bool negative = p != last && *p == '-';
+    p += ptrdiff_t(negative);
+    if (format == chars_format::hex) {
+        return hex_from_chars(first, p, last, negative, value);
+    }
+
+    // The first 19 digits that count, and where the point is.
+    const char* digits = p;
+    uint64_t w = 0;
+    int32_t count = 0;
+    int64_t q = 0;
+    bool more = false;
+    while (p != last) {
+        uint32_t d = uint32_t(uint8_t(*p)) - 48;
+        if (d > 9) {
+            break;
+        }
+        if (count < 19) {
+            w = w * 10 + uint64_t(d);
+            count += int32_t(w != 0);
+        } else {
+            more = more || d != 0;
+            q += 1;
+        }
+        p += 1;
+    }
+    ptrdiff_t written = p - digits;
+    int64_t after_point = 0;
+    if (p != last && *p == '.') {
+        const char* fraction = p + 1;
+        p = fraction;
+        while (p != last) {
+            uint32_t d = uint32_t(uint8_t(*p)) - 48;
+            if (d > 9) {
+                break;
+            }
+            if (count < 19) {
+                w = w * 10 + uint64_t(d);
+                count += int32_t(w != 0);
+                q -= 1;
+                // A long fraction, after the zeros it may begin with.
+                uint64_t eight = 0;
+                while (w != 0 && count <= 11 && read_eight(p + 1, last, eight)) {
+                    w = w * 100000000 + eight;
+                    count += 8;
+                    q -= 8;
+                    p += 8;
+                }
+            } else {
+                more = more || d != 0;
+            }
+            p += 1;
+        }
+        after_point = p - fraction;
+        written += after_point;
+    }
+    if (written == 0) {
+        return word_from_chars(first, digits, last, negative, value);
+    }
+    const char* end = p;
+    int64_t exponent = 0;
+    if ((f & 1) != 0) {
+        end = read_exponent(p, last, 'e', exponent);
+        if (end == p && format == chars_format::scientific) {
+            return from_chars_result{first, errc::invalid_argument};
+        }
+    }
+    q += exponent;
+
+    // w and the power are both exact, so one rounding is all there is.
+    if (!more) {
+        if constexpr (is_double<T>()) {
+            if (w <= uint64_t(1) << 53 && q >= -22 && q <= 22) {
+                double x = double(w);
+                x = q < 0 ? x / exact_powers.unchecked(size_t(-q))
+                          : x * exact_powers.unchecked(size_t(q));
+                value = negative ? -x : x;
+                return from_chars_result{end, errc{}};
+            }
+        } else {
+            if (w <= uint64_t(1) << 24 && q >= -10 && q <= 10) {
+                float x = float(w);
+                x = q < 0 ? x / exact_powers_float.unchecked(size_t(-q))
+                          : x * exact_powers_float.unchecked(size_t(q));
+                value = negative ? -x : x;
+                return from_chars_result{end, errc{}};
+            }
+        }
+    }
+    uint64_t bits = decimal_bits<T>(w, q, more,
+                                    written_decimal{digits, p, exponent - after_point});
+    return finish(end, bits, negative, w == 0, value);
+}
+
+/// Reads the longest number at first: "-1.5e3", "inf", "nan", in the
+/// format given: fixed leaves an exponent alone, scientific needs one, hex
+/// has hexadecimal digits without "0x". The result is the double nearest to
+/// what is written, ties to even. No '+' or space in front.
+export constexpr from_chars_result from_chars(
+    const char* first, const char* last, double& value,
+    chars_format format = chars_format::general,
+    source_location at = source_location::current()) {
+    return floating_from_chars(first, last, value, format, at);
+}
+export constexpr from_chars_result from_chars(
+    const char* first, const char* last, float& value,
+    chars_format format = chars_format::general,
+    source_location at = source_location::current()) {
+    return floating_from_chars(first, last, value, format, at);
+}

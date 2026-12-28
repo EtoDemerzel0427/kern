@@ -632,6 +632,10 @@ export class format_args {
   public:
     constexpr format_args(const format_arg* args, size_t size)
         : args_(args), size_(size) {}
+    /// What make_format_args returned, which has to stay.
+    template <size_t N>
+    implicit constexpr format_args(const format_arg_store<N>& store)
+        : args_(store.args.data()), size_(N) {}
     constexpr size_t size() const { return size_; }
     constexpr const format_arg& get(size_t i) const { return args_[i]; }
 };
@@ -783,7 +787,9 @@ constexpr format_arg make_format_arg(const T& value) {
     return format_arg{arg_kind_of<T>(), value_of<T>(value)};
 }
 
-/// The arguments of a call, kept while it formats.
+/// The arguments of a call, kept while it formats. A string or a value of
+/// the program's own type is not copied, so make_format_args takes only
+/// what has a name, as in C++ (P2905): a temporary would be gone already.
 export template <size_t N>
 struct format_arg_store {
     array<format_arg, (N == 0 ? 1 : N)> args{};
@@ -791,8 +797,7 @@ struct format_arg_store {
 };
 
 export template <typename... Args>
-constexpr format_arg_store<sizeof...(Args)> make_format_args(
-    const Args&... values) {
+constexpr format_arg_store<sizeof...(Args)> make_format_args(Args&... values) {
     return format_arg_store<sizeof...(Args)>{
         array<format_arg, (sizeof...(Args) == 0 ? 1 : sizeof...(Args))>{
             make_format_arg<remove_cvref_t<Args>>(values)...}};
@@ -1634,7 +1639,13 @@ class iterator_output_ : public format_output_ {
             out.container().append(string_view(buffer.data(), used));
         } else if constexpr (std::same_as<It, back_insert_iterator<vector<char>>>) {
             vector<char>& v = out.container();
-            v.reserve(v.size() + used);
+            size_t needed = v.size() + used;
+            if (needed > v.capacity()) {
+                // Twice as much, as push_back does it: many calls may
+                // write to the same vector.
+                size_t twice = v.capacity() * 2;
+                v.reserve(needed > twice ? needed : twice);
+            }
             for (size_t i = 0; i < used; i += 1) {
                 v.push_back(buffer.unchecked(i));
             }

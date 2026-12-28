@@ -19,7 +19,11 @@
 /// What went wrong in a conversion. C++'s std::errc, from <system_error>,
 /// has the errno values of the platform; Kern's has what <charconv> needs,
 /// and errc{} is no error, as in C++.
-export enum class errc { value_too_large = 1 };
+export enum class errc {
+    value_too_large = 1,
+    invalid_argument = 2,
+    result_out_of_range = 3,
+};
 
 /// Where the text written ends, or {last, errc::value_too_large} when it
 /// does not fit; what is in [first, last) is then unspecified, as in C++.
@@ -180,7 +184,7 @@ constexpr to_chars_result to_chars(char* first, char* last, T value,
                                    int32_t base = 10,
                                    source_location at = source_location::current()) {
     if (base < 2 || base > 36) {
-        fail_to_chars_base(base, at);
+        fail_base(c"std::to_chars", base, at);
     }
     // The sign without a branch, as for floating-point numbers: '-' is
     // written in any case and kept for a negative value. Every number
@@ -6650,7 +6654,7 @@ constexpr to_chars_result write_hex(char* first, char* last, const binary_parts&
 constexpr int32_t check_format(chars_format fmt, source_location at) {
     int32_t f = int32_t(fmt);
     if (f < 1 || f > 4) {
-        fail_chars_format(f, at);
+        fail_chars_format(c"std::to_chars", f, at);
     }
     return f;
 }

@@ -34,7 +34,7 @@
 | concepts、类型特征 | [concepts]、[type.traits] | §8.7、§4.7 |
 | `initializer_list` | [support.initlist] | §3.2 |
 | `bit_cast`、`<bit>`（M9） | [bit] | §4.2、§10 |
-| `to_chars`（M9） | [charconv] | §4.5 |
+| `to_chars`（M9）、`from_chars` | [charconv] | §4.5 |
 | `format`、`print`（M9），包括范围和 `tuple` 的格式 | [format]、[print.fun] | §4.5 |
 | `source_location`（M9） | [support.srcloc] | §10 |
 | `is_within_lifetime`（M9 改成 `consteval`） | P2641 | §10 |
@@ -114,3 +114,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | [cpp] 第 15 章（预处理；Kern 没有，审的是代替它的写法），核心语言到此审完 | `docs/audit/cpp.md` | `test/audit/cpp.kn`，C++ 的在 `test/audit/Inputs/cpp.cpp` | 2026-12-26 |
 | 标准库：[support] 第 17 章里有的（`numeric_limits`、`exit`、`source_location`、`initializer_list`、比较的结果类型）、[concepts] 第 18 章、[meta] 第 21 章 | `docs/audit/lib.support.md` | `test/audit/lib-support.kn`，C++ 的在 `test/audit/Inputs/lib-support.cpp` | 2026-12-26 |
 | 标准库：[mem] 第 20 章里有的（`unique_ptr`）、[utilities] 第 22 章前半（`pair`、`tuple`、`optional`、`variant`、`expected`、`function`、`hash`、`exchange` 这些小函数） | `docs/audit/lib.utility.md` | `test/audit/lib-utility.kn`，C++ 的在 `test/audit/Inputs/lib-utility.cpp` | 2026-12-26 |
+| 标准库：[utilities] 第 22 章后半（`<bit>`、`<charconv>`、`<format>`、`<print>`）、[strings] 第 23 章（`string`、`string_view`） | `docs/audit/lib.text.md` | `test/audit/lib-text.kn`，C++ 的在 `test/audit/Inputs/lib-text.cpp` | 2026-12-28 |

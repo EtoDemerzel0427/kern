@@ -25,6 +25,10 @@ static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
       .Case("move_only_function",
             "; take the function as a template parameter: a "
             "'std::function' has to be able to copy it")
+      .Cases(
+          {"stoi", "stol", "stoll", "stoul", "stoull", "stof", "stod"},
+          "; 'std::from_chars' reads a number and says whether there was one")
+      .Cases({"cout", "cerr", "clog"}, "; write 'std::print' or 'std::println'")
       .Case("unreachable", "; 'std::panic' says that the program got to where "
                            "it should not")
       .Cases({"cmp_equal", "cmp_not_equal", "cmp_less", "cmp_greater",
@@ -45,6 +49,18 @@ std::string kern::insteadOfStdName(llvm::StringRef Name) {
   if (Name == "weak_ordering")
     return "; '<=>' gives a 'std::strong_ordering', or for floating-point "
            "numbers a 'std::partial_ordering'";
+  if (Name == "stringstream" || Name == "ostringstream")
+    return "; 'std::format' makes a string, and 'std::format_to' with "
+           "'std::back_inserter' appends to one";
+  if (Name == "basic_string" || Name == "basic_string_view" ||
+      Name == "wstring" || Name == "u8string" || Name == "u16string" ||
+      Name == "u32string" || Name == "wstring_view" ||
+      Name == "u8string_view" || Name == "u16string_view" ||
+      Name == "u32string_view")
+    return "; there is one kind of text, UTF-8 in a 'std::string' or a "
+           "'std::string_view'";
+  if (Name == "format_error")
+    return "; a formatter says what is wrong with 'ctx.error(...)'";
   if (Name == "byte")
     return "; write 'uint8_t'";
   if (Name == "remove_cv" || Name == "remove_cv_t")
@@ -73,4 +89,18 @@ std::string kern::insteadOfStdName(llvm::StringRef Name) {
   if (Name.starts_with("nothrow_"))
     return "; no function can throw";
   return IsValue ? "" : "; write 'std::is_" + Name.str() + "_v'";
+}
+
+std::string kern::insteadOfStdMember(llvm::StringRef Class,
+                                     llvm::StringRef Name) {
+  bool IsText = Class == "string" || Class == "string_view";
+  if (Name == "at" &&
+      (IsText || Class == "vector" || Class == "array" || Class == "span"))
+    return "; '[]' checks the index";
+  if (IsText && Name == "npos")
+    return "; a search gives a 'std::optional', which is empty when nothing "
+           "is found";
+  if (IsText && Name == "compare")
+    return "; write '<=>', '<' or '=='";
+  return "";
 }

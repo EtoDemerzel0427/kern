@@ -2236,7 +2236,12 @@ llvm::Value *CodeGen::emitAllocate(llvm::Value *Count, QualType Elem) {
   emitTrapIf(B.CreateExtractValue(Product, 1));
   llvm::FunctionCallee Malloc = M->getOrInsertFunction(
       "malloc", llvm::FunctionType::get(B.getPtrTy(), {SizeTy}, false));
-  return B.CreateCall(Malloc, {B.CreateExtractValue(Product, 0)});
+  llvm::Value *Memory =
+      B.CreateCall(Malloc, {B.CreateExtractValue(Product, 0)});
+  // No memory: what the caller would write through the null pointer could be
+  // far enough from it to hit something else.
+  emitTrapIf(B.CreateIsNull(Memory));
+  return Memory;
 }
 
 std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {

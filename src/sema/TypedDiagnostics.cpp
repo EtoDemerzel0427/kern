@@ -678,6 +678,19 @@ std::string TypedChecker::adviceFor(const Operand &From, QualType To) {
                  "one is a temporary; store it in a variable first";
     return "";
   }
+  if (const auto *Text = dyn_cast<StringLiteral>(From.Syntax);
+      Text && !Text->isCString() && To->isPointer() &&
+      To->getPointee()->isChar())
+    return "a string literal is a 'std::string_view', whose characters do not "
+           "end with a '\\0'; write c\"...\" for a C string";
+  if (Ty->isRecord() && To->isPointer() && To->getPointee()->isChar()) {
+    llvm::StringRef Name = Sema::nameInStd(Ty->getRecordDecl());
+    if (Name == "string")
+      return "write '.c_str()' for a C string";
+    if (Name == "string_view")
+      return "its characters do not end with a '\\0'; a 'std::string' made "
+             "from it has a 'c_str()'";
+  }
   if (Ty->isRecord()) {
     const RecordDecl *R = Ty->getRecordDecl();
     if (R->isClosure() && To->isFunctionPointer()) {
@@ -700,11 +713,6 @@ std::string TypedChecker::adviceFor(const Operand &From, QualType To) {
   if (To->isEnum() && Ty->isInteger())
     return "a number becomes a value of an enum only when that is written "
            "out: '" + Bare + "(...)'";
-  if (const auto *Text = dyn_cast<StringLiteral>(From.Syntax);
-      Text && !Text->isCString() && To->isPointer() &&
-      To->getPointee()->isChar())
-    return "a string literal is a 'std::string_view', whose characters do not "
-           "end with a '\\0'; write c\"...\" for a C string";
   // "double d = n;": an int32_t fits, but the rule is by kind (§4.2).
   if ((Ty->isInteger() && To->isFloating()) ||
       (Ty->isFloating() && To->isInteger()))

@@ -8,6 +8,7 @@
 // at is gone or has changed.
 
 extern "C" int32_t memcmp(const void* a, const void* b, size_t n);
+extern "C" void* memchr(const void* p, int32_t c, size_t n);
 
 /// memcmp of n characters: below zero, zero or above zero as the first
 /// that differs is lower in a, the same or higher, as unsigned bytes.
@@ -27,6 +28,35 @@ constexpr int32_t compare_chars(const char* a, const char* b, size_t n) {
     }
 }
 
+/// The first c among the n characters at p, or null.
+constexpr const char* find_char(const char* p, size_t n, char c) {
+    if consteval {
+        for (size_t i = 0; i < n; i += 1) {
+            if (p[i] == c) {
+                return p + i;
+            }
+        }
+        return nullptr;
+    } else {
+        return static_cast<const char*>(memchr(p, int32_t(uint8_t(c)), n));
+    }
+}
+
+/// A set of characters, one bit for each there is: asking takes the same
+/// time however many are in it.
+struct char_set {
+    array<uint64_t, 4> bits{};
+
+    constexpr char_set(string_view chars) {
+        for (char c : chars) {
+            bits.unchecked(size_t(uint8_t(c) >> 6)) |= uint64_t(1) << (uint8_t(c) & 63);
+        }
+    }
+    constexpr bool has(char c) const {
+        return (bits.unchecked(size_t(uint8_t(c) >> 6)) >> (uint8_t(c) & 63) & 1) != 0;
+    }
+};
+
 export class string_view {
 public:
     /// The member types C++ code expects of it.
@@ -34,8 +64,14 @@ public:
     using size_type = size_t;
     using iterator = const char*;
     using const_iterator = const char*;
+    using reference = const char&;
+    using const_reference = const char&;
+    using difference_type = ptrdiff_t;
     constexpr string_view() {}
     constexpr string_view(const char* data, size_t size) : data_{data}, size_{size} {}
+    /// The characters from first up to last, "{buf.data(), result.ptr}".
+    constexpr string_view(const char* first, const char* last)
+        : data_{first}, size_{size_t(last - first)} {}
     /// A C string, up to its '\0': "std::string_view name = argv[1];".
     implicit constexpr string_view(const char* text) : data_{text} {
         while (text[size_] != '\0') {
@@ -124,47 +160,123 @@ public:
     constexpr bool starts_with(string_view prefix) const {
         return size_ >= prefix.size_ && substr(0, prefix.size_) == prefix;
     }
+    constexpr bool starts_with(char c) const { return size_ != 0 && data_[0] == c; }
     constexpr bool ends_with(string_view suffix) const {
         return size_ >= suffix.size_ && substr(size_ - suffix.size_) == suffix;
     }
+    constexpr bool ends_with(char c) const { return size_ != 0 && data_[size_ - 1] == c; }
     constexpr bool contains(string_view what) const { return find(what).has_value(); }
     constexpr bool contains(char c) const { return find(c).has_value(); }
 
-    /// Where 'what' first is at or after 'from', if anywhere. C++ answers
-    /// with a position or the constant npos; forgetting to compare with
-    /// npos is then an index far out of range.
-    constexpr optional<size_t> find(string_view what, size_t from) const {
+    // Searching. C++ answers with a position or the constant npos, and
+    // forgetting to compare with npos is then an index far out of range.
+    // Here there is a position or there is none. The functions that go
+    // forward look at or after 'from', the others at or before it.
+
+    /// Where 'what' first begins.
+    constexpr optional<size_t> find(string_view what, size_t from = 0) const {
+        if (what.size_ == 0) {
+            return from <= size_ ? optional<size_t>{from} : nullopt;
+        }
+        if (from >= size_ || what.size_ > size_ - from) {
+            return nullopt;
+        }
+        // To the next place its first character is, and compare there.
+        size_t last = size_ - what.size_;
+        while (from <= last) {
+            const char* at = find_char(data_ + from, last - from + 1, what.data_[0]);
+            if (at == nullptr) {
+                return nullopt;
+            }
+            if (compare_chars(at, what.data_, what.size_) == 0) {
+                return size_t(at - data_);
+            }
+            from = size_t(at - data_) + 1;
+        }
+        return nullopt;
+    }
+    constexpr optional<size_t> find(char c, size_t from = 0) const {
+        if (from >= size_) {
+            return nullopt;
+        }
+        const char* at = find_char(data_ + from, size_ - from, c);
+        return at == nullptr ? nullopt : optional<size_t>{size_t(at - data_)};
+    }
+
+    /// Where 'what' last begins.
+    constexpr optional<size_t> rfind(string_view what, size_t from) const {
         if (what.size_ > size_) {
             return nullopt;
         }
-        for (size_t i = from; i <= size_ - what.size_; i += 1) {
-            if (compare_chars(data_ + i, what.data_, what.size_) == 0) {
-                return i;
+        size_t last = size_ - what.size_;
+        for (size_t i = (from < last ? from : last) + 1; i != 0; i -= 1) {
+            if (compare_chars(data_ + (i - 1), what.data_, what.size_) == 0) {
+                return i - 1;
             }
         }
         return nullopt;
     }
-    constexpr optional<size_t> find(string_view what) const { return find(what, 0); }
-    constexpr optional<size_t> find(char c, size_t from) const {
-        for (size_t i = from; i < size_; i += 1) {
-            if (data_[i] == c) {
-                return i;
-            }
-        }
-        return nullopt;
-    }
-    constexpr optional<size_t> find(char c) const { return find(c, 0); }
-    /// The last place 'c' is.
-    constexpr optional<size_t> rfind(char c) const {
-        for (size_t i = size_; i != 0; i -= 1) {
+    constexpr optional<size_t> rfind(string_view what) const { return rfind(what, size_); }
+    constexpr optional<size_t> rfind(char c, size_t from) const {
+        for (size_t i = from < size_ ? from + 1 : size_; i != 0; i -= 1) {
             if (data_[i - 1] == c) {
                 return i - 1;
             }
         }
         return nullopt;
     }
+    constexpr optional<size_t> rfind(char c) const { return rfind(c, size_); }
+
+    /// The first character that is one of these.
+    constexpr optional<size_t> find_first_of(string_view chars, size_t from = 0) const {
+        return first_in(char_set{chars}, true, from);
+    }
+    /// The first that is none of these.
+    constexpr optional<size_t> find_first_not_of(string_view chars, size_t from = 0) const {
+        return first_in(char_set{chars}, false, from);
+    }
+    constexpr optional<size_t> find_first_not_of(char c, size_t from = 0) const {
+        return first_in(char_set{string_view{&c, 1}}, false, from);
+    }
+    /// The last character that is one of these.
+    constexpr optional<size_t> find_last_of(string_view chars, size_t from) const {
+        return last_in(char_set{chars}, true, from);
+    }
+    constexpr optional<size_t> find_last_of(string_view chars) const {
+        return find_last_of(chars, size_);
+    }
+    /// The last that is none of these.
+    constexpr optional<size_t> find_last_not_of(string_view chars, size_t from) const {
+        return last_in(char_set{chars}, false, from);
+    }
+    constexpr optional<size_t> find_last_not_of(string_view chars) const {
+        return find_last_not_of(chars, size_);
+    }
+    constexpr optional<size_t> find_last_not_of(char c, size_t from) const {
+        return last_in(char_set{string_view{&c, 1}}, false, from);
+    }
+    constexpr optional<size_t> find_last_not_of(char c) const {
+        return find_last_not_of(c, size_);
+    }
 
 private:
+    constexpr optional<size_t> first_in(const char_set& set, bool wanted, size_t from) const {
+        for (size_t i = from; i < size_; i += 1) {
+            if (set.has(data_[i]) == wanted) {
+                return i;
+            }
+        }
+        return nullopt;
+    }
+    constexpr optional<size_t> last_in(const char_set& set, bool wanted, size_t from) const {
+        for (size_t i = from < size_ ? from + 1 : size_; i != 0; i -= 1) {
+            if (set.has(data_[i - 1]) == wanted) {
+                return i - 1;
+            }
+        }
+        return nullopt;
+    }
+
     const char* data_ = nullptr;
     size_t size_ = 0;
 };

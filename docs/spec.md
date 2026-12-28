@@ -635,16 +635,20 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
 
 源码在 `lib/std/string_view.kn` 和 `lib/std/string.kn`。字符是 UTF-8 的字节，`size()` 是字节数。
 
-- **`string_view`**：一个指针加一个长度，16 字节，不拥有字符，末尾没有 `\0`。有 `size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`==`、`<=>`（按字节的无符号值比，再比长度）、`substr`、`remove_prefix`、`remove_suffix`、`starts_with`、`ends_with`、`contains`、`find`、`rfind`。可以从 `const char*` 隐式转换过来（数到 `\0`）。
+- **`string_view`**：一个指针加一个长度，16 字节，不拥有字符，末尾没有 `\0`。有 `size`、`empty`、`data`、`[]`、`unchecked`、`front`、`back`、`begin`/`end`、`==`、`<=>`（按字节的无符号值比，再比长度）、`substr`、`remove_prefix`、`remove_suffix`、`starts_with`、`ends_with`、`contains`、`find`、`rfind`、`find_first_of`、`find_last_of`、`find_first_not_of`、`find_last_not_of`。可以从 `const char*` 隐式转换过来（数到 `\0`），也可以写 `std::string_view{p, n}` 或者 `std::string_view{first, last}`（`{buf.data(), r.ptr}`，`to_chars` 之后常用）。
 - **`string`**：24 字节。不超过 23 个字符的串放在对象自己里面，更长的放在堆上；末尾总是留着一个 `\0`，所以 `c_str()` 不花时间。最后一个字节区分两种情况：在对象里时它是 `23 - size`（长度 23 时它正好是 `\0`），在堆上时它是容量的最高字节，最高位置 1。这是 folly `fbstring` 的布局。libc++ 同样是 24 字节，放 22 个字符；libstdc++ 是 32 字节，放 15 个字符，对象里总有一个指向字符的指针，`data()` 不用判断，代价是对象更大、移动时要修指针。两种情况是一个 union 的两个成员（堆上的三个成员；`std::array<char, 24>`）。程序通过 `char*` 读最后一个字节来区分；编译期执行（§10）时内存里是带类型的对象，不能按字节读，用 `std::is_within_lifetime` 问现在放的是哪个成员。所以编译期短串也放在对象里，可以做常量：`constexpr std::string name = "Kern";`，最多 23 个字符（libc++ 22 个，libstdc++ 15 个）。
   - **代价**：`data()`、`size()`、`[]` 每次都要先判断在不在堆上。只支持小端机器（Kern 目前只生成 arm64 和 x86-64）。
-  - 有的成员：`string_view` 的那些，加上 `capacity`、`c_str`、`push_back`、`pop_back`、`append`、`+=`、`insert`、`erase`、`clear`、`reserve`、`resize`、`swap`、`substr`（返回 `string`），非成员的 `+`，以及 `std::to_string`（整数）。
-  - `s.append(s)`、`s.insert(0, s)`、`s = std::string_view(s).substr(2)` 这种实参是自己的字符的调用是对的。
+  - 有的成员：`string_view` 的那些，加上 `capacity`、`c_str`、`push_back`、`pop_back`、`append`、`+=`、`assign`、`insert`、`erase`、`replace`、`clear`、`reserve`、`shrink_to_fit`、`resize`、`resize_and_overwrite`（C++23）、`swap`、`substr`（返回 `string`；在右值上用原来那块内存），非成员的 `+`、`std::erase`、`std::erase_if`，以及 `std::to_string`。
+  - `s.append(s)`、`s.insert(0, s)`、`s.replace(0, 2, s)`、`s = std::string_view(s).substr(2)` 这种实参是自己的字符的调用是对的。
+  - **取另一个串的一段，总是用 `substr`**：`s.append(t.substr(1, 2))` 里的 `t` 是 `string_view` 就不拷贝。C++ 的 `append`、`assign`、`insert`、`replace`、构造函数另有"串、位置、个数"和"指针、个数"的重载，而且 `std::string(s, 2)` 是从 2 开始的全部，`std::string("abc", 2)` 是前 2 个，两个写法一样意思相反。Kern 没有前一种；后一种只有构造函数有，`std::string{p, n}`，`p` 是 `const char*`。
+  - **`std::to_string(x)` 写的和 `std::format("{}", x)` 一样**：`std::to_string(1.5)` 是 `1.5`。C++26 是这样；C++23 照 `printf` 的 `%f` 写 `1.500000`，`1e-7` 写成 `0.000000`。
+  - 要的长度任何 `string` 都放不下时（`s.resize(size_t(0) - 1)`）停止程序，报告调用处，C++ 抛 `std::length_error`。
 - **转换**：`string_view` 和 `const char*` 到 `string` 是隐式的（要分配内存，但 `void f(const std::string&)` 能直接接 `f("abc")`，这是 §5.2 的例子）；`string` 到 `string_view` 是隐式的（不拷贝字符）；`string` 到 `const char*` 要写 `s.c_str()`。
 - `string` 的 `==` 和 `<=>` 的参数是 `string_view`，所以 `s == "abc"`、`s1 < s2`、`"abc" == s` 都不产生临时的 `string`。
 - **`find` 返回 `std::optional<size_t>`**，不是 C++ 的"位置或者 `npos`"。C++ 里忘了和 `npos` 比较，拿到的是一个极大的下标；这里不解开 `optional` 就拿不到位置。
-- `[]`、`front`、`back`、`pop_back` 检查，`substr`、`insert`、`erase`、`remove_prefix`、`remove_suffix` 的位置也检查，失败时的处理和 `vector` 一样。
-- 和 C++ 的差别：没有 `basic_string` 模板、`wstring`、`u8string`、分配器和 `char_traits`；没有 `npos`；没有 `replace`、`find_first_of` 这一族、`compare`、`rfind(string_view)`、流的 `<<`；`to_string` 没有浮点数的版本；没有 `"..."s` 和 `"..."sv` 后缀。
+- 查找的第二个参数是从哪里开始，和 C++ 一样：往后找的看这个位置和它后面，往前找的（`rfind`、`find_last_of`）看这个位置和它前面。`find` 用 C 的 `memchr` 跳到第一个字符再比较，和 libc++ 一样快。`find_first_of` 这一族先把要找的字符做成 256 位的集合，所以一个字符一次判断，和集合多大没有关系。
+- `[]`、`front`、`back`、`pop_back` 检查，`substr`、`insert`、`erase`、`replace`、`remove_prefix`、`remove_suffix` 的位置也检查，失败时的处理和 `vector` 一样。`s[s.size()]` 越界，C++ 里它是 `\0`；要那个 `\0` 用 `c_str()`。
+- 和 C++ 的差别：没有 `basic_string` 模板、`wstring`、`u8string`、分配器和 `char_traits`；没有 `npos`、`compare`（写 `<=>`、`<`、`==`）、`at`（`[]` 就检查）、`stoi` 这一族（用下面的 `std::from_chars`）、流，用了会报错，说该写什么；`s = 'c'` 不行，写 `s.assign(1, 'c')`；没有 `"..."s` 和 `"..."sv` 后缀。**还没有的**：`copy`、`cbegin`、`rbegin`、`append_range` 和从任意范围构造（跟着容器和迭代器一起审）。标准库也还没有读标准输入的函数。
 
 #### `std::to_chars`（M9）
 
@@ -677,7 +681,7 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
   - 非规格化数不带精度的 `hex` 写 `0.0000000000001p-1022`，和 libc++ 一样，也和两家带精度时的写法一样；libstdc++ 不带精度时写 `1p-1074`。
   - `hex` 的精度是负数时写最短的，和 libstdc++、和 C 对 `printf` 的规定一样；libc++ 补满 13 位。
   - 后两条合在一起，非规格化数在负精度的 `hex` 下写出的和两家都不同。
-- **`errc` 只有 `value_too_large`**，`errc{}` 是没有错。C++ 的 `std::errc` 在 `<system_error>` 里，值是平台的 errno。`to_chars_result` 有 `==`，还有 C++26 的 `operator bool`。
+- **`errc` 只有 `value_too_large`、`invalid_argument`、`result_out_of_range`**（后两个是 `from_chars` 的），`errc{}` 是没有错。C++ 的 `std::errc` 在 `<system_error>` 里，值是平台的 errno。`to_chars_result` 有 `==`，还有 C++26 的 `operator bool`。
 - **速度**（-O2，Apple M2 Pro，每次调用的纳秒数，同一组输入，五轮交替运行，各取最快的一次。"不跨模块内联"是 `-fno-lto`，见 §15）：
 
   | | libc++ | libstdc++ | Kern | Kern，不跨模块内联 |
@@ -709,9 +713,35 @@ for (const auto& x : v) { }    // range-for 不需要逐个元素检查
     - 带精度的数字先一位一位地算成字符，再在字符上舍入，位数少的时候这些开销是主要的。现在有上面的快路径。
   - 都是同一份代码用 clang 编译做对照查出来的：把 Kern 的代码照搬成 C++，clang 编出来的快多少，就是 Kern 的代码生成差多少，剩下的是算法本身。
 
+#### `std::from_chars`
+
+源码在 `lib/std/from_chars.kn`。接口和 C++17、C++23 一样：`std::from_chars(first, last, value, ...)` 从头读一个数，存进 `value`，返回 `from_chars_result{ptr, ec}`，`ptr` 是数后面的位置。
+
+```cpp
+int32_t n = 0;
+auto r = std::from_chars(text.begin(), text.end(), n);
+if (!r || r.ptr != text.end()) { ... }     // 不是一个数，或者后面还有东西
+```
+
+- 前面不能有空格和 `+`，和 C++ 一样；无符号类型连 `-` 也不接受。一个数都没有时 `ec` 是 `invalid_argument`，`ptr` 是 `first`；数超出类型的范围时是 `result_out_of_range`，`ptr` 在数的后面。两种情况都不动 `value`（libc++ 在浮点数超出范围时写进无穷大或 0，和标准不符；libstdc++ 不写）。
+- 整数的进制是 2 到 36，不在这个范围时停止程序，报告调用处。
+- 浮点数：`fixed` 不读指数，`scientific` 一定要有指数，`general` 两种都行，`hex` 是十六进制，不带 `0x`。`inf`、`infinity`、`nan`、`nan(...)` 不分大小写。结果是离写着的十进制数最近的 `double` 或 `float`，一样近时取偶数的。
+- 每个形式都是 `constexpr`；C++23 只有整数的是。
+- 算法：取前 19 位数字 w 和指数 q。w 不超过 2^53、q 在 -22 到 22 之间时，一次精确的乘除就是答案（Clinger，1990）。否则和 Lemire 的算法（2021）一样乘上 128 位的 10^q，用的是 `to_chars` 的那张表，没有新的表。和 Lemire 不同的是直接算出误差的上下界：两头舍入到同一个数，它就是答案。两头不同，说明这个数紧挨着两个 `double` 的中点，这时用大整数精确比较。
+- **核对**：150 万个随机的数（最短形式、保留 0 到 40 位的、`float` 之间的精确中点、随机的数字加随机的指数）和 700 个在 `double` 中点上或者紧挨着中点的数，`double` 和 `float` 的每一位都和 C 库的 `strtod`、`strtof` 相同；6 万条随机拼出来的文字（四种格式，整数的各种进制）和 4 万个十六进制数，接受与否、停下的位置和值都和 libstdc++ 相同，只有 NaN 的符号位以外的载荷不同（libstdc++ 是 1，这里是 0）。
+- 速度（-O2，每次调用执行的指令数）：
+
+  | | libc++ | libstdc++ | Kern |
+  |---|---|---|---|
+  | 17 位左右的小数 | 673 | 274 | 346 |
+  | `123.456` 这样的 | 414 | 252 | 253 |
+  | `uint64_t` | 259 | 220 | 186 |
+
+- 测试：`test/codegen/run-from-chars.kn`、`test/sema/from-chars.kn`。
+
 #### `std::format`、`std::print`、`std::println`（M9）
 
-源码在 `lib/std/format.kn`。接口和 C++23 一样：`std::format(fmt, args...)` 返回 `std::string`，`std::print`、`std::println` 写标准输出，`std::print(std::stderr, ...)` 写标准错误，还有类型擦除的 `vformat`、`vprint` 和 `make_format_args`。`format` 是 `constexpr` 的，编译期也能用（`static_assert(std::format("{:>5}", 42) == "   42")`），C++ 里不行。
+源码在 `lib/std/format.kn`。接口和 C++23 一样：`std::format(fmt, args...)` 返回 `std::string`，`std::print`、`std::println` 写标准输出，`std::print(std::stderr, ...)` 写标准错误，还有类型擦除的 `vformat`、`vprint` 和 `make_format_args`（只接受有名字的参数，和 C++23 一样：它不拷贝，临时对象用的时候已经没了）。`format` 是 `constexpr` 的，编译期也能用（`static_assert(std::format("{:>5}", 42) == "   42")`），C++ 里不行。
 
 ```
 std::println("{:>8}|{:#x}|{}", name, flags, ok);     // "   kern|0x1f|true"
@@ -2837,7 +2867,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 | 全局替换 `operator new` | 链接期可替换的符号 `__kern_alloc` / `__kern_free`，默认调用 libc 的 `malloc`/`free` |
 | 为某个类重载 `operator new` | 不支持。需要的话，把分配器作为模板参数传入 |
 
-- 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出时终止程序；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
+- 目前（M4a）这四个函数是编译器内建的：解析器认得 `std::allocate`、`std::deallocate`、`std::construct_at`、`std::destroy_at` 这四个名字，不需要 `import std;`。`allocate<T>(n)` 直接调用 `malloc(n * sizeof(T))`，乘法溢出或者没有内存时终止程序，没有消息（C++ 抛 `std::bad_alloc`），所以库里的容器不会往空指针上写；`deallocate` 直接调用 `free`。`__kern_alloc`/`__kern_free` 要等有运行时库（M6）。`construct_at(p, args...)` 按 `T{args...}` 的规则在 `p` 处构造；`destroy_at(p)` 调用析构函数，`T` 没有析构函数时什么也不做。
 - **`std::unique_ptr<T, D>`**（`lib/std/memory.kn`）：接口和 C++ 一样，`D` 默认是 `std::default_delete<T>`。有默认构造、从 `nullptr` 的 `implicit` 构造、从 `T*` 的构造（不是 `implicit`，要写 `std::unique_ptr<T>{p}`）、带删除器的构造、移动构造和移动赋值、`= nullptr`、`*`、`->`、`get`、`get_deleter`、`operator bool`、`release`（标了 `[[nodiscard]]`）、`reset`、`swap`、`==`。它声明了移动构造函数而没有声明拷贝构造函数，按 §5.4 就不能拷贝，不需要写 `= delete`（写了效果一样，只是报错信息会直接说拷贝构造函数被删除）。没有数据的删除器不占空间（§5.1），所以 `unique_ptr<T>` 和 `T*` 一样大。`std::make_unique<T>(args...)` 也在这个文件里。`unique_ptr<Circle>` 可以隐式转成 `unique_ptr<Shape>`（`std::unique_ptr<Shape> p = std::make_unique<Circle>(1);`），删除器也随之转换；`Shape` 的析构函数是虚的（§5.7），所以析构的是 `Circle`。`Shape` 是接口、不在 `Circle` 开头时也一样：`default_delete` 先用 `dynamic_cast<void*>` 找到整个对象的起点，再析构、释放（C++ 靠编译器生成的"deleting destructor"做同一件事）。
 - 比较有 `==`、`<=>`（按地址，两边是同一个类型；C++ 还能比 `unique_ptr<Circle>` 和 `unique_ptr<Shape>`，这里写 `p.get() == q.get()`）和 `== nullptr`；`std::hash<std::unique_ptr<T, D>>` 就是里面那个指针的。`unique_ptr<void, D>` 可以，只是 `*p` 用不了；`unique_ptr<const T>` 可以。
 - **删除器是函数指针时必须给出来**：`std::unique_ptr<File, void (*)(File*)> f{open(), close};`。少写了报错（C++ 一样），不然析构时会调用空指针。

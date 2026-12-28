@@ -74,7 +74,8 @@ int32_t main(int32_t argc, char** argv) {
         std::string fmt = "{:";
         fmt.push_back(argv[0][0] == 'x' ? 'r' : 'x');
         fmt.push_back('}');
-        std::println("{}", std::vformat(fmt, std::make_format_args(Angle{1}).get()));
+        Angle one{1};
+        std::println("{}", std::vformat(fmt, std::make_format_args(one)));
         // USER-PARSE: run-format-fail.kn:[[@LINE-1]]:28: std::format: replacement field 1: an angle takes only 'r'
     }
     return 0;

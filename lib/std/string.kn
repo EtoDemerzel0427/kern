@@ -25,7 +25,9 @@
 // can be a constant: "constexpr std::string name = "Kern";".
 //
 // What differs from C++: operator[], front, back and pop_back check
-// (spec §4.5), and find gives an optional position instead of npos.
+// (spec §4.5), find and its relatives give an optional position instead of
+// npos, and a part of another string is always its substr, where C++ has
+// forms of append, insert and the others that take one apart.
 
 // The two forms of a string (above).
 struct string_heap_ {
@@ -47,6 +49,9 @@ public:
     using size_type = size_t;
     using iterator = char*;
     using const_iterator = const char*;
+    using reference = char&;
+    using const_reference = const char&;
+    using difference_type = ptrdiff_t;
     constexpr string() {}
     implicit constexpr string(string_view text) { build(text.data(), text.size()); }
     /// A C string, up to its '\0'.
@@ -55,14 +60,17 @@ public:
         build(all.data(), all.size());
     }
     implicit string(nullptr_t none) = delete;
-    constexpr string(size_t count, char c) {
+    constexpr string(const char* data, size_t size) { build(data, size); }
+    /// The characters from first up to last.
+    constexpr string(const char* first, const char* last) {
+        build(first, size_t(last - first));
+    }
+    constexpr string(size_t count, char c, source_location at = source_location::current()) {
         if (count > 23) {
+            check_length(count, at);
             adopt(new_block(count + 1), count, count);
         }
-        char* to = data();
-        for (size_t i = 0; i < count; i += 1) {
-            to[i] = c;
-        }
+        fill_chars(data(), count, c);
         set_size(count);
     }
     /// "string s = {'a', 'b'};"
@@ -73,7 +81,7 @@ public:
 
     constexpr string& operator=(const string& other) {
         if (this != &other) {
-            assign(other.data(), other.size());
+            store(other.data(), other.size());
         }
         return *this;
     }
@@ -88,8 +96,14 @@ public:
     /// "s = "text";" without a string in between. The characters may be
     /// this string's own.
     constexpr string& operator=(string_view text) {
-        assign(text.data(), text.size());
+        store(text.data(), text.size());
         return *this;
+    }
+    constexpr string& assign(string_view text) { return *this = text; }
+    constexpr string& assign(size_t count, char c,
+            source_location at = source_location::current()) {
+        clear();
+        return append(count, c, at);
     }
 
     constexpr size_t size() const {
@@ -189,6 +203,11 @@ public:
         set_size(old + count);
         return *this;
     }
+    constexpr string& append(size_t count, char c,
+            source_location at = source_location::current()) {
+        resize(wider_by(count, at), c, at);
+        return *this;
+    }
     constexpr string& operator+=(string_view text) { return append(text); }
     constexpr string& operator+=(char c) {
         push_back(c);
@@ -197,24 +216,45 @@ public:
     /// Puts text in front of the character at pos; pos == size() appends.
     constexpr string& insert(size_t pos, string_view text,
             source_location at = source_location::current()) {
+        if (pos > size()) {
+            fail_index(c"std::string::insert", pos, size(), at);
+        }
+        return replace_checked(pos, 0, text);
+    }
+    constexpr string& insert(size_t pos, size_t count, char c,
+            source_location at = source_location::current()) {
+        if (pos > size()) {
+            fail_index(c"std::string::insert", pos, size(), at);
+        }
+        wider_by(count, at);
+        fill_chars(open(pos, 0, count), count, c);
+        return *this;
+    }
+    /// Puts c in front of position; where it is then.
+    constexpr char* insert(const char* position, char c,
+            source_location at = source_location::current()) {
+        size_t pos = index_of(position, c"std::string::insert", at);
+        *open(pos, 0, 1) = c;
+        return data() + pos;
+    }
+    /// Puts text where count characters from pos on are, or as many as
+    /// there are.
+    constexpr string& replace(size_t pos, size_t count, string_view text,
+            source_location at = source_location::current()) {
         size_t old = size();
         if (pos > old) {
-            fail_index(c"std::string::insert", pos, old, at);
+            fail_index(c"std::string::replace", pos, old, at);
         }
-        // Moving the tail would move the characters to insert.
-        if (points_into(text.data(), data(), old)) {
-            string copy = text;
-            return insert(pos, string_view{copy.data(), copy.size()}, at);
+        return replace_checked(pos, count < old - pos ? count : old - pos, text);
+    }
+    constexpr string& replace(const char* first, const char* last, string_view text,
+            source_location at = source_location::current()) {
+        size_t pos = index_of(first, c"std::string::replace", at);
+        size_t end = index_of(last, c"std::string::replace", at);
+        if (end < pos) {
+            fail_index(c"std::string::replace", pos, end, at);
         }
-        size_t count = text.size();
-        if (old + count > capacity()) {
-            regrow(grown(old + count));
-        }
-        char* gap = data() + pos;
-        move_chars(gap + count, gap, old - pos);
-        copy_chars(gap, text.data(), count);
-        set_size(old + count);
-        return *this;
+        return replace_checked(pos, end - pos, text);
     }
     /// Takes out count characters from pos on, or as many as there are.
     constexpr string& erase(size_t pos, size_t count,
@@ -233,24 +273,75 @@ public:
     constexpr string& erase(size_t pos, source_location at = source_location::current()) {
         return erase(pos, size(), at);
     }
+    /// Takes out the character at position, or those from first up to
+    /// last; where the ones behind them are then.
+    constexpr char* erase(const char* position,
+            source_location at = source_location::current()) {
+        size_t pos = index_of(position, c"std::string::erase", at);
+        if (pos == size()) {
+            fail_index(c"std::string::erase", pos, size(), at);
+        }
+        erase(pos, 1);
+        return data() + pos;
+    }
+    constexpr char* erase(const char* first, const char* last,
+            source_location at = source_location::current()) {
+        replace(first, last, string_view{}, at);
+        return data() + (first - data());
+    }
     constexpr void clear() { set_size(0); }
-    constexpr void reserve(size_t wanted) {
+    constexpr void reserve(size_t wanted, source_location at = source_location::current()) {
         if (wanted > capacity()) {
+            check_length(wanted, at);
             regrow(wanted);
         }
     }
-    constexpr void resize(size_t count, char c) {
+    /// Gives back the room that is not used.
+    constexpr void shrink_to_fit() {
+        size_t count = size();
+        if (!is_long() || count == capacity()) {
+            return;
+        }
+        if (count > 23) {
+            regrow(count);
+            return;
+        }
+        // It fits in the object now.
+        string_heap_ held = rep_.heap;
+        size_t room = capacity();
+        forget();
+        copy_chars(data(), held.data, count);
+        set_size(count);
+        std::deallocate(held.data, room + 1);
+    }
+    constexpr void resize(size_t count, char c,
+            source_location at = source_location::current()) {
         size_t old = size();
         if (count > capacity()) {
+            check_length(count, at);
             regrow(grown(count));
         }
-        char* to = data();
-        for (size_t i = old; i < count; i += 1) {
-            to[i] = c;
+        if (count > old) {
+            fill_chars(data() + old, count - old, c);
         }
         set_size(count);
     }
-    constexpr void resize(size_t count) { resize(count, '\0'); }
+    constexpr void resize(size_t count, source_location at = source_location::current()) {
+        resize(count, '\0', at);
+    }
+    /// Makes room for count characters and lets write(data(), count) fill
+    /// it, without filling it first; the size is then what write returns,
+    /// count at most (C++23). The characters that were there still are.
+    template <typename F>
+    constexpr void resize_and_overwrite(size_t count, F write,
+            source_location at = source_location::current()) {
+        reserve(count, at);
+        size_t written = size_t(write(data(), count));
+        if (written > count) {
+            fail_index(c"std::string::resize_and_overwrite", written, count, at);
+        }
+        set_size(written);
+    }
     constexpr void swap(string& other) {
         string held = std::move(other);
         other = std::move(*this);
@@ -258,28 +349,75 @@ public:
     }
 
     constexpr string substr(size_t pos, size_t count,
-            source_location at = source_location::current()) const {
+            source_location at = source_location::current()) const& {
         if (pos > size()) {
             fail_index(c"std::string::substr", pos, size(), at);
         }
         return string{view().substr(pos, count)};
     }
     constexpr string substr(size_t pos,
-            source_location at = source_location::current()) const {
+            source_location at = source_location::current()) const& {
         return substr(pos, size(), at);
     }
+    /// Of a string that is going away: in its own block (C++23).
+    constexpr string substr(size_t pos, size_t count,
+            source_location at = source_location::current()) && {
+        if (pos > size()) {
+            fail_index(c"std::string::substr", pos, size(), at);
+        }
+        size_t rest = size() - pos;
+        count = count < rest ? count : rest;
+        move_chars(data(), data() + pos, count);
+        set_size(count);
+        return std::move(*this);
+    }
+    constexpr string substr(size_t pos,
+            source_location at = source_location::current()) && {
+        return std::move(*this).substr(pos, size(), at);
+    }
 
+    // What string_view has (string_view.kn).
     constexpr bool starts_with(string_view prefix) const { return view().starts_with(prefix); }
+    constexpr bool starts_with(char c) const { return view().starts_with(c); }
     constexpr bool ends_with(string_view suffix) const { return view().ends_with(suffix); }
+    constexpr bool ends_with(char c) const { return view().ends_with(c); }
     constexpr bool contains(string_view what) const { return view().contains(what); }
     constexpr bool contains(char c) const { return view().contains(c); }
-    constexpr optional<size_t> find(string_view what) const { return view().find(what); }
-    constexpr optional<size_t> find(string_view what, size_t from) const {
+    constexpr optional<size_t> find(string_view what, size_t from = 0) const {
         return view().find(what, from);
     }
-    constexpr optional<size_t> find(char c) const { return view().find(c); }
-    constexpr optional<size_t> find(char c, size_t from) const { return view().find(c, from); }
+    constexpr optional<size_t> find(char c, size_t from = 0) const {
+        return view().find(c, from);
+    }
+    constexpr optional<size_t> rfind(string_view what, size_t from) const {
+        return view().rfind(what, from);
+    }
+    constexpr optional<size_t> rfind(string_view what) const { return view().rfind(what); }
+    constexpr optional<size_t> rfind(char c, size_t from) const {
+        return view().rfind(c, from);
+    }
     constexpr optional<size_t> rfind(char c) const { return view().rfind(c); }
+    constexpr optional<size_t> find_first_of(string_view chars, size_t from = 0) const {
+        return view().find_first_of(chars, from);
+    }
+    constexpr optional<size_t> find_first_not_of(string_view chars, size_t from = 0) const {
+        return view().find_first_not_of(chars, from);
+    }
+    constexpr optional<size_t> find_first_not_of(char c, size_t from = 0) const {
+        return view().find_first_not_of(c, from);
+    }
+    constexpr optional<size_t> find_last_of(string_view chars, size_t from) const {
+        return view().find_last_of(chars, from);
+    }
+    constexpr optional<size_t> find_last_of(string_view chars) const { return view().find_last_of(chars); }
+    constexpr optional<size_t> find_last_not_of(string_view chars, size_t from) const {
+        return view().find_last_not_of(chars, from);
+    }
+    constexpr optional<size_t> find_last_not_of(string_view chars) const { return view().find_last_not_of(chars); }
+    constexpr optional<size_t> find_last_not_of(char c, size_t from) const {
+        return view().find_last_not_of(c, from);
+    }
+    constexpr optional<size_t> find_last_not_of(char c) const { return view().find_last_not_of(c); }
 
     // Against a string_view, which a string and "text" both are or
     // become without copying a character.
@@ -324,8 +462,8 @@ private:
         copy_chars(data(), from, count);
         set_size(count);
     }
-    /// The characters at 'from' may be this string's own.
-    constexpr void assign(const char* from, size_t count) {
+    /// Replaces them all. The characters at 'from' may be this string's own.
+    constexpr void store(const char* from, size_t count) {
         if (count > capacity()) {
             char* fresh = new_block(count + 1);
             copy_chars(fresh, from, count);
@@ -335,6 +473,50 @@ private:
             move_chars(data(), from, count);
         }
         set_size(count);
+    }
+    /// Stops the program if no string can be that long: the top bit of the
+    /// capacity says something else, and there is a '\0' to store.
+    static constexpr void check_length(size_t count, source_location at) {
+        if (count > 0x7ffffffffffffffe) {
+            fail_length(count, at);
+        }
+    }
+    /// The size with count more characters, if there can be that many.
+    constexpr size_t wider_by(size_t count, source_location at) const {
+        check_length(count, at);
+        check_length(size() + count, at);
+        return size() + count;
+    }
+    /// The index of a place in the string or at its end, the caller's.
+    constexpr size_t index_of(const char* position, const char* function,
+                              source_location at) const {
+        size_t index = size_t(position - data());
+        if (index > size()) {
+            fail_index(function, index, size(), at);
+        }
+        return index;
+    }
+    /// Makes the count characters at pos into room for "wanted" others,
+    /// moving those behind them; where the room is.
+    constexpr char* open(size_t pos, size_t count, size_t wanted) {
+        size_t old = size();
+        size_t now = old - count + wanted;
+        if (now > capacity()) {
+            regrow(grown(now));
+        }
+        char* gap = data() + pos;
+        move_chars(gap + wanted, gap + count, old - pos - count);
+        set_size(now);
+        return gap;
+    }
+    constexpr string& replace_checked(size_t pos, size_t count, string_view text) {
+        // Moving the tail would move the characters to put there.
+        if (points_into(text.data(), data(), size())) {
+            string copy = text;
+            return replace_checked(pos, count, string_view{copy.data(), copy.size()});
+        }
+        copy_chars(open(pos, count, text.size()), text.data(), text.size());
+        return *this;
     }
     constexpr size_t grown(size_t needed) const {
         size_t twice = capacity() * 2;
@@ -374,6 +556,17 @@ constexpr void copy_chars(char* to, const char* from, size_t count) {
     } else {
         if (count != 0) {
             memcpy(to, from, count);
+        }
+    }
+}
+constexpr void fill_chars(char* to, size_t count, char c) {
+    if consteval {
+        for (size_t i = 0; i < count; i += 1) {
+            to[i] = c;
+        }
+    } else {
+        if (count != 0) {
+            memset(to, int32_t(uint8_t(c)), count);
         }
     }
 }
@@ -439,6 +632,13 @@ export constexpr string operator+(const string& a, char b) {
     result.push_back(b);
     return result;
 }
+export constexpr string operator+(char a, const string& b) {
+    string result;
+    result.reserve(b.size() + 1);
+    result.push_back(a);
+    result.append(b);
+    return result;
+}
 export constexpr string operator+(string&& a, const string& b) {
     a.append(b);
     return std::move(a);
@@ -451,35 +651,52 @@ export constexpr string operator+(string&& a, char b) {
     a.push_back(b);
     return std::move(a);
 }
+export constexpr string operator+(const string& a, string&& b) {
+    b.insert(0, a);
+    return std::move(b);
+}
+export constexpr string operator+(string_view a, string&& b) {
+    b.insert(0, a);
+    return std::move(b);
+}
+export constexpr string operator+(char a, string&& b) {
+    b.insert(0, string_view{&a, 1});
+    return std::move(b);
+}
+export constexpr string operator+(string&& a, string&& b) {
+    a.append(b);
+    return std::move(a);
+}
 
-/// The number in decimal.
-export constexpr string to_string(uint64_t n) {
-    string digits;
-    while (true) {
-        digits.push_back(char(uint8_t(48 + n % 10)));
-        n /= 10;
-        if (n == 0) {
-            break;
+/// The number as std::format's "{}" writes it: an integer in decimal, a
+/// floating-point number with the digits that read back as the same one,
+/// "1.5" (C++26; before that C++ writes "1.500000", and 1e-7 as 0).
+export template <typename T>
+    requires integral<T>
+constexpr string to_string(T n) {
+    array<char, 20> digits{};
+    auto end = to_chars(digits.data(), digits.data() + 20, n);
+    return string{digits.data(), end.ptr};
+}
+export template <typename T>
+    requires floating_point<T>
+constexpr string to_string(T x) { return format("{}", x); }
+
+/// Takes out every c; how many there were.
+export constexpr size_t erase(string& text, char c) {
+    return erase_if(text, [c](char x) { return x == c; });
+}
+export template <typename F>
+constexpr size_t erase_if(string& text, F pred) {
+    size_t old = text.size();
+    size_t kept = 0;
+    char* p = text.data();
+    for (size_t i = 0; i < old; i += 1) {
+        if (!pred(p[i])) {
+            p[kept] = p[i];
+            kept += 1;
         }
     }
-    // They came out last digit first.
-    size_t count = digits.size();
-    for (size_t i = 0; i < count / 2; i += 1) {
-        char held = digits.unchecked(i);
-        digits.unchecked(i) = digits.unchecked(count - 1 - i);
-        digits.unchecked(count - 1 - i) = held;
-    }
-    return digits;
+    text.erase(kept);
+    return old - kept;
 }
-export constexpr string to_string(int64_t n) {
-    if (n >= 0) {
-        return to_string(uint64_t(n));
-    }
-    // -n does not exist for the smallest int64_t; this does.
-    string result = "-";
-    result.append(to_string(~uint64_t(n) + 1));
-    return result;
-}
-export constexpr string to_string(int32_t n) { return to_string(int64_t(n)); }
-export constexpr string to_string(uint32_t n) { return to_string(uint64_t(n)); }
-export constexpr string to_string(size_t n) { return to_string(uint64_t(n)); }

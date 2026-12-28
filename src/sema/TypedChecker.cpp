@@ -1761,7 +1761,8 @@ Operand TypedChecker::call(CallExpr *E) {
       if (R->findField(C.Name) && !M->hasTemplateArgs())
         return callValue(E, check(M), Args);
       S.error(M->getNameLoc(), "'" + R->getName() +
-                                   "' has no member function '" + C.Name + "'");
+                                   "' has no member function '" + C.Name + "'" +
+                                   S.insteadOfMember(R, C.Name));
       // "o.n < 3 && k > (2)", with a member template n in another class.
       if (M->hasTemplateArgs() && R->findField(C.Name))
         S.note(M->getNameLoc(),

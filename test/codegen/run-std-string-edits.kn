@@ -1,0 +1,44 @@
+// 100000 random changes of one std::string, many of them with its own
+// characters: the same C++ program with libc++ prints the same.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK: 12751344778987850435 018923456788hhhhhhhh456788hhhhhhhhhhhhhhhhhhhv=
+import std;
+int32_t main() {
+    uint64_t x = 88172645463325252;
+    auto next = [&](uint64_t n) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return size_t(x % n); };
+    uint64_t h = 1469598103934665603;
+    std::string s{};
+    for (int32_t i = 0; i < 100000; i += 1) {
+        size_t p = next(s.size() + 1);
+        size_t q = next(s.size() - p + 1);
+        size_t k = next(40);
+        std::string_view self = std::string_view{s}.substr(p, q);
+        size_t w = next(s.size() + 1);
+        char c = char(uint8_t(97 + next(26)));
+        switch (next(16)) {
+        case 0: s.replace(w, next(30), self); break;
+        case 1: s.insert(w, self); break;
+        case 2: s.insert(w, k, c); break;
+        case 3: s.erase(p, q); break;
+        case 4: s.append(self); break;
+        case 5: s.append(k, c); break;
+        case 6: s.assign(k, c); break;
+        case 7: s = self; break;
+        case 8: s.insert(s.begin() + ptrdiff_t(p), c); break;
+        case 9: s.erase(s.begin() + ptrdiff_t(p), s.begin() + ptrdiff_t(p + q)); break;
+        case 10: s.replace(s.begin() + ptrdiff_t(p), s.begin() + ptrdiff_t(p + q), "0123456789"); break;
+        case 11: s.shrink_to_fit(); break;
+        case 12: s = std::move(s).substr(p, q); break;
+        case 13: s = "<" + std::move(s); s = std::move(s) + '>'; break;
+        case 14: std::erase(s, c); break;
+        default: s.resize_and_overwrite(s.size() + 3, [&](char* a, size_t n) { a[n - 3] = c; a[n - 2] = '='; return n - 1; }); break;
+        }
+        if (s.size() > 300) { s.erase(20); }
+        if (s.c_str()[s.size()] != '\0') { std::println("no end"); }
+        for (char d : s) { h = (h ^ uint64_t(uint8_t(d))) * 1099511628211; }
+        h = (h ^ uint64_t(s.size())) * 1099511628211;
+    }
+    std::println("{} {}", h, s);
+    return 0;
+}

@@ -581,6 +581,12 @@ private:
   static Decl *firstMemberFunction(const RecordDecl *C, llvm::StringRef Name);
   /// Whether memberOverloads finds anything.
   static bool hasMemberFunction(const RecordDecl *C, llvm::StringRef Name);
+  /// The name in std of the class, or of the template it is an instance
+  /// of; empty for a class of another module.
+  static llvm::StringRef nameInStd(const RecordDecl *R);
+  /// What to write for a member of a class of std that C++'s has and
+  /// Kern's does not, for the end of an error; empty mostly.
+  static std::string insteadOfMember(const RecordDecl *R, llvm::StringRef Name);
   /// For F, chosen for a call that names it in Naming: the class and the
   /// access its name has there. A using-declaration on the way gives its
   /// own (spec §5.7); otherwise F's class and F's access.

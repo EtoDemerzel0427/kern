@@ -1,0 +1,26 @@
+// Random searches with every function std::string has for it, each with and
+// without a place to begin: the same C++ program with libc++ prints the same.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --match-full-lines
+// CHECK: 16987028062115256052
+import std;
+std::string p(std::optional<size_t> x) { return x ? std::to_string(*x) : "-"; }
+int32_t main() {
+    uint64_t x = 88172645463325252;
+    auto next = [&](uint64_t n) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x % n; };
+    uint64_t h = 1469598103934665603;
+    auto add = [&](std::optional<size_t> r) { h = (h ^ (r ? uint64_t(*r) + 1 : 0)) * 1099511628211; };
+    for (int32_t i = 0; i < 50000; i += 1) {
+        std::string s{};
+        std::string t{};
+        size_t n = size_t(next(12)); size_t m = size_t(next(4)); size_t f = size_t(next(14));
+        for (size_t k = 0; k < n; k += 1) { s += char(uint8_t(97 + next(3))); }
+        for (size_t k = 0; k < m; k += 1) { t += char(uint8_t(97 + next(3))); }
+        char c = char(uint8_t(97 + next(4)));
+        add(s.find(t, f)); add(s.find(t)); add(s.rfind(t, f)); add(s.rfind(t)); add(s.find(c, f)); add(s.rfind(c, f)); add(s.rfind(c));
+        add(s.find_first_of(t, f)); add(s.find_first_not_of(t, f)); add(s.find_last_of(t, f)); add(s.find_last_not_of(t, f)); add(s.find_last_of(t)); add(s.find_last_not_of(t));
+        add(s.find_first_not_of(c, f)); add(s.find_last_not_of(c, f)); add(s.find_last_not_of(c));
+    }
+    std::println("{}", h);
+    return 0;
+}

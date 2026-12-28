@@ -2,13 +2,14 @@
 
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
+#include "basic/LibraryNames.h"
 #include "lex/Lexer.h"
 #include "llvm/ADT/APFloat.h"
-#include "llvm/Support/Error.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/SaveAndRestore.h"
 
@@ -346,6 +347,20 @@ bool Sema::checkCopyOrMove(QualType T, InitSource Source, ConversionSite Site,
   // is asked there.
   return Site == ConversionSite::Initialization ||
          checkDestroy(T, Loc, Range);
+}
+
+llvm::StringRef Sema::nameInStd(const RecordDecl *R) {
+  const Decl *D = R;
+  if (const TemplateDecl *Template = R->getTemplate())
+    D = Template;
+  if (!D->getModule() || D->getModule()->getNamespace() != "std")
+    return {};
+  return R->getTemplate() ? R->getTemplate()->getName() : R->getName();
+}
+
+std::string Sema::insteadOfMember(const RecordDecl *R, llvm::StringRef Name) {
+  llvm::StringRef Class = nameInStd(R);
+  return Class.empty() ? std::string() : insteadOfStdMember(Class, Name);
 }
 
 llvm::StringRef Sema::stdTemplateName(QualType T) const {
@@ -1545,7 +1560,8 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
                                  "called");
     else
       error(E->getNameLoc(), "'" + R->getName() + "' has no member named '" +
-                                 E->getName() + "'");
+                                 E->getName() + "'" +
+                                 insteadOfMember(R, E->getName()));
     note(R->getNameLoc(), "'" + R->getName() + "' is defined here");
     return false;
   }
