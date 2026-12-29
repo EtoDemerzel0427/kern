@@ -1,0 +1,33 @@
+import std;
+import lib;
+import mid;
+
+struct Triangle : lib::Shape {
+    int32_t corners() const override { return 3; }
+};
+
+int32_t main() {
+    using lib::Traits;
+    std::println("{} {} {} {}", Traits<char>::size, Traits<int64_t>::bytes,
+                 static_cast<int32_t>(Traits<char>::mode), Traits<bool>::size);
+    std::println("{} {}", static_cast<int32_t>(Traits<char>::Next::Kind::a), lib::rank<char>);
+    std::println("{} {} {}", lib::Pick<int32_t>::of(), lib::Pick<char*>::of(), lib::Pick<int16_t>::of());
+    lib::Box<int32_t> box{8};
+    std::println("{} {} {} {}", box.get(), box.with(), box.as<int64_t>(), box.item().n);
+    std::println("{} {}", peek(box), lib::choose(2));
+    std::println("{} {}", lib::defaults(1), lib::made(4).sum());
+    std::println("{} {} {}", lib::adder(1, 2), lib::table[2], lib::count(1, 'a', 2.0, box));
+    std::println("{} {}", lib::valued<4>(), mid::total);
+    mid::Holder h = mid::make();
+    std::println("{} {} {} {}", h.box.get(), h.pair.second.sum(), h.kind, mid::both(1));
+    lib::Square square{3};
+    Triangle triangle;
+    const lib::Shape& shape = square;
+    std::println("{} {} {} {}", shape.area(), shape.corners(), triangle.area(), triangle.id() + lib::Shape::made);
+    lib::Word word{.i = 6};
+    std::println("{} {} {}", word.i, lib::origin.first, mid::choose(2.5));
+    std::println("{} {} {} {} {}", *lib::pointer, lib::element, *lib::held, *lib::slot, *lib::local);
+    std::println("{} {} {} {}", lib::Behind::get(), lib::follow<lib::links[0]>(), lib::Third::get(), *mid::passed);
+    static_assert(base::Vec{} == base::Vec{});
+    return (base::Vec{} + base::Vec{}).sum() - 18;
+}

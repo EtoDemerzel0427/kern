@@ -1,0 +1,22 @@
+import std;
+import base;
+
+export struct Shape {
+    virtual ~Shape() = default;
+    virtual int32_t area() const { return 1; }
+    virtual int32_t corners() const = 0;
+    static constinit int32_t made = 0;
+    int32_t id() const { return id_; }
+protected:
+    int32_t id_ = helper(3);
+};
+export struct Square : Shape {
+    Square(int32_t side) : side_{side} {}
+    int32_t area() const override { return side_ * side_; }
+    int32_t corners() const override { return 4; }
+private:
+    int32_t side_;
+};
+export union Word { int32_t i; float f; };
+export struct Pair { base::Count first; [[no_unique_address]] base::Vec second; };
+export constexpr Pair origin{.first = 2};

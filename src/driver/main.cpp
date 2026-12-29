@@ -263,7 +263,11 @@ int main(int argc, char **argv) {
                             (NoStrictAliasing ? "-no-strict-aliasing" : "") +
                             (PoisonEnded ? "-poison-ended" : "") +
                             (NoLTO && OptLevel > 0 ? "-no-lto" : ""),
-                        getCompilerID(argv[0]),
+                        // A constraint that cannot be computed within the
+                        // limits does not hold.
+                        getCompilerID(argv[0]) + "-steps-" +
+                            std::to_string(ConstexprSteps) + "-depth-" +
+                            std::to_string(ConstexprDepth),
                         /*Bitcode=*/OptLevel > 0 && !NoLTO);
   if (StdDir.empty()) {
     llvm::SmallString<128> Dir(
@@ -299,6 +303,19 @@ int main(int argc, char **argv) {
   std::string Error;
   if (!kern::createHostTargetMachine(OptLevel, Error))
     return fail(Error);
+
+  // "kernc main.kn -o main.kn" must not cost anybody their program.
+  if (!DumpKIR && !OutputFile.empty()) {
+    if (Program.isSource(OutputFile))
+      return fail("the output file '" + OutputFile +
+                  "' is one of the source files");
+    if (llvm::sys::fs::is_directory(OutputFile))
+      return fail("the output file '" + OutputFile + "' is a directory");
+    llvm::StringRef Dir = llvm::sys::path::parent_path(OutputFile);
+    if (!Dir.empty() && !llvm::sys::fs::is_directory(Dir))
+      return fail("the output file '" + OutputFile +
+                  "' cannot be written: there is no directory '" + Dir + "'");
+  }
 
   std::vector<kern::Compilation::Unit> Units = Program.getUnits();
   if (CompileOnly && Units.size() > 1)

@@ -1,0 +1,114 @@
+// The build cache (spec §2.4): what else is part of the key, and builds at
+// the same time.
+
+// RUN: rm -rf %t && mkdir -p %t/src/m
+// RUN: split-file %s %t/files
+
+// Declared and not defined is an error where it is used, also when only the
+// definition went away and the module that uses it did not change.
+// RUN: cp %t/files/main.kn %t/src/main.kn && cp %t/files/defined.kn %t/src/m/m.kn
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -o %t/a && %t/a
+// RUN: cp %t/files/undefined.kn %t/src/m/m.kn
+// RUN: not %plain_kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=UNDEFINED
+// UNDEFINED: main.kn:3:25: error: 'm::f' is used but never defined
+
+// A pure virtual function may have a definition, for calls that name it.
+// RUN: mkdir -p %t/pure/m && cp %t/files/pure-main.kn %t/pure/main.kn
+// RUN: cp %t/files/pure-defined.kn %t/pure/m/m.kn
+// RUN: %plain_kernc %t/pure --cache-dir %t/cache-pure -o %t/a && %t/a
+// RUN: cp %t/files/pure.kn %t/pure/m/m.kn
+// RUN: not %plain_kernc %t/pure --cache-dir %t/cache-pure -o %t/a 2>&1 | FileCheck %s --check-prefix=PURE
+// PURE: main.kn:4:44: error: 'm::Shape::area' is used but never defined
+
+// How far computations may go decides whether a constraint holds.
+// RUN: cp %t/files/limit.kn %t/src/m/m.kn
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -o %t/a && %t/a
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -fconstexpr-steps=100 -o %t/a && not %t/a
+
+// A module can be called '_root': the root module has a name in the cache
+// that is not one of a module.
+// RUN: mkdir -p %t/named/_root
+// RUN: cp %t/files/defined.kn %t/named/_root/m.kn && cp %t/files/named.kn %t/named/main.kn
+// RUN: %plain_kernc %t/named --cache-dir %t/cache-named -o %t/a && %t/a
+// RUN: %plain_kernc %t/named --cache-dir %t/cache-named -v -o %t/a 2>&1 | FileCheck %s --check-prefix=NAMED
+// NAMED:      up to date _root
+// NAMED-NEXT: up to date (root)
+
+// Two builds do not use a cache at the same time: the second waits.
+// RUN: "%python" %S/Inputs/locked-cache.py %t/cache/O0/lock %plain_kernc %t/src --cache-dir %t/cache -o %t/a 2>&1 | FileCheck %s --check-prefix=WAIT
+// WAIT:      kernc: waiting for another build that uses '{{.*}}cache'
+// WAIT-NEXT: done, exit code 0
+
+// A directory is found by its name as it is written, also where the file
+// system does not tell capital and small letters apart.
+// RUN: cp %t/files/capital.kn %t/src/main.kn
+// RUN: not %plain_kernc %t/src -o %t/a 2>&1 | FileCheck %s --check-prefix=CAPITAL
+// CAPITAL: main.kn:1:8: error: module 'M' not found: the directory is called 'm', and capital and small letters differ
+
+// An extern "C" function has one definition. Said also when neither module
+// has changed since it was compiled for another program.
+// RUN: mkdir -p %t/twice/a %t/twice/b
+// RUN: cp %t/files/one.kn %t/twice/a/a.kn && cp %t/files/one.kn %t/twice/b/b.kn
+// RUN: cp %t/files/uses-a.kn %t/twice/main.kn && %plain_kernc %t/twice --cache-dir %t/cache-twice -o %t/a
+// RUN: cp %t/files/uses-b.kn %t/twice/main.kn && %plain_kernc %t/twice --cache-dir %t/cache-twice -o %t/a
+// RUN: cp %t/files/uses-both.kn %t/twice/main.kn
+// RUN: not %plain_kernc %t/twice --cache-dir %t/cache-twice -o %t/a 2>&1 | FileCheck %s --check-prefix=TWICE
+// TWICE: b/b.kn:1:20: error: 'shared' is defined 'extern "C"' in module 'a' too; it is one function, known to the linker by its name alone
+// TWICE: a/a.kn:1:20: note: the other definition is here
+
+//--- main.kn
+import m;
+
+int32_t main() { return m::f() - 1; }
+//--- named.kn
+import _root;
+
+int32_t main() { return _root::f() - 1; }
+//--- defined.kn
+export int32_t f();
+int32_t f() { return 1; }
+//--- undefined.kn
+export int32_t f();
+//--- pure-main.kn
+import m;
+
+struct Square : m::Shape {
+    int32_t area() const override { return Shape::area(); }
+};
+int32_t main() { return Square{}.area() - 1; }
+//--- pure-defined.kn
+export struct Shape { virtual int32_t area() const = 0; };
+int32_t Shape::area() const { return 1; }
+//--- pure.kn
+export struct Shape { virtual int32_t area() const = 0; };
+//--- limit.kn
+constexpr int32_t slow() {
+    int32_t n = 0;
+    for (int32_t i = 0; i < 1000; ++i) n = i;
+    return 1;
+}
+template <int32_t N> struct Box {};
+template <typename T> concept quick = requires { Box<slow()>{}; };
+export int32_t f() {
+    if constexpr (quick<int32_t>) return 1; else return 2;
+}
+//--- capital.kn
+import M;
+
+int32_t main() { return M::f(); }
+//--- one.kn
+extern "C" int32_t shared() { return 1; }
+export int32_t f() { return shared(); }
+//--- uses-a.kn
+import a;
+
+int32_t main() { return a::f(); }
+//--- uses-b.kn
+import b;
+
+int32_t main() { return b::f(); }
+//--- uses-both.kn
+import a;
+import b;
+
+int32_t main() { return a::f() + b::f(); }

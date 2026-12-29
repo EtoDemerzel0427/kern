@@ -16,7 +16,7 @@
 // REACH-NEXT:   needs: Token
 // REACH-NOT:  needs: {{.*}}Private
 // REACH-NOT:  needs: {{.*}}helper
-// RUN: FileCheck %s --check-prefix=USES --input-file %t/O*/_root.stamp
+// RUN: FileCheck %s --check-prefix=USES --input-file %t/O*/+root.stamp
 // USES:     use {{[0-9a-f]+}} init Config
 // USES-NEXT: use (none) init import:
 // USES-NEXT: use (none) reach import:

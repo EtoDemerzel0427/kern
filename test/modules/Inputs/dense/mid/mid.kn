@@ -1,0 +1,17 @@
+import std;
+export import base;
+import lib;
+
+// Passes lib on in its own types and constants.
+export using Boxed = lib::Box<int16_t>;
+export struct Holder {
+    Boxed box{5};
+    lib::Pair pair;
+    int32_t kind = static_cast<int32_t>(lib::Traits<char>::Kind::a);
+};
+export constexpr int32_t total = lib::Traits<double>::size + lib::rank<int32_t> + lib::table[1];
+export Holder make() { return Holder{}; }
+export using lib::choose;
+namespace b = base;
+export template <typename T> int32_t both(T x) { return lib::fits(x) + b::scaled(2); }
+export constexpr const int32_t* passed = lib::pointer;

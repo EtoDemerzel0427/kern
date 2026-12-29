@@ -93,6 +93,12 @@ public:
   /// Where the names the code depends on are written down (spec §2.4).
   /// Null if nobody wants to know.
   Dependencies *Deps = nullptr;
+  /// Writes down that the code being checked looked Name up at the
+  /// namespace scope of M. Name must outlive the compilation.
+  void noteName(const ModuleDecl *M, llvm::StringRef Name) const {
+    if (CurUses)
+      CurUses->addName(M, Name);
+  }
 
   /// Called with each function whose body has been checked, right after,
   /// as long as the program has had no errors. Code is what the body does;
@@ -1915,12 +1921,6 @@ private:
   void reportInstantiationDepth(const TemplateDecl *T, llvm::SMLoc Loc);
   bool enterInstantiation(const TemplateDecl *T, const Decl *D,
                           llvm::SMLoc Loc);
-  /// Writes down that the code being checked looked Name up at the
-  /// namespace scope of M. Name must outlive the compilation.
-  void noteName(const ModuleDecl *M, llvm::StringRef Name) const {
-    if (CurUses)
-      CurUses->addName(M, Name);
-  }
   void noteInstance(const Decl *D) const {
     if (CurUses)
       CurUses->addInstance(D);

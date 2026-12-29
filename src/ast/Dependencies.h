@@ -65,7 +65,8 @@ struct UseSet {
 
   /// In the order they were first looked up.
   llvm::SmallVector<Name, 4> Names;
-  /// Classes and functions made from templates.
+  /// Classes and functions made from templates, and static members of such
+  /// classes, which are worked out one by one.
   llvm::SmallVector<const Decl *, 2> Instances;
   /// Classes made from templates that are only named.
   llvm::SmallVector<const Decl *, 2> Named;

@@ -859,6 +859,8 @@ Value Lowerer::Impl::emitSourceLocation(llvm::SMLoc At, QualType PlaceTy) {
   // Inside default code: where it is used.
   bool AtUse = CurSite.Loc.isValid();
   llvm::SMLoc Loc = AtUse ? CurSite.Loc : At;
+  if (OnPlace)
+    OnPlace(Loc);
   std::string Function =
       AtUse ? sourceFunctionName(CurSite.Fn, CurSite.Implicit)
             : sourceFunctionName(CurDecl, nullptr);
@@ -1043,7 +1045,7 @@ Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
 }
 
 kern::Lowerer::Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM)
-    : P(std::make_unique<Impl>(Ctx, SM)) {}
+    : P(std::make_unique<Impl>(Ctx, SM, OnPlace)) {}
 
 void kern::Lowerer::setUseSite(llvm::SMLoc Loc, const FunctionDecl *Fn,
                                const RecordDecl *Implicit) {

@@ -1,0 +1,26 @@
+import std;
+
+// A template, made in the module that uses it.
+export template <typename T> uint32_t made(T) {
+    return std::source_location::current().line();
+}
+// A call in one: the place is the default argument's use.
+export template <typename T> uint32_t passed(T) { return m::line(); }
+export uint32_t line(std::source_location at = std::source_location::current()) {
+    return at.line();
+}
+// Run while compiling.
+export constexpr uint32_t run() { return std::source_location::current().line(); }
+// A constant, and the code of a lambda in one.
+export constexpr uint32_t constant = std::source_location::current().line();
+export constexpr auto lambda = [] { return std::source_location::current().line(); };
+// Members of a class made from a template, and a static one.
+export template <typename T> struct Box {
+    T v;
+    uint32_t get() const {
+        return std::source_location::current().line();
+    }
+    static constexpr uint32_t at = std::source_location::current().line();
+};
+// Not made anywhere else.
+export uint32_t plain() { return std::source_location::current().line(); }

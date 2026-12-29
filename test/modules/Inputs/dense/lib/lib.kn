@@ -1,0 +1,55 @@
+import std;
+import base;
+
+constexpr int32_t step() { return base::scaled(1); }
+int32_t helper(int32_t x) { return x + 1; }
+int32_t helper(int64_t x) { return static_cast<int32_t>(x) + 2; }
+
+// Constants of a class made from a template, worked out one by one.
+export template <typename T> struct Traits {
+    static constexpr int32_t size = step();
+    static constexpr size_t bytes = sizeof(T);
+    static constexpr base::Mode mode = base::Mode::fast;
+    enum class Kind : int32_t { a = step(), b = 9 };
+    using Next = Traits<T*>;
+};
+export template <typename T> constexpr int32_t rank = step() + 1;
+template <> struct Traits<bool> {
+    static constexpr int32_t size = base::twice(4);
+};
+
+// A partial specialization, and one with a constraint.
+export template <typename T> struct Pick { static int32_t of() { return 1; } };
+template <typename T> struct Pick<T*> { static int32_t of() { return helper(2); } };
+template <base::small T> requires (sizeof(T) == 2) struct Pick<T> {
+    static int32_t of() { return 20; }
+};
+
+export template <typename T> class Box {
+public:
+    Box(T v) : value_{v} {}
+    T get() const { return value_; }
+    int32_t with(int32_t more = step()) const { return helper(more); }
+    template <typename U> U as() const { return static_cast<U>(value_) + U{1}; }
+    struct Item { int32_t n = helper(4); };
+    Item item() const { return Item{}; }
+    friend int32_t peek(const Box& b) { return static_cast<int32_t>(b.value_) + step(); }
+private:
+    T value_;
+    base::Vec at_;
+};
+
+export int32_t choose(int32_t x) { return x; }
+export int32_t choose(double x) { return static_cast<int32_t>(x) + 1; }
+export int32_t defaults(int32_t a, int32_t b = helper(int64_t{5}), base::Vec v = base::Vec{}) {
+    return a + b + v.sum();
+}
+auto deduced(int32_t x) { return base::Vec{x, x}; }
+export template <typename T> auto made(T x) { return deduced(static_cast<int32_t>(x)); }
+export constexpr auto adder = [](int32_t a, int32_t b) { return a + b + step(); };
+export constexpr std::array<int32_t, 3> table = {1, step(), base::twice(5)};
+export template <typename T> int32_t fits(T) {
+    if constexpr (base::small<T>) return helper(1); else return helper(int64_t{1});
+}
+export template <typename... Ts> int32_t count(const Ts&... xs) { return (0 + ... + fits(xs)); }
+export template <int32_t N> int32_t valued() { return N * base::unit; }

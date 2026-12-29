@@ -2,10 +2,13 @@
 #define KERN_AST_INTERFACE_H
 
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/SMLoc.h"
+#include <string>
 #include <utility>
 #include <vector>
-#include <string>
 
 namespace kern {
 
@@ -35,6 +38,31 @@ using CodeFn = llvm::function_ref<bool(
     const FunctionDecl *, std::string &Text,
     std::vector<const FunctionDecl *> &Callees)>;
 
+/// A place in the source as a program shows it: "geom/area.kn:3:7".
+using PlaceFn = llvm::function_ref<std::string(llvm::SMLoc)>;
+
+/// The declarations of a module at namespace scope, by where they are
+/// written.
+class DeclIndex {
+public:
+  explicit DeclIndex(const ModuleDecl &M);
+  /// "at:where" for a place inside a declaration that belongs to the name
+  /// 'where': the name whose hash changes when the place may have moved
+  /// (Interface::Hashes). "at:" alone stands for the whole module.
+  llvm::StringRef nameOf(llvm::SMLoc Loc) const;
+
+  using Ranges = llvm::SmallVector<llvm::SMRange, 1>;
+  /// For each such name its declarations, in the order of the files and
+  /// within a file as they are written.
+  const llvm::StringMap<Ranges> &byName() const { return ByName; }
+
+private:
+  llvm::StringMap<Ranges> ByName;
+  /// By address, for nameOf. Which of two files comes first differs from
+  /// run to run, so this order must not show in any result.
+  std::vector<std::pair<llvm::SMRange, llvm::StringRef>> ByAddress;
+};
+
 /// Works out the interface of a module that has been checked.
 ///
 /// What a name stands for is what semantic analysis made of its
@@ -56,11 +84,15 @@ using CodeFn = llvm::function_ref<bool(
 /// run in the module that calls or creates the object. A name of another
 /// module that is reached this way counts with its hash there.
 ///
+/// Where a declaration is written has a hash of its own, "at:name". Code
+/// that another module makes or runs may have a place in it: a template
+/// whose v[i] says where it is when i is out of range.
+///
 /// So an edit to a function body changes nothing here, an edit to one
 /// function's signature changes the hash of that name alone, and an edit
 /// to a class changes the hash of every name that leads to it.
 Interface getInterface(const ModuleDecl &M, const Dependencies &Deps,
-                       ForeignHashFn Foreign, CodeFn Code);
+                       ForeignHashFn Foreign, CodeFn Code, PlaceFn Place);
 
 } // namespace kern
 

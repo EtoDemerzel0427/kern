@@ -1,0 +1,5 @@
+import std;
+import m;
+export uint32_t get() {
+    return m::Box<int32_t>::at;
+}

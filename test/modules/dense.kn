@@ -1,0 +1,32 @@
+// A program that uses most of what one module can take from another, and
+// edits of it: after each, building with the cache gives the same object
+// files, or the same errors, as building from scratch (spec §2.4). By hand,
+// with all edits, or for all programs of this directory:
+//   utils/incremental.py -j8 --edits 1000 test/modules/Inputs/dense
+
+// RUN: %kernc %S/Inputs/dense -o %t && %t | FileCheck %s
+// CHECK:      3 8 6 8
+// CHECK-NEXT: 3 4
+// CHECK-NEXT: 1 3 20
+// CHECK-NEXT: 8 4 9 5
+// CHECK-NEXT: 11 2
+// CHECK-NEXT: 17 8
+// CHECK-NEXT: 6 10 9
+// CHECK-NEXT: 12 10
+// CHECK-NEXT: 5 9 3 8
+// CHECK-NEXT: 9 4 1 4
+// CHECK-NEXT: 6 2 3
+// CHECK-NEXT: 4 2 7 8 9
+// CHECK-NEXT: 5 7 6 4
+
+// The first value of an object the root module only has the address of, as a
+// template argument or from a function: it is in the root's object file too.
+// RUN: rm -rf %t.dir && mkdir %t.dir && cp -R %S/Inputs/dense %t.dir/src
+// RUN: %kernc %t.dir/src --cache-dir %t.dir/cache -o %t.dir/a
+// RUN: sed -i.bak -e 's/behind = 5/behind = 15/' -e 's/kept = 9/kept = 19/' %t.dir/src/lib/addresses.kn
+// RUN: %kernc %t.dir/src --cache-dir %t.dir/cache -o %t.dir/a && %t.dir/a | FileCheck %s --check-prefix=ADDRESS
+// ADDRESS:      4 2 7 8 19
+// ADDRESS-NEXT: 15 7 6 4
+
+// RUN: "%python" %S/../../utils/incremental.py --kernc %plain_path -j2 --edits 24 %S/Inputs/dense | FileCheck %s --check-prefix=EDITS
+// EDITS: 1 programs, 24 edits, {{.*}} 0 wrong

@@ -47,8 +47,10 @@ bool hasTrivialAssignment(const RecordDecl *R);
 
 class Lowerer::Impl {
 public:
-  Impl(ASTContext &Ctx, const llvm::SourceMgr &SM)
-      : Ctx(Ctx), SM(SM), Bool(Ctx.getBoolType()), Int32(Ctx.getInt32Type()),
+  Impl(ASTContext &Ctx, const llvm::SourceMgr &SM,
+       const std::function<void(llvm::SMLoc)> &OnPlace)
+      : Ctx(Ctx), SM(SM), OnPlace(OnPlace), Bool(Ctx.getBoolType()),
+        Int32(Ctx.getInt32Type()),
         Int64(Ctx.getBuiltinType(BuiltinTypeKind::Int64)) {}
 
   /// The use of default code being lowered, as Sema::UseSite: where
@@ -529,6 +531,7 @@ private:
 
   ASTContext &Ctx;
   const llvm::SourceMgr &SM;
+  const std::function<void(llvm::SMLoc)> &OnPlace;
   kir::Builder B;
   QualType Bool, Int32, Int64;
 

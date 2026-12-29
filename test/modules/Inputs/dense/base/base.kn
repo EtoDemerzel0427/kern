@@ -1,0 +1,18 @@
+import std;
+
+// What the other modules get only through lib.
+export constexpr int32_t unit = 3;
+export constexpr int32_t scaled(int32_t x) { return x * unit; }
+constexpr int32_t hidden = 7;
+constexpr int32_t secret(int32_t x) { return x + hidden; }
+export template <typename T> constexpr T twice(T x) { return x + x; }
+export template <typename T> concept small = sizeof(T) <= 8;
+export enum class Mode : int32_t { slow = 1, fast = scaled(2) };
+export struct Vec {
+    int32_t x = 1;
+    int32_t y = secret(1);
+    bool operator==(const Vec& o) const = default;
+    int32_t sum() const { return x + y; }
+};
+export Vec operator+(const Vec& a, const Vec& b) { return Vec{a.x + b.x, a.y + b.y}; }
+export using Count = int32_t;

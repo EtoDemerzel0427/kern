@@ -3,6 +3,7 @@
 
 #include "ast/Decl.h"
 #include "ast/Dependencies.h"
+#include "ast/Interface.h"
 #include "kir/Interp.h"
 #include "kir/KIR.h"
 #include "lex/Token.h"
@@ -112,10 +113,13 @@ public:
   };
   const Times &getTimes() const { return Timings; }
 
+  /// Whether a file is one of the source files that were read.
+  bool isSource(llvm::StringRef Path) const;
+
   /// Creates the directory the object file of a cached module goes to.
   /// The cache appears on disk only once there is something to put in it:
   /// compiling a single file leaves nothing behind.
-  std::error_code createCacheDir() const;
+  std::error_code createCacheDir();
   /// Where ThinLTO keeps the object file of each module between builds;
   /// empty if there is no cache.
   std::string ltoCacheDir() const;
@@ -138,6 +142,8 @@ private:
     llvm::StringSet<> TemplateNames;
     /// The source files, as buffers of the SourceMgr.
     std::vector<unsigned> Buffers;
+    /// Which declaration a place is in, made when first asked for.
+    std::unique_ptr<DeclIndex> Places;
     /// Whether the module has a syntax tree yet.
     bool Parsed = false;
     bool Cached = false;
@@ -162,6 +168,8 @@ private:
       std::string Name;
       /// How a call passes the arguments and gets the result.
       std::string Convention;
+      /// Whether the module has the code of it.
+      bool Defined;
       /// Invalid if the module has not been parsed.
       llvm::SMLoc Loc;
     };
@@ -182,6 +190,14 @@ private:
   /// Reports the extern "C" functions that two modules declare in ways that
   /// cannot both be right.
   void checkExternC();
+  /// Writes down that the code being checked has a place in the source in
+  /// it: what the module of that place moves around matters to it.
+  void notePlace(const Sema &S, llvm::SMLoc Loc);
+  /// Waits until no other build uses the cache, and keeps others out until
+  /// this one is done. Without that, one could write the object file and
+  /// the other the stamp next to it, or link the object files of two
+  /// versions of the program.
+  void lockCache();
   /// Decides whether the cached object file of a module can be used
   /// again, loading the modules its stamp says it imports on the way.
   bool isUpToDate(llvm::StringRef Namespace);
@@ -197,6 +213,10 @@ private:
   /// "<cache>/<config>/<module>" + Extension.
   std::string cachePath(llvm::StringRef Namespace,
                         llvm::StringRef Extension) const;
+  /// How the directory of a module is really written, if only in capital
+  /// and small letters it is not as in the import: a file system that does
+  /// not tell them apart finds "geom" for "Geom". Empty if it is the same.
+  std::string otherSpelling(llvm::StringRef Namespace) const;
   /// The .kn files directly in Dir, sorted by name.
   static llvm::ErrorOr<std::vector<std::string>>
   listSources(llvm::StringRef Dir);
@@ -231,6 +251,8 @@ private:
   /// Such a root is not cached: a directory may hold many of them.
   bool RootIsFile = false;
   std::string CacheDir, CacheConfig, CompilerID;
+  /// The file that is locked while the cache is in use; -1 if it is not.
+  int CacheLock = -1;
   /// What a module's compiled form is called in the cache.
   const char *ObjectExtension = ".o";
   /// By namespace: "net::http". The root module is "".

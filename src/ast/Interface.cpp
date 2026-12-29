@@ -2,8 +2,8 @@
 
 #include "ast/Decl.h"
 #include "ast/Dependencies.h"
-#include "ast/Mangle.h"
 #include "ast/Expr.h"
+#include "ast/Mangle.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "basic/Diagnostic.h"
@@ -19,6 +19,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
+#include <functional>
 
 using namespace kern;
 using llvm::dyn_cast;
@@ -33,8 +34,9 @@ namespace {
 class InterfaceWriter {
 public:
   InterfaceWriter(const ModuleDecl &M, const Dependencies &Deps,
-                  ForeignHashFn Foreign, CodeFn Code)
-      : M(M), Deps(Deps), Foreign(Foreign), Code(Code) {}
+                  ForeignHashFn Foreign, CodeFn Code, PlaceFn Place)
+      : M(M), Deps(Deps), Foreign(Foreign), Code(Code), Place(Place), Decls(M) {
+  }
 
   Interface run() {
     std::vector<llvm::StringRef> Names;
@@ -52,6 +54,11 @@ public:
       if (HasBodies)
         addHash(Run, "run:" + Name.str(), Out);
     }
+    std::vector<llvm::StringRef> Sorted(Decls.byName().keys().begin(),
+                                        Decls.byName().keys().end());
+    std::sort(Sorted.begin(), Sorted.end());
+    for (llvm::StringRef Name : Sorted)
+      addHash(placeNode(Name), Name.str(), Out);
     if (unsigned Passed = importsNode(); !Nodes[Passed].Content.empty())
       addHash(Passed, "import:", Out);
     return Out;
@@ -146,6 +153,8 @@ private:
     // Sema::noteRun.
     if (Name.starts_with("run:"))
       return runNode(Name.drop_front(4)).first;
+    if (Name.starts_with("at:"))
+      return placeNode(Name);
     auto [N, New] = getNode(("name " + Name).str(), Name.str());
     if (!New)
       return N;
@@ -201,6 +210,32 @@ private:
       Text = "(none)\n";
     Nodes[N].Content = std::move(Text);
     Nodes[N].Edges = std::move(Edges);
+    return N;
+  }
+
+  /// Where the declarations of a name are written, and their text as it is
+  /// laid out: what the places inside them depend on.
+  unsigned placeNode(llvm::StringRef Name) {
+    auto [N, New] = getNode(Name.str(), Name.str());
+    if (!New)
+      return N;
+    auto Add = [&](llvm::SMRange Range) {
+      llvm::StringRef Text(Range.Start.getPointer(),
+                           Range.End.getPointer() - Range.Start.getPointer());
+      Nodes[N].Content +=
+          "at " + Place(Range.Start) + " " +
+          llvm::toHex(llvm::BLAKE3::hash<16>(llvm::arrayRefFromStringRef(Text)),
+                      /*LowerCase=*/true) +
+          "\n";
+    };
+    if (Name == "at:") {
+      for (const TranslationUnit *TU : M.getFiles())
+        Add(TU->getExtent());
+    } else {
+      if (auto It = Decls.byName().find(Name); It != Decls.byName().end())
+        for (llvm::SMRange Range : It->second)
+          Add(Range);
+    }
     return N;
   }
 
@@ -331,9 +366,52 @@ private:
       addType(Outer->getType(), Edges);
     else
       Edges.push_back(nameNode(T->getModule(), T->getName()));
-    for (const TemplateArg &Arg : D->getTemplateArgs())
+    addArguments(D, Edges);
+  }
+
+  void addArguments(const Decl *D, std::vector<unsigned> &Edges) {
+    for (const TemplateArg &Arg : D->getTemplateArgs()) {
       if (dependsOnType(Arg))
         addType(Arg.Ty, Edges);
+      // The value itself is in the name of the instance; what it points
+      // at is not.
+      if (Arg.IsValue && Arg.Other) {
+        std::string InName;
+        appendValue(Arg.Other->Value, InName, Edges);
+      }
+    }
+  }
+
+  /// A variable whose address is in a value. Whoever has the address can
+  /// make the variable, first value and all, in its own object file, so it
+  /// depends on more than which variable it is.
+  unsigned variableNode(const VarDecl *V) {
+    const RecordDecl *R = V->getParentClass();
+    if (!R)
+      return nameNode(V->getModule(), V->getName());
+    if (R->isInstantiated())
+      return instanceNode(V);
+    R = outermost(R);
+    return nameNode(R->getModule(),
+                    R->isSpecialization() ? R->getSpecOwner() : R->getName());
+  }
+
+  /// The same for a static local variable.
+  unsigned staticNode(const StaticLocalRef &S) {
+    std::string Name = getSymbolName(S);
+    auto [N, New] = getNode("static " + Name, Name);
+    if (!New)
+      return N;
+    std::string Text = "static " + typeText(S.Ty);
+    std::vector<unsigned> Edges;
+    addType(S.Ty, Edges);
+    if (S.Init) {
+      Text += " = ";
+      appendValue(S.Init, Text, Edges);
+    }
+    Nodes[N].Content = Text + "\n";
+    Nodes[N].Edges = std::move(Edges);
+    return N;
   }
 
   /// A class made from a template, for code that only names it: what is in it
@@ -356,8 +434,20 @@ private:
 
   /// A class or function made from a template: the template, the
   /// arguments, and what its code looked up. Also a class declared inside
-  /// such a class, which is made apart from it.
+  /// such a class, which is made apart from it, and a static member of one.
   unsigned instanceNode(const Decl *D) {
+    if (const auto *V = dyn_cast<VarDecl>(D)) {
+      std::string Name = getSymbolName(V);
+      auto [N, New] = getNode("inst " + Name, Name);
+      if (New) {
+        std::vector<unsigned> Edges = {instanceNode(V->getParentClass())};
+        if (V->getType())
+          addType(V->getType(), Edges);
+        addUses(Deps.find(V), Edges);
+        Nodes[N].Edges = std::move(Edges);
+      }
+      return N;
+    }
     const auto *R = dyn_cast<RecordDecl>(D);
     const auto *F = dyn_cast<FunctionDecl>(D);
     // A specialization is a class of the module it is written in.
@@ -378,9 +468,7 @@ private:
     // of the class.
     if (F && F->getParent()) {
       addHeld(F->getParent()->getType(), Edges);
-      for (const TemplateArg &Arg : F->getTemplateArgs())
-        if (dependsOnType(Arg))
-          addType(Arg.Ty, Edges);
+      addArguments(F, Edges);
     } else if (R && !R->getTemplate()) {
       Edges.push_back(instanceNode(R->getParentClass()));
     } else if (R) {
@@ -664,6 +752,7 @@ private:
                                   (V->Temporary ? ".temporary" : "")
                             : getSymbolName(*V->Static));
       Path();
+      Edges.push_back(V->Var ? variableNode(V->Var) : staticNode(*V->Static));
       return;
     case ConstValue::Object:
       Text += "&(";
@@ -771,11 +860,16 @@ private:
     if (F->isFinal())
       Text += " final";
     if (F->isPure())
-      Text += " = 0";
+      Text += F->getDefinition() ? " = 0 [defined]" : " = 0";
     if (F->isDeleted())
       Text += " = delete";
     else if (F->isDefaulted())
       Text += " = default";
+    // Using it is an error then (Sema::reportUsedWithoutBody).
+    if (!F->getDefinition() && !F->isExternC() && !F->isDeleted() &&
+        !F->isDefaulted() && !F->isImplicit() && !F->isPure() &&
+        !F->isInstantiated())
+      Text += " [not defined]";
     if (F->isVirtual())
       Text += " [vtable " + std::to_string(F->getVTableIndex()) + "]";
     Text += '\n';
@@ -891,6 +985,8 @@ private:
   const Dependencies &Deps;
   ForeignHashFn Foreign;
   CodeFn Code;
+  PlaceFn Place;
+  DeclIndex Decls;
   /// For appendTokens: the text was lexed before, without errors.
   llvm::SourceMgr LexSources;
   DiagnosticEngine LexDiags{LexSources, llvm::nulls()};
@@ -901,6 +997,47 @@ private:
 } // namespace
 
 Interface kern::getInterface(const ModuleDecl &M, const Dependencies &Deps,
-                             ForeignHashFn Foreign, CodeFn Code) {
-  return InterfaceWriter(M, Deps, Foreign, Code).run();
+                             ForeignHashFn Foreign, CodeFn Code,
+                             PlaceFn Place) {
+  return InterfaceWriter(M, Deps, Foreign, Code, Place).run();
+}
+
+DeclIndex::DeclIndex(const ModuleDecl &M) {
+  ByName["at:"];
+  for (const TranslationUnit *TU : M.getFiles())
+    for (const Decl *D : TU->getDecls()) {
+      if (!D->getRange().isValid())
+        continue;
+      const Decl *Of = D;
+      if (const auto *T = dyn_cast<TemplateDecl>(D))
+        Of = T->getPattern();
+      // "T Shape::area() {...}" belongs to Shape.
+      if (const auto *F = dyn_cast<FunctionDecl>(Of))
+        for (const RecordDecl *R = F->getParent(); R; R = R->getParentClass())
+          Of = R;
+      llvm::StringRef Name = Of->getName();
+      if (const auto *R = dyn_cast<RecordDecl>(Of); R && R->isSpecialization())
+        Name = R->getSpecOwner();
+      auto &Entry = *ByName.try_emplace(("at:" + Name).str()).first;
+      Entry.second.push_back(D->getRange());
+      ByAddress.push_back({D->getRange(), Entry.first()});
+    }
+  std::sort(ByAddress.begin(), ByAddress.end(),
+            [](const auto &A, const auto &B) {
+              return std::less<>()(A.first.Start.getPointer(),
+                                   B.first.Start.getPointer());
+            });
+}
+
+llvm::StringRef DeclIndex::nameOf(llvm::SMLoc Loc) const {
+  auto After =
+      std::upper_bound(ByAddress.begin(), ByAddress.end(), Loc.getPointer(),
+                       [](const char *P, const auto &E) {
+                         return std::less<>()(P, E.first.Start.getPointer());
+                       });
+  if (After != ByAddress.begin())
+    if (const auto &[Range, Name] = *std::prev(After);
+        !std::less<>()(Range.End.getPointer(), Loc.getPointer()))
+      return Name;
+  return "at:";
 }

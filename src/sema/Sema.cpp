@@ -6521,6 +6521,10 @@ const ConstValue *Sema::variableValue(const VarDecl *V, const hir::Expr *Init,
 bool Sema::checkGlobal(VarDecl *V, llvm::SMLoc Loc) {
   if (V->isInvalid())
     return false;
+  // A constant of a class made from a template belongs to no module: what
+  // working it out looks up is a dependency of whoever uses it.
+  if (const RecordDecl *R = V->getParentClass(); R && R->isInstantiated())
+    noteInstance(V);
   // Being worked out, but its type is known (checkLocalVar): what uses it
   // is checked, and reading the value is an error when it is computed.
   if (V->isAsked(Property::Value) && V->getType())
@@ -6616,8 +6620,9 @@ void Sema::workOutGlobal(VarDecl *V) {
     }
     });
   }
-  // The module of the constant depends on what working it out looked up.
-  if (Deps) {
+  // The module of the constant depends on what working it out looked up;
+  // for one made from a template see checkGlobal.
+  if (Deps && !(V->getParentClass() && V->getParentClass()->isInstantiated())) {
     const UseSet &Own = Deps->of(V);
     UseSet &Module = Deps->of(V->getModule());
     Module.addAll(Own);

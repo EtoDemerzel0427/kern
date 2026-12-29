@@ -2,6 +2,7 @@
 #define KERN_LOWER_LOWER_H
 
 #include "kir/KIR.h"
+#include <functional>
 #include <memory>
 
 namespace llvm {
@@ -35,6 +36,10 @@ public:
   /// SM has the source files: std::source_location gives places in them.
   Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM);
   ~Lowerer();
+
+  /// Called with each place in the source that ends up in the code
+  /// (std::source_location).
+  std::function<void(llvm::SMLoc)> OnPlace;
 
   /// For the next lowerConstant: the value is computed for
   /// a use of default code at Loc, in function Fn (or the constructor the

@@ -25,7 +25,7 @@
 // IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJi32i64i16EE2ofK.i32.i64.i16(ptr {{[^,]*}}%this, i32 %xs, i64 %xs3, i16 signext %xs4)
 // IR-DAG: define linkonce_odr i64 @_KN3fmt_3SumIJEE2ofK(ptr {{[^,]*}}%this)
 
-// RUN: FileCheck %s --check-prefix=ROOT --input-file %t/cache/O*/_root.stamp
+// RUN: FileCheck %s --check-prefix=ROOT --input-file %t/cache/O*/+root.stamp
 // RUN: FileCheck %s --check-prefix=USER --input-file %t/cache/O*/user.stamp --implicit-check-not=show --implicit-check-not=print
 // ROOT-DAG: use {{[0-9a-f]+}} fmt print
 // ROOT-DAG: use {{[0-9a-f]+}} fmt line

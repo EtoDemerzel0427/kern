@@ -1,0 +1,46 @@
+// A place in the source that ends up in the code of another module, as in
+// the message of v[i] in a template, is part of what that module depends on
+// (spec §2.4, "at:"). Each module u* uses one name of m.
+
+// RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/places %t/src
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s --check-prefix=FIRST
+// FIRST: 5 8 13 15 16 21 23 26
+
+// Two lines more at the top: everything moves, and every module that has a
+// place of m in its code is compiled again. uplain only calls m.
+// RUN: sed -i.bak '1s/^/\/\/ one\n\/\/ two\n/' %t/src/m/m.kn
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=ALL
+// RUN: %t/a | FileCheck %s --check-prefix=SECOND
+// ALL-DAG: compiling m
+// ALL-DAG: compiling umade
+// ALL-DAG: compiling upassed
+// ALL-DAG: compiling urun
+// ALL-DAG: compiling uconstant
+// ALL-DAG: compiling ulambda
+// ALL-DAG: compiling umember
+// ALL-DAG: compiling ustatic
+// ALL-DAG: up to date uplain
+// ALL-DAG: up to date (root)
+// SECOND: 7 10 15 17 18 23 25 28
+
+// A line in the middle: what is above it stays where it is.
+// RUN: sed -i.bak 's/^\/\/ A constant/\/\/ one more\n&/' %t/src/m/m.kn
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SOME
+// RUN: %t/a | FileCheck %s --check-prefix=THIRD
+// SOME-DAG: compiling m
+// SOME-DAG: up to date umade
+// SOME-DAG: up to date upassed
+// SOME-DAG: up to date urun
+// SOME-DAG: compiling uconstant
+// SOME-DAG: compiling ulambda
+// SOME-DAG: compiling umember
+// SOME-DAG: compiling ustatic
+// SOME-DAG: up to date uplain
+// THIRD: 7 10 15 18 19 24 26 29
+
+// The files are found by another path, which file_name() shows: everything
+// is compiled again.
+// RUN: mv %t/src %t/moved
+// RUN: %plain_kernc %t/moved --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=MOVED
+// MOVED:     compiling m
+// MOVED-NOT: up to date u

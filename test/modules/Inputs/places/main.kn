@@ -1,0 +1,16 @@
+import std;
+import umade;
+import upassed;
+import urun;
+import uconstant;
+import ulambda;
+import umember;
+import ustatic;
+import uplain;
+
+int32_t main() {
+    std::println("{} {} {} {} {} {} {} {}", umade::get(), upassed::get(),
+                 urun::get(), uconstant::get(), ulambda::get(), umember::get(),
+                 ustatic::get(), uplain::get());
+    return 0;
+}

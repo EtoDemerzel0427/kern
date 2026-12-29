@@ -108,7 +108,7 @@
 // KNI-NEXT:   needs: base::Vec, Box
 
 // What the root module was compiled against.
-// RUN: FileCheck %s --check-prefix=STAMP --input-file %t/cache/O0/_root.stamp
+// RUN: FileCheck %s --check-prefix=STAMP --input-file %t/cache/O0/+root.stamp
 // STAMP:      import mid
 // STAMP-NEXT: import leaf
 // STAMP-NEXT: use (none) leaf import:
@@ -116,5 +116,5 @@
 // STAMP-NEXT: use {{[0-9a-f]+}} mid Box
 // STAMP-NEXT: use (none) mid import:
 // STAMP-NEXT: use {{[0-9a-f]+}} mid weight
-// STAMP-NEXT: extern i32(p,...) printf
+// STAMP-NEXT: extern i32(p,...) declared printf
 // STAMP-NEXT: name

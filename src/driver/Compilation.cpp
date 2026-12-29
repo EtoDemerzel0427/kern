@@ -129,15 +129,88 @@ std::string Compilation::cachePath(llvm::StringRef Namespace,
                                    llvm::StringRef Extension) const {
   llvm::SmallString<128> Path(CacheDir);
   llvm::sys::path::append(Path, CacheConfig,
-                          (Namespace.empty() ? "_root" : dotted(Namespace)) +
+                          // No module can have this name.
+                          (Namespace.empty() ? "+root" : dotted(Namespace)) +
                               Extension);
   return std::string(Path);
 }
 
-std::error_code Compilation::createCacheDir() const {
+std::error_code Compilation::createCacheDir() {
   llvm::SmallString<128> Dir(CacheDir);
   llvm::sys::path::append(Dir, CacheConfig);
-  return llvm::sys::fs::create_directories(Dir);
+  std::error_code EC = llvm::sys::fs::create_directories(Dir);
+  if (!EC)
+    lockCache();
+  return EC;
+}
+
+void Compilation::lockCache() {
+  if (CacheLock != -1)
+    return;
+  llvm::SmallString<128> Path(CacheDir);
+  llvm::sys::path::append(Path, CacheConfig, "lock");
+  // A cache that cannot be written to is only read. The lock goes away
+  // with the process, however it ends.
+  if (llvm::sys::fs::openFileForReadWrite(Path, CacheLock,
+                                          llvm::sys::fs::CD_OpenAlways,
+                                          llvm::sys::fs::OF_None)) {
+    CacheLock = -1;
+    return;
+  }
+  if (!llvm::sys::fs::tryLockFile(CacheLock))
+    return;
+  llvm::errs() << "kernc: waiting for another build that uses '" << CacheDir
+               << "'\n";
+  // Some file systems have no locks: then the build goes on without.
+  (void)llvm::sys::fs::lockFile(CacheLock);
+}
+
+bool Compilation::isSource(llvm::StringRef Path) const {
+  for (unsigned ID = 1; ID <= SM.getNumBuffers(); ++ID)
+    if (llvm::sys::fs::equivalent(
+            Path, SM.getMemoryBuffer(ID)->getBufferIdentifier()))
+      return true;
+  return false;
+}
+
+void Compilation::notePlace(const Sema &S, llvm::SMLoc Loc) {
+  unsigned Buffer = SM.FindBufferContainingLoc(Loc);
+  for (auto &Entry : Modules) {
+    ModuleState &State = Entry.second;
+    if (!llvm::is_contained(State.Buffers, Buffer))
+      continue;
+    if (!State.Places)
+      State.Places = std::make_unique<DeclIndex>(*State.Decl);
+    S.noteName(State.Decl.get(), State.Places->nameOf(Loc));
+    return;
+  }
+}
+
+std::string Compilation::otherSpelling(llvm::StringRef Namespace) const {
+  // The last part first: "a.B" with a directory a/b.
+  for (llvm::StringRef Rest = Namespace; !Rest.empty() && Rest != "std";) {
+    auto [Outer, Part] = Rest.rsplit("::");
+    if (Part.empty())
+      std::swap(Outer, Part);
+    std::string Parent = moduleDir(Outer);
+    std::error_code EC;
+    std::string Other;
+    bool Same = false;
+    for (llvm::sys::fs::directory_iterator
+             It(Parent.empty() ? "." : Parent, EC),
+         End;
+         !EC && It != End && !Same; It.increment(EC)) {
+      llvm::StringRef Name = llvm::sys::path::filename(It->path());
+      Same = Name == Part;
+      if (Name.equals_insensitive(Part))
+        Other = Name.str();
+    }
+    // Nothing alike: it cannot be listed, or is called something else yet.
+    if (!Same && !Other.empty())
+      return Other;
+    Rest = Outer;
+  }
+  return "";
 }
 
 std::string Compilation::ltoCacheDir() const {
@@ -161,13 +234,14 @@ std::vector<Compilation::Unit> Compilation::getUnits() const {
 
 // The stamp of a module, one fact per line:
 //
-//   kern-stamp 3
+//   kern-stamp 4
 //   compiler <id>
 //   source <hash>
 //   import <namespace>               for each module it imports
 //   use <hash> <namespace> <name>    for each name of another module that
 //                                    its code depends on
-//   extern <convention> <name>       for each extern "C" function it declares
+//   extern <convention> defined|declared <name>
+//                                    for each extern "C" function it declares
 //   name <hash> <name>               for each name it declares
 bool Compilation::markBuilt(const ModuleDecl *M) {
   const ModuleState &State = Modules.find(M->getNamespace())->second;
@@ -177,14 +251,15 @@ bool Compilation::markBuilt(const ModuleDecl *M) {
   llvm::sys::path::append(Ignore, ".gitignore");
   if (!llvm::sys::fs::exists(Ignore))
     writeFileAtomically(Ignore, "*\n");
-  std::string Stamp = "kern-stamp 3\ncompiler " + CompilerID + "\nsource " +
+  std::string Stamp = "kern-stamp 4\ncompiler " + CompilerID + "\nsource " +
                       State.SourceHash + "\n";
   for (const std::string &Namespace : State.Imports)
     Stamp += "import " + Namespace + "\n";
   for (const ModuleState::Use &Use : State.Uses)
     Stamp += "use " + Use.Hash + " " + Use.Namespace + " " + Use.Name + "\n";
   for (const ModuleState::ExternC &F : State.Externs)
-    Stamp += "extern " + F.Convention + " " + F.Name + "\n";
+    Stamp += "extern " + F.Convention +
+             (F.Defined ? " defined " : " declared ") + F.Name + "\n";
   std::vector<std::string> Names;
   for (const auto &Entry : State.NameHashes)
     Names.push_back("name " + Entry.second + " " + Entry.first().str() + "\n");
@@ -215,7 +290,7 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
 
   llvm::SmallVector<llvm::StringRef, 16> Lines;
   (*Stamp)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/false);
-  if (Lines.size() < 3 || Lines[0] != "kern-stamp 3" ||
+  if (Lines.size() < 3 || Lines[0] != "kern-stamp 4" ||
       Lines[1] != "compiler " + CompilerID ||
       Lines[2] != "source " + State.SourceHash)
     return false;
@@ -231,7 +306,7 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
     if (Found == Modules.end()) {
       std::string Dir = moduleDir(Other);
       llvm::ErrorOr<std::vector<std::string>> Files = listSources(Dir);
-      if (!Files || Files->empty())
+      if (!Files || Files->empty() || !otherSpelling(Other).empty())
         return false;
       loadModule(Other, *Files, /*ParseOnly=*/false);
       Found = Modules.find(Other);
@@ -254,8 +329,10 @@ bool Compilation::isUpToDate(llvm::StringRef Namespace) {
         return false;
       Uses.push_back({Other.str(), Name.str(), Hash.str()});
     } else if (Line.consume_front("extern ")) {
-      auto [Convention, Name] = Line.split(' ');
-      Externs.push_back({Name.str(), Convention.str(), {}});
+      auto [Convention, Rest] = Line.split(' ');
+      auto [Defined, Name] = Rest.split(' ');
+      Externs.push_back(
+          {Name.str(), Convention.str(), Defined == "defined", {}});
     } else if (Line.consume_front("name ")) {
       auto [Hash, Name] = Line.split(' ');
       Names[Name] = Hash.str();
@@ -297,30 +374,52 @@ static std::string conventionOf(const FunctionDecl *F) {
 }
 
 void Compilation::checkExternC() {
-  llvm::StringMap<std::pair<const ModuleState::ExternC *, llvm::StringRef>>
-      Seen;
+  using ExternC = ModuleState::ExternC;
+  // Calls Fn(A, module of A, B, module of B) for each two that differ.
+  auto ForEachConflict = [&](auto Fn) {
+    llvm::StringMap<std::pair<const ExternC *, llvm::StringRef>> Seen;
+    for (const std::string &Namespace : Order)
+      for (const ExternC &F : Modules.find(Namespace)->second.Externs) {
+        auto [It, New] = Seen.try_emplace(F.Name, &F, Namespace);
+        if (New)
+          continue;
+        auto [First, Where] = It->second;
+        if (First->Convention != F.Convention ||
+            (First->Defined && F.Defined && Namespace != Where))
+          Fn(*First, Where, F, llvm::StringRef(Namespace));
+        // A later definition is compared with the one there is.
+        if (F.Defined && !First->Defined)
+          It->second = {&F, Namespace};
+      }
+  };
+  // A module that is up to date has not been parsed, so there is no place
+  // to point at yet.
+  llvm::StringSet<> Unparsed;
+  ForEachConflict([&](const ExternC &, llvm::StringRef A, const ExternC &,
+                      llvm::StringRef B) {
+    for (llvm::StringRef Namespace : {A, B})
+      if (!Modules.find(Namespace)->second.Parsed)
+        Unparsed.insert(Namespace);
+  });
+  for (const auto &Entry : Unparsed)
+    parseModule(Entry.first(), /*InterfaceOnly=*/true, /*ParseOnly=*/false);
+
   auto Shown = [](llvm::StringRef Namespace) {
     return Namespace.empty() ? std::string("the root module")
                              : "module '" + dotted(Namespace) + "'";
   };
-  for (const std::string &Namespace : Order)
-    for (const ModuleState::ExternC &F :
-         Modules.find(Namespace)->second.Externs) {
-      auto [It, New] = Seen.try_emplace(F.Name, &F, Namespace);
-      auto [First, Where] = It->second;
-      if (New || First->Convention == F.Convention)
-        continue;
-      // Reported at the one there is a place for; a module that is up to
-      // date has not been parsed.
-      bool Here = F.Loc.isValid();
-      Diags.error(Here ? F.Loc : First->Loc,
-                  "'" + F.Name + "' is declared 'extern \"C\"' in " +
-                      Shown(Here ? Where : llvm::StringRef(Namespace)) +
-                      " too, with other types; it is one function, known to "
-                      "the linker by its name alone");
-      if (Here && First->Loc.isValid())
-        Diags.note(First->Loc, "the other declaration is here");
-    }
+  ForEachConflict([&](const ExternC &First, llvm::StringRef Where,
+                      const ExternC &F, llvm::StringRef) {
+    bool Differ = First.Convention != F.Convention;
+    const char *What = Differ ? "declar" : "defin";
+    Diags.error(F.Loc, "'" + F.Name + "' is " + What + "ed 'extern \"C\"' in " +
+                           Shown(Where) + " too" +
+                           (Differ ? ", with other types" : "") +
+                           "; it is one function, known to the linker by its "
+                           "name alone");
+    Diags.note(First.Loc, llvm::Twine("the other ") + What +
+                              (Differ ? "ation" : "ition") + " is here");
+  });
 }
 
 llvm::ErrorOr<std::vector<std::string>>
@@ -367,6 +466,13 @@ ModuleDecl *Compilation::loadProgram(llvm::StringRef Input,
           << "\n";
       return nullptr;
     }
+    if (llvm::sys::path::extension(Input) != ".kn") {
+      llvm::WithColor::error(llvm::errs(), "kernc")
+          << Input
+          << ": not a Kern source file; the name of one ends in "
+             "'.kn'\n";
+      return nullptr;
+    }
     RootDir = llvm::sys::path::parent_path(Input).str();
     if (RootDir.empty())
       RootDir = ".";
@@ -378,6 +484,13 @@ ModuleDecl *Compilation::loadProgram(llvm::StringRef Input,
     llvm::SmallString<128> Dir(RootDir);
     llvm::sys::path::append(Dir, ".kern");
     CacheDir = std::string(Dir);
+  }
+  if (UseCache) {
+    // One that is not there yet is locked once it is created.
+    llvm::SmallString<128> Dir(CacheDir);
+    llvm::sys::path::append(Dir, CacheConfig);
+    if (llvm::sys::fs::is_directory(Dir))
+      lockCache();
   }
   ModuleDecl *Root = loadModule("", Files, ParseOnlyRoot)->Decl.get();
   if (!Diags.hasErrors())
@@ -416,6 +529,14 @@ const ModuleDecl *Compilation::resolveImport(const ImportDecl &Import,
     State = &Found->second;
   } else {
     std::string Dir = moduleDir(Namespace);
+    if (std::string Other = otherSpelling(Namespace); !Other.empty()) {
+      Diags.error(Import.Range.Start,
+                  "module '" + dotted(Namespace) +
+                      "' not found: the directory is called '" + Other +
+                      "', and capital and small letters differ",
+                  Import.Range);
+      return nullptr;
+    }
     if (!llvm::sys::fs::is_directory(Dir)) {
       Diags.error(Import.Range.Start,
                   "module '" + dotted(Namespace) +
@@ -491,7 +612,8 @@ Compilation::loadModule(llvm::StringRef Namespace,
       Diags.countError();
       continue;
     }
-    Source.add(llvm::sys::path::filename(Path));
+    // The whole path, as std::source_location gives it to the program.
+    Source.add(Path);
     Source.add((*Buffer)->getBuffer());
     State.Buffers.push_back(
         SM.AddNewSourceBuffer(std::move(*Buffer), llvm::SMLoc()));
@@ -608,6 +730,7 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     Timed T(Timings.Lower);
     KIR[F] = Lower.lower(F, Code);
   };
+  Lower.OnPlace = [this, &S](llvm::SMLoc Loc) { notePlace(S, Loc); };
   S.RunConstant = [this, &S](const hir::Expr *E, QualType T,
                              const hir::Body &Code, const FunctionDecl *Context,
                              const VarDecl *Result, bool Destroy) {
@@ -646,8 +769,9 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     for (const Decl *D : TU->getDecls())
       if (const auto *F = llvm::dyn_cast<FunctionDecl>(D);
           F && F->isExternC() && F->getReturnType())
-        State.Externs.push_back(
-            {F->getName().str(), conventionOf(F), F->getNameLoc()});
+        State.Externs.push_back({F->getName().str(), conventionOf(F),
+                                 F->getDefinition() != nullptr,
+                                 F->getNameLoc()});
   if (InterfaceOnly)
     return;
   for (const TranslationUnit *TU : M->getFiles())
@@ -675,6 +799,13 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
         Callees.assign(It->second->getCallees().begin(),
                        It->second->getCallees().end());
         return true;
+      },
+      [&](llvm::SMLoc Loc) {
+        unsigned Buffer = SM.FindBufferContainingLoc(Loc);
+        auto [Line, Column] = SM.getLineAndColumn(Loc, Buffer);
+        return (SM.getMemoryBuffer(Buffer)->getBufferIdentifier() + ":" +
+                llvm::Twine(Line) + ":" + llvm::Twine(Column))
+            .str();
       });
   State.InterfaceText = std::move(I.Text);
   for (auto &[Name, Hash] : I.Hashes)

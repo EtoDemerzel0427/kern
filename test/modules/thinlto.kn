@@ -22,7 +22,7 @@
 
 // What is cached is bitcode, which ThinLTO reads.
 // RUN: ls %t/cache/O2 | FileCheck %s --check-prefix=FILES
-// FILES: _root.bc
+// FILES: +root.bc
 // FILES: lib.bc
 // FILES: lto
 
@@ -51,5 +51,5 @@
 // RUN: ls %t/cache/O2-no-lto | FileCheck %s --check-prefix=OBJECTS
 // CALLED: main
 // CALLED: scale
-// OBJECTS: _root.o
+// OBJECTS: +root.o
 // OBJECTS: lib.o

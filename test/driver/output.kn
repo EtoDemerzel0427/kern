@@ -1,0 +1,17 @@
+// Where the output goes (spec §2.6): never over a source file, and what
+// cannot be written is said before anything is compiled.
+// RUN: rm -rf %t && mkdir -p %t/dir/m && cp %s %t/a.kn
+// RUN: not %kernc %t/a.kn -o %t/a.kn 2>&1 | FileCheck %s --check-prefix=SOURCE
+// RUN: not %kernc -c %t/a.kn -o %t/dir/../a.kn 2>&1 | FileCheck %s --check-prefix=SOURCE
+// RUN: not %kernc --emit-llvm %t/a.kn -o %t/a.kn 2>&1 | FileCheck %s --check-prefix=SOURCE
+// RUN: cmp %s %t/a.kn
+// SOURCE: kernc: error: the output file '{{.*}}a.kn' is one of the source files
+// RUN: not %kernc %s -o %t/dir 2>&1 | FileCheck %s --check-prefix=DIR
+// DIR: kernc: error: the output file '{{.*}}dir' is a directory
+// RUN: not %kernc %s -o %t/none/a 2>&1 | FileCheck %s --check-prefix=NONE
+// NONE: kernc: error: the output file '{{.*}}none/a' cannot be written: there is no directory '{{.*}}none'
+// RUN: echo "int32_t main() { return 0; }" > %t/a.txt
+// RUN: not %kernc %t/a.txt -o %t/a 2>&1 | FileCheck %s --check-prefix=TXT
+// TXT: kernc: error: {{.*}}a.txt: not a Kern source file; the name of one ends in '.kn'
+
+int32_t main() { return 0; }

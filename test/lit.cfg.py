@@ -37,6 +37,11 @@ config.substitutions.append(
     ("%plain_kernc", os.path.join(config.kern_tools_dir, "kernc") + " --no-cache")
 )
 
+config.substitutions.append(("%python", sys.executable))
+config.substitutions.append(
+    ("%plain_path", os.path.join(config.kern_tools_dir, "kernc"))
+)
+
 # The audit files against the C++ standard (docs/audit-plan.md): each
 # holds many small programs, run by utils/audit.py with the same kernc
 # command as %kernc. The comparison with a C++ compiler is not part of
