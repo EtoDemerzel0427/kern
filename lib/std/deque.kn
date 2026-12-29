@@ -1,0 +1,913 @@
+// std::deque<T>: elements can be added and taken out at both ends, in
+// constant time, and the others stay where they are. The interface of C++
+// without allocators.
+//
+// The elements are in blocks of the same length, a power of two, so the
+// element at i is found with a shift and a mask. The map is an array of
+// pointers to the blocks in order. It has a null pointer for every slot
+// without a block, and one more behind the last slot: an iterator that
+// comes to the end of a block can see whether there is another one.
+//
+// As in C++, putting elements in at either end leaves references to the
+// others good, but no iterators: those know their slot in the map, which
+// may be replaced. Anything in the middle moves the elements on the
+// shorter side, and then neither is good.
+//
+// One emptied block is kept to be used again, so a queue that is filled at
+// the back as fast as it is emptied at the front allocates nothing. The
+// others are freed: a deque gets smaller, unlike a vector.
+//
+// operator[], front, back, pop_front and pop_back check, as in vector.
+
+/// How many Ts there are in a block: what fits in 4096 bytes, but 16 of
+/// them at least.
+template <typename T>
+constexpr size_t block_length_() {
+    size_t length = 16;
+    while (length * 2 * sizeof(T) <= 4096) {
+        length *= 2;
+    }
+    return length;
+}
+template <typename T>
+constexpr size_t block_shift_() {
+    size_t shift = 4;
+    while ((size_t(1) << shift) < block_length_<T>()) {
+        shift += 1;
+    }
+    return shift;
+}
+
+/// Whether Ts can be moved as bytes here: not while compiling (spec §10).
+template <typename T>
+constexpr bool moves_as_bytes_() {
+    if constexpr (std::is_trivially_copyable_v<T>) {
+        if !consteval {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Where an element of a deque is: E is T or const T. The place behind the
+/// last element, if its block is full, is the null pointer of the next slot:
+/// the address of the block's end may be where another block starts.
+export template <typename E>
+class deque_iterator_ {
+    using T = remove_const_t<E>;
+
+public:
+    using value_type = T;
+    using reference = E&;
+    using pointer = E*;
+    using difference_type = ptrdiff_t;
+
+    constexpr deque_iterator_() {}
+    /// For the deque: element number at of the block that slot has.
+    constexpr deque_iterator_(T* const* slot, size_t at) { enter(slot, at); }
+    /// The one that cannot change the elements from the one that can.
+    implicit constexpr operator deque_iterator_<const T>() const
+        requires (!std::is_same_v<E, const T>) {
+        deque_iterator_<const T> same;
+        same.slot_ = slot_;
+        same.last_ = last_;
+        same.current_ = current_;
+        return same;
+    }
+
+    constexpr E& operator*() const { return *current_; }
+    constexpr E* operator->() const { return current_; }
+    constexpr E& operator[](std::integral auto n) const {
+        ptrdiff_t length = ptrdiff_t(block_length_<T>());
+        ptrdiff_t at = within() + ptrdiff_t(n);
+        if (at >= 0 && at < length) {
+            return current_[n];
+        }
+        return slot_[at >> block_shift_<T>()][at & (length - 1)];
+    }
+
+    constexpr deque_iterator_& operator++() {
+        ++current_;
+        if (current_ == last_) {
+            enter(slot_ + 1, 0);
+        }
+        return *this;
+    }
+    constexpr deque_iterator_ operator++(int32_t) {
+        deque_iterator_ old = *this;
+        ++*this;
+        return old;
+    }
+    constexpr deque_iterator_& operator--() {
+        if (within() == 0) {
+            enter(slot_ - 1, block_length_<T>());
+        }
+        --current_;
+        return *this;
+    }
+    constexpr deque_iterator_ operator--(int32_t) {
+        deque_iterator_ old = *this;
+        --*this;
+        return old;
+    }
+    constexpr deque_iterator_& operator+=(std::integral auto count) {
+        ptrdiff_t n = ptrdiff_t(count);
+        ptrdiff_t length = ptrdiff_t(block_length_<T>());
+        ptrdiff_t at = within() + n;
+        if (at >= 0 && at < length) {
+            current_ += n;
+        } else {
+            enter(slot_ + (at >> block_shift_<T>()), size_t(at & (length - 1)));
+        }
+        return *this;
+    }
+    constexpr deque_iterator_& operator-=(std::integral auto n) { return *this += -ptrdiff_t(n); }
+    constexpr deque_iterator_ operator+(std::integral auto n) const {
+        deque_iterator_ sum = *this;
+        sum += n;
+        return sum;
+    }
+    constexpr deque_iterator_ operator-(std::integral auto n) const {
+        deque_iterator_ sum = *this;
+        sum -= n;
+        return sum;
+    }
+    friend constexpr deque_iterator_ operator+(std::integral auto n, const deque_iterator_& it) {
+        return it + n;
+    }
+    constexpr ptrdiff_t operator-(const deque_iterator_& other) const {
+        return (slot_ - other.slot_) * ptrdiff_t(block_length_<T>()) +
+               within() - other.within();
+    }
+    constexpr bool operator==(const deque_iterator_& other) const {
+        return current_ == other.current_;
+    }
+    constexpr strong_ordering operator<=>(const deque_iterator_& other) const {
+        return slot_ == other.slot_ ? current_ <=> other.current_ : slot_ <=> other.slot_;
+    }
+
+private:
+    template <typename Other>
+    friend class deque_iterator_;
+
+    // How many elements of its block are in front of it.
+    constexpr ptrdiff_t within() const {
+        return current_ == nullptr ? 0 : ptrdiff_t(block_length_<T>()) - (last_ - current_);
+    }
+    constexpr void enter(T* const* slot, size_t at) {
+        slot_ = slot;
+        current_ = *slot;
+        last_ = current_;
+        if (current_ != nullptr) {
+            last_ += block_length_<T>();
+            current_ += at;
+        }
+    }
+
+    T* const* slot_ = nullptr;
+    E* last_ = nullptr;
+    E* current_ = nullptr;
+};
+
+export template <typename T>
+class deque {
+public:
+    /// The member types C++ code expects of it.
+    using value_type = T;
+    using size_type = size_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = deque_iterator_<T>;
+    using const_iterator = deque_iterator_<const T>;
+    using reverse_iterator = std::reverse_iterator<deque_iterator_<T>>;
+    using const_reverse_iterator = std::reverse_iterator<deque_iterator_<const T>>;
+    using difference_type = ptrdiff_t;
+
+    constexpr deque() {}
+    /// "deque<int32_t> d{10};" is ten zeros, as for vector.
+    constexpr deque(size_t count, source_location at = source_location::current())
+        requires default_initializable<T> {
+        resize(count, at);
+    }
+    constexpr deque(size_t count, const T& value,
+                    source_location at = source_location::current())
+        requires copy_constructible<T> {
+        resize(count, value, at);
+    }
+    constexpr deque(initializer_list<T> items) requires copy_constructible<T> {
+        append_range(items);
+    }
+    /// From the elements of a range: "deque<int64_t>{std::from_range, v}".
+    template <typename R> requires range_of_<R, T>
+    constexpr deque(from_range_t tag, R&& items) {
+        append_range(std::forward<R>(items));
+    }
+    constexpr deque(const deque& other) { append_copies(other, 0); }
+    constexpr deque(deque&& other) { swap(other); }
+    constexpr ~deque() {
+        clear();
+        free_map();
+    }
+
+    constexpr deque& operator=(const deque& other) {
+        if (this == &other) {
+            return *this;
+        }
+        // The elements both have are assigned, so that each keeps what it
+        // owns where it can; the rest is made or destroyed.
+        size_t shared = size_ < other.size_ ? size_ : other.size_;
+        for (size_t i = 0; i < shared;) {
+            size_t run = shorter(run_from(i), other.run_from(i), shared - i);
+            T* to = place(i);
+            const T* from = other.place(i);
+            for (size_t k = 0; k < run; ++k) {
+                to[k] = from[k];
+            }
+            i += run;
+        }
+        if (other.size_ < size_) {
+            drop_back(size_ - other.size_);
+        } else {
+            append_copies(other, shared);
+        }
+        return *this;
+    }
+    constexpr deque& operator=(deque&& other) {
+        if (this != &other) {
+            deque old;
+            old.swap(*this);
+            swap(other);
+        }
+        return *this;
+    }
+
+    constexpr size_t size() const { return size_; }
+    constexpr bool empty() const { return size_ == 0; }
+
+    // Checked: an index that is not there stops the program.
+    constexpr T& operator[](size_t i, source_location at = source_location::current()) {
+        if (i >= size_) {
+            fail_index(c"std::deque", i, size_, at);
+        }
+        return *place(i);
+    }
+    constexpr const T& operator[](size_t i,
+            source_location at = source_location::current()) const {
+        if (i >= size_) {
+            fail_index(c"std::deque", i, size_, at);
+        }
+        return *place(i);
+    }
+    /// The access that does not check: an index that is not there is
+    /// undefined behaviour.
+    constexpr T& unchecked(size_t i) { return *place(i); }
+    constexpr const T& unchecked(size_t i) const { return *place(i); }
+
+    constexpr T& front(source_location at = source_location::current()) {
+        if (size_ == 0) {
+            fail_empty(c"std::deque", c"front", at);
+        }
+        return *place(0);
+    }
+    constexpr const T& front(source_location at = source_location::current()) const {
+        if (size_ == 0) {
+            fail_empty(c"std::deque", c"front", at);
+        }
+        return *place(0);
+    }
+    constexpr T& back(source_location at = source_location::current()) {
+        if (size_ == 0) {
+            fail_empty(c"std::deque", c"back", at);
+        }
+        return *place(size_ - 1);
+    }
+    constexpr const T& back(source_location at = source_location::current()) const {
+        if (size_ == 0) {
+            fail_empty(c"std::deque", c"back", at);
+        }
+        return *place(size_ - 1);
+    }
+
+    // Like a vector's, the iterators are not checked, and they are no good
+    // once anything was put in or taken out.
+    constexpr iterator begin() { return iterator_to<T>(0); }
+    constexpr iterator end() { return iterator_to<T>(size_); }
+    constexpr const_iterator begin() const { return iterator_to<const T>(0); }
+    constexpr const_iterator end() const { return iterator_to<const T>(size_); }
+    constexpr reverse_iterator rbegin() { return reverse_iterator{end()}; }
+    constexpr reverse_iterator rend() { return reverse_iterator{begin()}; }
+    constexpr const_reverse_iterator rbegin() const { return const_reverse_iterator{end()}; }
+    constexpr const_reverse_iterator rend() const { return const_reverse_iterator{begin()}; }
+
+    constexpr void push_back(const T& value) requires copy_constructible<T> {
+        emplace_back(value);
+    }
+    constexpr void push_back(T&& value) { emplace_back(std::move(value)); }
+    constexpr void push_front(const T& value) requires copy_constructible<T> {
+        emplace_front(value);
+    }
+    constexpr void push_front(T&& value) { emplace_front(std::move(value)); }
+    /// Makes a new last element from args where it is to live. They may
+    /// refer to elements: none of those move.
+    template <typename... Args>
+    constexpr T& emplace_back(Args&&... args) {
+        if (((start_ + size_) & mask()) == 0) {
+            make_room_behind(1);
+        }
+        T* made = place(size_);
+        std::construct_at(made, std::forward<Args>(args)...);
+        size_ += 1;
+        return *made;
+    }
+    /// The same for a new first element.
+    template <typename... Args>
+    constexpr T& emplace_front(Args&&... args) {
+        if ((start_ & mask()) == 0) {
+            make_room_before(1);
+        }
+        T* made = at_place(start_ - 1);
+        std::construct_at(made, std::forward<Args>(args)...);
+        start_ -= 1;
+        size_ += 1;
+        return *made;
+    }
+    constexpr void pop_back(source_location at = source_location::current()) {
+        if (size_ == 0) {
+            fail_empty(c"std::deque", c"pop_back", at);
+        }
+        size_ -= 1;
+        size_t last = start_ + size_;
+        std::destroy_at(at_place(last));
+        if ((last & mask()) == 0 || size_ == 0) {
+            retire(last >> shift());
+        }
+    }
+    constexpr void pop_front(source_location at = source_location::current()) {
+        if (size_ == 0) {
+            fail_empty(c"std::deque", c"pop_front", at);
+        }
+        size_t first = start_;
+        std::destroy_at(at_place(first));
+        start_ += 1;
+        size_ -= 1;
+        if ((start_ & mask()) == 0 || size_ == 0) {
+            retire(first >> shift());
+        }
+    }
+
+    constexpr void clear() { drop_back(size_); }
+    /// Gives back the memory that is not needed for the elements there are:
+    /// the block that is kept, and most of a map that was once full.
+    constexpr void shrink_to_fit() {
+        if (spare_ != nullptr) {
+            std::deallocate(spare_, length());
+            spare_ = nullptr;
+        }
+        if (size_ == 0) {
+            free_map();
+        } else if (map_size_ > 2 * used_slots() + 2) {
+            replace_map(used_slots() + 2, 1);
+        }
+    }
+    /// Shorter: the elements at the end are destroyed. Longer: new ones
+    /// are made as "T{}", zero for a number.
+    constexpr void resize(size_t count, source_location at = source_location::current())
+        requires default_initializable<T> {
+        if (count <= size_) {
+            drop_back(size_ - count);
+            return;
+        }
+        check_length(count, at);
+        make_room_behind(count - size_);
+        while (size_ < count) {
+            size_t run = shorter(run_from(size_), count - size_, count);
+            T* to = place(size_);
+            for (size_t i = 0; i < run; ++i) {
+                std::construct_at(to + i);
+            }
+            size_ += run;
+        }
+    }
+    constexpr void resize(size_t count, const T& value,
+                          source_location at = source_location::current())
+        requires copy_constructible<T> {
+        if (count <= size_) {
+            drop_back(size_ - count);
+            return;
+        }
+        check_length(count, at);
+        make_room_behind(count - size_);
+        fill_with(size_, count - size_, value);
+        size_ = count;
+    }
+    /// count copies of value in place of what is there.
+    constexpr void assign(size_t count, const T& value,
+                          source_location at = source_location::current())
+        requires copy_constructible<T> {
+        // value may be one of the elements.
+        T held = value;
+        clear();
+        resize(count, held, at);
+    }
+    /// The elements of a range in place of what is there.
+    template <typename R> requires range_of_<R, T>
+    constexpr void assign_range(R&& items, source_location at = source_location::current()) {
+        deque fresh;
+        fresh.append_range(std::forward<R>(items), at);
+        swap(fresh);
+    }
+
+    /// The elements of a range, at the end. The range can be this deque.
+    template <typename R> requires range_of_<R, T>
+    constexpr void append_range(R&& items, source_location at = source_location::current()) {
+        if constexpr (counted_range_<R>) {
+            size_t count = length_of_range_(items);
+            if (count != 0) {
+                check_length(count, at);
+                make_room_behind(count);
+                fill_from(size_, items, count);
+                size_ += count;
+            }
+        } else {
+            for (auto&& item : items) {
+                emplace_back(item);
+            }
+        }
+    }
+    /// The elements of a range in front of the others, in the same order.
+    template <typename R> requires range_of_<R, T>
+    constexpr void prepend_range(R&& items, source_location at = source_location::current()) {
+        if constexpr (counted_range_<R>) {
+            size_t count = length_of_range_(items);
+            if (count != 0) {
+                check_length(count, at);
+                make_room_before(count);
+                // From a place before the first: it wraps around, and back.
+                fill_from(size_t(0) - count, items, count);
+                start_ -= count;
+                size_ += count;
+            }
+        } else {
+            vector<T> more{std::from_range, std::forward<R>(items)};
+            put_in(0, more);
+        }
+    }
+    /// The elements of a range in front of the one at position. The answer
+    /// is where the first of them is.
+    template <typename R> requires range_of_<R, T>
+    constexpr iterator insert_range(const_iterator position, R&& items,
+                                    source_location at = source_location::current()) {
+        size_t index = index_of(position, at);
+        if (index == size_) {
+            append_range(std::forward<R>(items), at);
+        } else if (index == 0) {
+            prepend_range(std::forward<R>(items), at);
+        } else {
+            // On their own first: the items may be elements that move.
+            vector<T> more{std::from_range, std::forward<R>(items)};
+            put_in(index, more);
+        }
+        return iterator_to<T>(index);
+    }
+
+    /// Puts value in front of the element at position and returns where it
+    /// is now.
+    constexpr iterator insert(const_iterator position, const T& value,
+                              source_location at = source_location::current())
+        requires copy_constructible<T> {
+        size_t index = index_of(position, at);
+        emplace_at(index, value);
+        return iterator_to<T>(index);
+    }
+    constexpr iterator insert(const_iterator position, T&& value,
+                              source_location at = source_location::current()) {
+        size_t index = index_of(position, at);
+        emplace_at(index, std::move(value));
+        return iterator_to<T>(index);
+    }
+    /// count copies of value in front of the element at position; the
+    /// answer is where the first is.
+    constexpr iterator insert(const_iterator position, size_t count, const T& value,
+                              source_location at = source_location::current())
+        requires copy_constructible<T> {
+        size_t index = index_of(position, at);
+        if (count != 0) {
+            check_length(count, at);
+            T held = value;
+            open(index, count);
+            fill_with(index, count, held);
+        }
+        return iterator_to<T>(index);
+    }
+    /// Makes a T{args...} in front of the element at position and returns
+    /// where it is.
+    template <typename... Args>
+    constexpr iterator emplace(const_iterator position, Args&&... args) {
+        size_t index = index_of(position, source_location::current());
+        emplace_at(index, std::forward<Args>(args)...);
+        return iterator_to<T>(index);
+    }
+    /// Removes the element at position and returns where the one after it
+    /// is now.
+    constexpr iterator erase(const_iterator position,
+                             source_location at = source_location::current()) {
+        size_t index = size_t(position - iterator_to<const T>(0));
+        if (index == size_) {
+            fail_erase_end(c"std::deque", at);
+        }
+        return erase_at(index, index + 1, at);
+    }
+    /// Removes the elements from first up to, not including, last.
+    constexpr iterator erase(const_iterator first, const_iterator last,
+                             source_location at = source_location::current()) {
+        const_iterator start = iterator_to<const T>(0);
+        return erase_at(size_t(first - start), size_t(last - start), at);
+    }
+
+    constexpr void swap(deque& other) {
+        std::swap(map_, other.map_);
+        std::swap(map_size_, other.map_size_);
+        std::swap(start_, other.start_);
+        std::swap(size_, other.size_);
+        std::swap(spare_, other.spare_);
+    }
+
+    constexpr bool operator==(const deque& other) const requires equality_comparable<T> {
+        return size_ == other.size_ && std::equal(*this, other);
+    }
+    /// The first two elements that differ decide, or else the lengths.
+    constexpr auto operator<=>(const deque& other) const requires ordered_<T> {
+        members_ordering_<T> r{};
+        auto theirs = other.begin();
+        auto last = other.end();
+        for (const T& mine : *this) {
+            if (theirs == last) {
+                break;
+            }
+            if (!compare_member_(r, mine, *theirs)) {
+                return r;
+            }
+            ++theirs;
+        }
+        compare_member_(r, size_, other.size_);
+        return r;
+    }
+
+private:
+    static constexpr size_t length() { return block_length_<T>(); }
+    static constexpr size_t mask() { return block_length_<T>() - 1; }
+    static constexpr size_t shift() { return block_shift_<T>(); }
+    static constexpr size_t shorter(size_t a, size_t b, size_t c) {
+        size_t least = a < b ? a : b;
+        return least < c ? least : c;
+    }
+
+    // Places are counted from the start of the block of the first slot:
+    // the element at i is at start_ + i.
+    constexpr T* at_place(size_t at) const { return map_[at >> shift()] + (at & mask()); }
+    constexpr T* place(size_t i) const { return at_place(start_ + i); }
+    // How many places there are from the one of element i to the end of its
+    // block.
+    constexpr size_t run_from(size_t i) const { return length() - ((start_ + i) & mask()); }
+    constexpr size_t used_slots() const {
+        return size_ == 0 ? 0 : ((start_ + size_ - 1) >> shift()) - (start_ >> shift()) + 1;
+    }
+    template <typename E>
+    constexpr deque_iterator_<E> iterator_to(size_t i) const {
+        if (size_ == 0) {
+            return deque_iterator_<E>{};
+        }
+        size_t at = start_ + i;
+        return deque_iterator_<E>{map_ + (at >> shift()), at & mask()};
+    }
+
+    constexpr void check_length(size_t count, source_location at) const {
+        size_t most = ~size_t(0) / 4 / sizeof(T);
+        if (count > most || size_ > most - count) {
+            fail_length(c"std::deque", c"elements", count, at);
+        }
+    }
+    constexpr size_t index_of(const_iterator position, source_location at) const {
+        size_t index = size_t(position - iterator_to<const T>(0));
+        if (index > size_) {
+            fail_index(c"std::deque::insert", index, size_, at);
+        }
+        return index;
+    }
+
+    //===--- The blocks and the map -------------------------------------===//
+
+    // Blocks for count more places behind the last element or before the
+    // first. The size and the start are left as they were.
+    constexpr void make_room_behind(size_t count) {
+        size_t used = used_slots();
+        size_t room = used * length() - (size_ == 0 ? 0 : (start_ & mask()) + size_);
+        if (count <= room) {
+            return;
+        }
+        size_t more = (count - room + mask()) >> shift();
+        size_t first = start_ >> shift();
+        if (first + used + more > map_size_) {
+            make_slots(0, more);
+            first = start_ >> shift();
+        }
+        for (size_t i = 0; i < more; ++i) {
+            map_[first + used + i] = new_block();
+        }
+    }
+    constexpr void make_room_before(size_t count) {
+        size_t room = start_ & mask();
+        if (count <= room) {
+            return;
+        }
+        size_t more = (count - room + mask()) >> shift();
+        if ((start_ >> shift()) < more) {
+            make_slots(more, 0);
+        }
+        size_t first = start_ >> shift();
+        for (size_t i = 1; i <= more; ++i) {
+            map_[first - i] = new_block();
+        }
+    }
+    constexpr T* new_block() {
+        if (spare_ != nullptr) {
+            T* block = spare_;
+            spare_ = nullptr;
+            return block;
+        }
+        return std::allocate<T>(length());
+    }
+    // The block of slot holds no elements any more.
+    constexpr void retire(size_t slot) {
+        if (spare_ == nullptr) {
+            spare_ = map_[slot];
+        } else {
+            std::deallocate(map_[slot], length());
+        }
+        map_[slot] = nullptr;
+        if (size_ == 0) {
+            // In the middle, with as many slots on either side.
+            start_ = (map_size_ / 2) << shift();
+        }
+    }
+    // At least so many slots before and behind those that have blocks. The
+    // blocks go to the middle of the map if at least half of it is free,
+    // and otherwise to a new one twice as large as needed. Either way they
+    // move again only after a number of new blocks in proportion to them.
+    constexpr void make_slots(size_t before, size_t behind) {
+        size_t needed = before + used_slots() + behind;
+        if (needed > map_size_ / 2) {
+            size_t room = needed * 2 < 8 ? 8 : needed * 2;
+            replace_map(room, before + (room - needed) / 2);
+            return;
+        }
+        size_t used = used_slots();
+        size_t from = start_ >> shift();
+        size_t to = before + (map_size_ - needed) / 2;
+        if (to < from) {
+            for (size_t i = 0; i < used; ++i) {
+                std::swap(map_[to + i], map_[from + i]);
+            }
+        } else {
+            for (size_t i = used; i > 0; --i) {
+                std::swap(map_[to + i - 1], map_[from + i - 1]);
+            }
+        }
+        start_ = (to << shift()) + (start_ & mask());
+    }
+    // A map with room slots, the blocks in it from the one at "to" on.
+    constexpr void replace_map(size_t room, size_t to) {
+        T** fresh = std::allocate<T*>(room + 1);
+        size_t used = used_slots();
+        size_t from = start_ >> shift();
+        for (size_t i = 0; i <= room; ++i) {
+            T* block = i >= to && i - to < used ? map_[from + (i - to)] : nullptr;
+            std::construct_at(fresh + i, block);
+        }
+        if (map_ != nullptr) {
+            std::deallocate(map_, map_size_ + 1);
+        }
+        map_ = fresh;
+        map_size_ = room;
+        start_ = (to << shift()) + (start_ & mask());
+    }
+    // Of a deque without elements.
+    constexpr void free_map() {
+        if (spare_ != nullptr) {
+            std::deallocate(spare_, length());
+            spare_ = nullptr;
+        }
+        if (map_ != nullptr) {
+            std::deallocate(map_, map_size_ + 1);
+            map_ = nullptr;
+        }
+        map_size_ = 0;
+        start_ = 0;
+    }
+
+    //===--- Making, moving and destroying elements ---------------------===//
+
+    // These work on places as they are counted from the first element. The
+    // places have blocks but need not be within the size.
+
+    constexpr void fill_with(size_t i, size_t count, const T& value) {
+        while (count != 0) {
+            size_t run = shorter(run_from(i), count, count);
+            T* to = place(i);
+            for (size_t k = 0; k < run; ++k) {
+                std::construct_at(to + k, value);
+            }
+            i += run;
+            count -= run;
+        }
+    }
+    template <typename R>
+    constexpr void fill_from(size_t i, R& items, size_t count) {
+        auto it = items.begin();
+        while (count != 0) {
+            size_t run = shorter(run_from(i), count, count);
+            T* to = place(i);
+            for (size_t k = 0; k < run; ++k) {
+                std::construct_at(to + k, *it);
+                ++it;
+            }
+            i += run;
+            count -= run;
+        }
+    }
+    // Copies of the elements of other from the one at i on, at the end.
+    constexpr void append_copies(const deque& other, size_t i) {
+        if (i < other.size_) {
+            make_room_behind(other.size_ - i);
+        }
+        while (i < other.size_) {
+            size_t run = shorter(run_from(size_), other.run_from(i), other.size_ - i);
+            T* to = place(size_);
+            const T* from = other.place(i);
+            if (moves_as_bytes_<T>()) {
+                memcpy(to, from, run * sizeof(T));
+            } else {
+                for (size_t k = 0; k < run; ++k) {
+                    std::construct_at(to + k, from[k]);
+                }
+            }
+            size_ += run;
+            i += run;
+        }
+    }
+    constexpr void destroy(size_t i, size_t count) {
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            while (count != 0) {
+                size_t run = shorter(run_from(i), count, count);
+                T* first = place(i);
+                for (size_t k = 0; k < run; ++k) {
+                    std::destroy_at(first + k);
+                }
+                i += run;
+                count -= run;
+            }
+        }
+    }
+    // The count objects at the places from "from" on become objects at the
+    // ones from "to" on. down is for a "to" before "from", up for one
+    // behind it: the places may overlap.
+    constexpr void move_down(size_t to, size_t from, size_t count) {
+        while (count != 0) {
+            size_t run = shorter(length() - (to & mask()), length() - (from & mask()), count);
+            T* target = at_place(to);
+            T* source = at_place(from);
+            if (moves_as_bytes_<T>()) {
+                memmove(target, source, run * sizeof(T));
+            } else {
+                for (size_t k = 0; k < run; ++k) {
+                    std::construct_at(target + k, std::move(source[k]));
+                    std::destroy_at(source + k);
+                }
+            }
+            to += run;
+            from += run;
+            count -= run;
+        }
+    }
+    constexpr void move_up(size_t to, size_t from, size_t count) {
+        while (count != 0) {
+            size_t run = shorter(((to + count - 1) & mask()) + 1,
+                                 ((from + count - 1) & mask()) + 1, count);
+            count -= run;
+            T* target = at_place(to + count);
+            T* source = at_place(from + count);
+            if (moves_as_bytes_<T>()) {
+                memmove(target, source, run * sizeof(T));
+            } else {
+                for (size_t k = run; k > 0; --k) {
+                    std::construct_at(target + (k - 1), std::move(source[k - 1]));
+                    std::destroy_at(source + (k - 1));
+                }
+            }
+        }
+    }
+    // Makes count places without objects in front of the element at index,
+    // by moving the elements on the shorter side. They count in the size.
+    constexpr void open(size_t index, size_t count) {
+        if (index < size_ - index) {
+            make_room_before(count);
+            start_ -= count;
+            move_down(start_, start_ + count, index);
+        } else {
+            make_room_behind(count);
+            move_up(start_ + index + count, start_ + index, size_ - index);
+        }
+        size_ += count;
+    }
+    template <typename... Args>
+    constexpr void emplace_at(size_t index, Args&&... args) {
+        if (index == size_) {
+            emplace_back(std::forward<Args>(args)...);
+        } else if (index == 0) {
+            emplace_front(std::forward<Args>(args)...);
+        } else {
+            // Made first: args may refer to elements that move.
+            T made{std::forward<Args>(args)...};
+            open(index, 1);
+            std::construct_at(place(index), std::move(made));
+        }
+    }
+    constexpr void put_in(size_t index, vector<T>& more) {
+        if (more.empty()) {
+            return;
+        }
+        open(index, more.size());
+        for (T& item : more) {
+            std::construct_at(place(index), std::move(item));
+            index += 1;
+        }
+    }
+    constexpr iterator erase_at(size_t from, size_t to, source_location at) {
+        if (to > size_ || from > to) {
+            fail_index(c"std::deque::erase", from > to ? from : to, size_, at);
+        }
+        size_t count = to - from;
+        if (count == 0) {
+            return iterator_to<T>(from);
+        }
+        destroy(from, count);
+        if (from < size_ - to) {
+            move_up(start_ + count, start_, from);
+            forget_front(count);
+        } else {
+            move_down(start_ + from, start_ + to, size_ - to);
+            forget_back(count);
+        }
+        return iterator_to<T>(from);
+    }
+    constexpr void drop_back(size_t count) {
+        destroy(size_ - count, count);
+        forget_back(count);
+    }
+    // The last count places hold no objects any more, or the first.
+    constexpr void forget_back(size_t count) {
+        if (count == 0) {
+            return;
+        }
+        size_t last = (start_ + size_ - 1) >> shift();
+        size_ -= count;
+        size_t kept = size_ == 0 ? start_ >> shift() : ((start_ + size_ - 1) >> shift()) + 1;
+        for (size_t slot = last + 1; slot > kept; --slot) {
+            retire(slot - 1);
+        }
+    }
+    constexpr void forget_front(size_t count) {
+        // There are elements left: those before the hole.
+        size_t first = start_ >> shift();
+        start_ += count;
+        size_ -= count;
+        for (size_t slot = first; slot < start_ >> shift(); ++slot) {
+            retire(slot);
+        }
+    }
+
+    T** map_ = nullptr;
+    size_t map_size_ = 0; // slots, without the null pointer behind them
+    size_t start_ = 0;    // the place of the first element
+    size_t size_ = 0;
+    T* spare_ = nullptr;  // an empty block to be used next
+};
+
+/// Takes out the elements equal to value; the answer is how many.
+export template <typename T, typename U>
+    requires requires(const T& a, const U& b) {
+        { a == b } -> std::convertible_to<bool>;
+    }
+constexpr size_t erase(deque<T>& d, const U& value) {
+    return std::erase_if(d, [&value](const T& x) -> bool { return x == value; });
+}
+/// Takes out the elements pred holds for; the answer is how many.
+export template <typename T, typename F>
+    requires accepts_<F, T>
+constexpr size_t erase_if(deque<T>& d, F pred) {
+    size_t before = d.size();
+    d.erase(std::remove_if(d, std::move(pred)), d.end());
+    return before - d.size();
+}

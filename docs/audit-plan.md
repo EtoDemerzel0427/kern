@@ -22,6 +22,7 @@
 |---|---|---|
 | `string`、`string_view` | [basic.string]、[string.view] | §4.5 |
 | `vector`、`array`、`span` | [vector]、[array]、[views.span] | §4.5 |
+| `deque`、`queue`、`priority_queue`、堆的算法 | [deque]、[queue]、[priority.queue]、[alg.heap.operations] | §4.5 |
 | `unordered_map`、`unordered_set`（M9） | [unord.map]、[unord.set]、[unord.req]、[unord.hash] | §4.5 |
 | `flat_map`、`flat_set`、`flat_multimap`、`flat_multiset`（M9） | [flat.map]、[flat.set]、[flat.multimap]、[flat.multiset] | §4.5 |
 | `pair`、`tuple`（M9）、`integer_sequence`（M9） | [pairs]、[tuple]、[intseq] | §4.5 |
@@ -115,4 +116,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | 标准库：[support] 第 17 章里有的（`numeric_limits`、`exit`、`source_location`、`initializer_list`、比较的结果类型）、[concepts] 第 18 章、[meta] 第 21 章 | `docs/audit/lib.support.md` | `test/audit/lib-support.kn`，C++ 的在 `test/audit/Inputs/lib-support.cpp` | 2026-12-26 |
 | 标准库：[mem] 第 20 章里有的（`unique_ptr`）、[utilities] 第 22 章前半（`pair`、`tuple`、`optional`、`variant`、`expected`、`function`、`hash`、`exchange` 这些小函数） | `docs/audit/lib.utility.md` | `test/audit/lib-utility.kn`，C++ 的在 `test/audit/Inputs/lib-utility.cpp` | 2026-12-26 |
 | 标准库：[utilities] 第 22 章后半（`<bit>`、`<charconv>`、`<format>`、`<print>`）、[strings] 第 23 章（`string`、`string_view`） | `docs/audit/lib.text.md` | `test/audit/lib-text.kn`，C++ 的在 `test/audit/Inputs/lib-text.cpp` | 2026-12-28 |
-| 标准库：[containers] 第 24 章里有的（`vector`、`array`、`span`、`unordered_map`、`unordered_set`、`flat_map`、`flat_set` 和 multi 版本、`initializer_list`），加上 `reverse_iterator` | `docs/audit/lib.containers.md` | `test/audit/lib-containers.kn`，C++ 的在 `test/audit/Inputs/lib-containers.cpp` | 2026-12-28 |
+| 标准库：[containers] 第 24 章里有的（`vector`、`array`、`span`、`unordered_map`、`unordered_set`、`flat_map`、`flat_set` 和 multi 版本、`initializer_list`），加上 `reverse_iterator`；之后补了 `deque`、`queue`、`priority_queue` 和堆的算法 | `docs/audit/lib.containers.md` | `test/audit/lib-containers.kn`、`lib-queues.kn`，C++ 的在 `test/audit/Inputs/` 的同名 `.cpp` | 2026-12-28 |

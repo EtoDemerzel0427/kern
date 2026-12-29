@@ -1291,12 +1291,9 @@ int32_t main() {
     std::stack<int32_t> s; // expect-error: a 'std::vector' is one
     std::list<int32_t> l; // expect-error: write a 'std::vector'
     std::unordered_multimap<int32_t, int32_t> n; // expect-error: std::flat_multimap
-    std::deque<int32_t> d; // expect-error: 'deque' is not a type in 'std'
-    std::queue<int32_t> q; // expect-error: 'queue' is not a type in 'std'
-    std::priority_queue<int32_t> p; // expect-error: 'priority_queue' is not a type in 'std'
     return 0;
 }
-// differs: §4.5 on purpose, but for deque, queue and priority_queue, which are not there yet
+// differs: §4.5 on purpose
 
 //--- own-elements-gone.kn
 // Undefined in C++ too, for a flat map, and for Kern's hash table: '[]' on the left

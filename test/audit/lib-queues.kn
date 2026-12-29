@@ -1,0 +1,590 @@
+// Audit of N4950: std::deque ([deque]), std::queue and std::priority_queue
+// ([queue], [priority.queue]) and the heap algorithms
+// ([alg.heap.operations]); docs/audit/lib.containers.md. The C++ twins are
+// in test/audit/Inputs/lib-queues.cpp.
+// RUN: %audit %s
+
+//--- deque-made.kn
+// [deque.cons]
+import std;
+int32_t main() {
+    std::deque<int32_t> a;
+    std::deque<int32_t> b = {1, 2, 3};
+    std::deque<int32_t> c{size_t(2), 7};
+    std::deque<int64_t> e{std::from_range, b};
+    std::deque<int32_t> f = b;
+    std::deque<int32_t> g = std::move(f);
+    std::println("{} {} {} {} {} {}", a, b, c, e, f.empty(), g);
+    a = b;
+    b.clear();
+    b.push_back(4);
+    g.assign(3, 9);
+    c.assign_range(a);
+    std::println("{} {} {} {}", a, b, g, c);
+    return 0;
+}
+//> [] [1, 2, 3] [7, 7] [1, 2, 3] true [1, 2, 3]
+//> [1, 2, 3] [4] [9, 9, 9] [1, 2, 3]
+
+//--- deque-ends.kn
+// [deque.overview], [deque.modifiers]
+import std;
+int32_t main() {
+    std::deque<std::string> d;
+    d.push_back("b");
+    d.push_front("a");
+    d.emplace_back("c") += "!";
+    d.emplace_front("z") += "?";
+    std::println("{} {} {} {}", d, d.front(), d.back(), d.size());
+    d.pop_front();
+    d.pop_back();
+    std::println("{} {}", d, d[1]);
+    d.resize(4);
+    d.resize(5, "e");
+    std::println("{}", d);
+    d.resize(1);
+    d.shrink_to_fit();
+    std::println("{}", d);
+    return 0;
+}
+//> ["z?", "a", "b", "c!"] z? c! 4
+//> ["a", "b"] b
+//> ["a", "b", "", "", "e"]
+//> ["a"]
+
+//--- deque-middle.kn
+// [deque.modifiers]
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {1, 2, 3, 4, 5, 6};
+    auto a = d.insert(d.begin() + 1, 10);
+    std::println("{} {}", *a, a - d.begin());
+    auto b = d.insert(d.end() - 1, 2, 20);
+    std::println("{} {}", *b, b - d.begin());
+    auto c = d.emplace(d.begin() + 4, 30);
+    std::println("{} {}", d, c - d.begin());
+    auto e = d.erase(d.begin() + 1);
+    std::println("{} {}", *e, d);
+    auto f = d.erase(d.begin() + 2, d.begin() + 5);
+    std::println("{} {}", *f, d);
+    std::println("{}", d.erase(d.begin(), d.end()) == d.end());
+    return 0;
+}
+//> 10 1
+//> 20 6
+//> [1, 10, 2, 3, 30, 4, 5, 20, 20, 6] 4
+//> 2 [1, 2, 3, 30, 4, 5, 20, 20, 6]
+//> 5 [1, 2, 5, 20, 20, 6]
+//> true
+
+//--- deque-ranges.kn
+// [deque.syn], [sequence.reqmts]
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {1, 2};
+    std::vector<int32_t> v = {7, 8, 9};
+    d.append_range(v);
+    d.prepend_range(v);
+    auto it = d.insert_range(d.begin() + 4, std::span<int32_t>{v.data(), size_t(2)});
+    std::println("{} {}", d, it - d.begin());
+    return 0;
+}
+//> [7, 8, 9, 1, 7, 8, 2, 7, 8, 9] 4
+
+//--- deque-own-elements.kn
+// [sequence.reqmts]: an argument can be one of the elements.
+import std;
+int32_t main() {
+    std::deque<std::string> d = {"a long enough one for the heap", "b", "c"};
+    d.push_back(d[0]);
+    d.push_front(d[1]);
+    d.insert(d.begin() + 2, d[4]);
+    d.insert(d.begin() + 1, 2, d[3]);
+    d.emplace(d.begin() + 3, d[0]);
+    std::println("{}", d);
+    return 0;
+}
+//> ["b", "b", "b", "b", "a long enough one for the heap", "a long enough one for the heap", "b", "c", "a long enough one for the heap"]
+
+//--- deque-references.kn
+// [deque.modifiers]/1: what is put in or taken out at the ends leaves the references
+// to the others good.
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {5};
+    int32_t& kept = d[0];
+    for (int32_t i = 0; i < 10000; ++i) {
+        d.push_back(i);
+        d.push_front(i);
+    }
+    kept += 1;
+    for (int32_t i = 0; i < 10000; ++i) {
+        d.pop_front();
+    }
+    std::println("{} {} {}", kept, d.front(), &kept == &d.front());
+    return 0;
+}
+//> 6 6 true
+
+//--- deque-moves.kn
+// [deque.modifiers]: at the ends nothing moves. In the middle C++ leaves open what does.
+import std;
+struct Tr {
+    int32_t id;
+    constexpr Tr(int32_t n) : id{n} {}
+    Tr(const Tr& o) : id{o.id} { std::println("copy {}", id); }
+    Tr(Tr&& o) : id{o.id} { std::println("move {}", id); o.id = -1; }
+    ~Tr() { if (id >= 0) { std::println("gone {}", id); } }
+};
+int32_t main() {
+    std::deque<Tr> d;
+    d.emplace_back(1);
+    d.emplace_back(2);
+    d.emplace_front(0);
+    std::println("--");
+    d.push_back(Tr{3});
+    std::println("--");
+    std::deque<Tr> e = std::move(d);
+    std::println("-- {}", e.size());
+    e.pop_front();
+    e.pop_back();
+    std::println("--");
+    return 0;
+}
+//> --
+//> move 3
+//> --
+//> -- 4
+//> gone 0
+//> gone 3
+//> --
+//> gone 1
+//> gone 2
+
+//--- deque-pinned.kn
+// [deque.overview]/2: elements that cannot be moved.
+import std;
+struct Pin {
+    int32_t v;
+    constexpr Pin(int32_t n) : v{n} {}
+    Pin(const Pin&) = delete;
+    Pin& operator=(const Pin&) = delete;
+};
+int32_t main() {
+    std::deque<Pin> d;
+    for (int32_t i = 0; i < 3000; ++i) {
+        d.emplace_back(i);
+        d.emplace_front(-i);
+    }
+    d.pop_front();
+    int64_t s = 0;
+    for (const Pin& p : d) {
+        s += int64_t(p.v);
+    }
+    std::println("{} {} {}", s, d.front().v, d.back().v);
+    return 0;
+}
+//> 2999 -2998 2999
+
+//--- deque-iterators.kn
+// [deque.syn], [random.access.iterators]
+import std;
+int32_t main() {
+    std::deque<int32_t> d;
+    for (int32_t i = 0; i < 5000; ++i) {
+        d.push_back(i);
+    }
+    auto it = d.begin() + 2500;
+    std::println("{} {} {} {}", *it, it[2000], it[-2000], *(it - 1));
+    std::println("{} {} {}", d.end() - it, it < d.end(), it - d.begin());
+    std::deque<int32_t>::const_iterator c = it;
+    std::println("{} {}", c == it, *(2 + c));
+    it += 2000;
+    it -= 4000;
+    std::println("{} {} {}", *it++, *it--, *--it);
+    int64_t s = 0;
+    for (auto r = d.rbegin(); r != d.rend(); ++r) {
+        s = s * 31 % 1000003 + int64_t(*r);
+    }
+    size_t back = 10;
+    std::println("{} {} {} {}", s, *d.rbegin(), d.rbegin()[4999], *(d.rbegin() + back));
+    return 0;
+}
+//> 2500 4500 500 2499
+//> 2500 true 2500
+//> true 2502
+//> 500 501 499
+//> 75357 4999 0 4989
+
+//--- deque-full-blocks.kn
+// [deque.syn]: the last block is full. Now and then another block starts right
+// behind it, and the end is not to be taken for that one.
+import std;
+int32_t main() {
+    std::vector<std::deque<int32_t>> all;
+    int64_t n = 0;
+    int64_t s = 0;
+    for (int32_t round = 0; round < 40; ++round) {
+        std::deque<int32_t> d;
+        std::deque<int32_t> e;
+        for (int32_t i = 0; i < 16384; ++i) {
+            d.push_front(i);
+            e.push_back(i);
+        }
+        for (int32_t x : d) {
+            s += int64_t(x);
+            ++n;
+        }
+        auto last = d.end();
+        --last;
+        s += int64_t(*last) + int64_t(d.end() - d.begin());
+        if (d.begin() + 16384 != d.end()) {
+            s = 0;
+        }
+        all.push_back(std::move(d));
+        if (round % 2 == 0) {
+            all.push_back(std::move(e));
+        }
+    }
+    std::println("{} {}", n, s);
+    return 0;
+}
+//> 655360 5369036800
+
+//--- deque-compare.kn
+// [deque.syn]
+import std;
+int32_t main() {
+    std::deque<int32_t> a = {1, 2, 3};
+    std::deque<int32_t> b = {1, 2, 4};
+    std::deque<int32_t> c = {1, 2};
+    std::println("{} {} {} {}", a == b, a < b, c < a, a == a);
+    std::println("{}", std::is_gt(a <=> c));
+    return 0;
+}
+//> false true true true
+//> true
+
+//--- deque-of-itself.kn
+// [deque.overview]: C++ allows it for vector, but not for deque.
+import std;
+struct Node {
+    int32_t v;
+    std::deque<Node> below;
+};
+int32_t main() {
+    Node n{1, std::deque<Node>{}};
+    n.below.push_back(Node{2, std::deque<Node>{}});
+    Node m = n;
+    std::println("{}", m.below[0].v);
+    return 0;
+}
+//> 2
+// differs: §4.5 the element type may still be incomplete
+
+//--- deque-erasure.kn
+// [deque.erasure]
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {1, 2, 3, 2, 5, 6};
+    size_t a = std::erase(d, 2);
+    size_t b = std::erase_if(d, [](int32_t x) { return x > 4; });
+    std::println("{} {} {}", a, b, d);
+    return 0;
+}
+//> 2 2 [1, 3]
+
+//--- deque-sort.kn
+// [sort], [stable.sort]: any random access range.
+import std;
+int32_t main() {
+    std::deque<int32_t> d;
+    int32_t x = 1;
+    for (int32_t i = 0; i < 5000; ++i) {
+        x = (x * 211 + 17) % 7919;
+        d.push_front(x);
+    }
+    std::sort(d);
+    std::println("{} {} {}", d[0], d[2500], d[4999]);
+    std::stable_sort(d, std::greater{}, [](int32_t n) { return n % 10; });
+    std::println("{} {} {}", d[0], d[1], d[4999]);
+    std::reverse(d);
+    std::println("{} {}", d[0], std::find(d, 3) - d.begin());
+    return 0;
+}
+//> 1 3844 7916
+//> 19 39 7910
+//> 7910 2032
+
+//--- deque-constexpr.kn
+// [deque.syn]: C++23 has none of it while compiling.
+import std;
+constexpr int32_t sum() {
+    std::deque<int32_t> d;
+    for (int32_t i = 0; i < 3000; ++i) {
+        d.push_back(i);
+        if (i % 3 == 0) {
+            d.pop_front();
+        }
+    }
+    std::priority_queue<int32_t> p{std::from_range, d};
+    p.pop();
+    return p.top() + d.front();
+}
+static_assert(sum() == 2998 + 1000);
+int32_t main() { return 0; }
+// differs: §4.5 usable while compiling, as in C++26
+
+//--- deque-index.kn
+// [sequence.reqmts]
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {1, 2}; d.pop_back(); std::println("{}", d[1] * 0);
+    return 0;
+}
+// exit-code: -6
+// differs: §4.5 undefined in C++, the program stops here
+
+//--- deque-pop-empty.kn
+// [sequence.reqmts]
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {1}; d.pop_front(); d.pop_front();
+    return 0;
+}
+// exit-code: -6
+// differs: §4.5 undefined in C++, the program stops here
+
+//--- deque-erase-end.kn
+// [sequence.reqmts]
+import std;
+int32_t main() {
+    std::deque<int32_t> d = {1}; d.erase(d.end());
+    return 0;
+}
+// exit-code: -6
+// differs: §4.5 undefined in C++, the program stops here
+
+//--- queue-pop-empty.kn
+// [queue.defn]
+import std;
+int32_t main() {
+    std::queue<int32_t> q; q.pop();
+    return 0;
+}
+// exit-code: -6
+// differs: §4.5 undefined in C++, the program stops here
+
+//--- priority-queue-top-empty.kn
+// [priqueue.members]
+import std;
+int32_t main() {
+    std::priority_queue<int32_t> q; std::println("{}", q.top());
+    return 0;
+}
+// exit-code: -6
+// differs: §4.5 undefined in C++, the program stops here
+
+//--- deque-errors.kn
+// [deque.syn]
+import std;
+int32_t main() {
+    std::deque<int32_t> d;
+    d.reserve(4); // expect-error: 'deque' has no member function 'reserve'
+    d.push_back("a"); // expect-error: cannot pass a value of type 'std::string_view'
+    d.erase(1); // expect-error: cannot pass a value of type 'int32_t'
+    const std::deque<int32_t> c = {2, 1};
+    std::sort(c); // expect-error: no overload of 'std::sort'
+    return 0;
+}
+
+//--- queue-use.kn
+// [queue.defn], [queue.cons], [queue.mod]
+import std;
+int32_t main() {
+    std::queue<std::string> q;
+    q.push("a");
+    q.push("b");
+    q.emplace("c") += "!";
+    q.front() += "?";
+    std::println("{} {} {} {}", q.front(), q.back(), q.size(), q.empty());
+    std::string first = std::move(q.front());
+    q.pop();
+    std::println("{} {}", first, q);
+    std::vector<std::string> v = {"d", "e"};
+    q.push_range(v);
+    std::queue<std::string> r = q;
+    std::println("{} {}", r, r == q);
+    r.pop();
+    std::println("{} {}", r == q, q < r);
+    std::swap(q, r);
+    std::println("{} {}", q.size(), r.size());
+    std::queue<std::string> t{std::from_range, v};
+    std::queue<int32_t> u{std::deque<int32_t>{{4, 5}}};
+    std::println("{} {}", t, u);
+    return 0;
+}
+//> a? c! 3 false
+//> a? ["b", "c!"]
+//> ["b", "c!", "d", "e"] true
+//> false true
+//> 3 4
+//> ["d", "e"] [4, 5]
+
+//--- queue-walk.kn
+// [queue.defn]: a graph from one node, breadth first.
+import std;
+int32_t main() {
+    std::vector<std::vector<int32_t>> next = {{1, 2}, {3}, {3, 4}, {5}, {5}, {}};
+    std::vector<int32_t> steps{next.size(), -1};
+    std::queue<int32_t> q;
+    q.push(0);
+    steps[0] = 0;
+    while (!q.empty()) {
+        int32_t at = q.front();
+        q.pop();
+        for (int32_t to : next[size_t(at)]) {
+            if (steps[size_t(to)] < 0) {
+                steps[size_t(to)] = steps[size_t(at)] + 1;
+                q.push(to);
+            }
+        }
+    }
+    std::println("{}", steps);
+    return 0;
+}
+//> [0, 1, 1, 2, 2, 3]
+
+//--- queue-errors.kn
+// [queue.defn], [queue.syn]
+import std;
+int32_t main() {
+    std::queue<int32_t> q;
+    int32_t x = q.pop(); // expect-error: with a value of type 'void'
+    for (int32_t y : q) {} // expect-error: 'queue' has no 'begin'
+    std::queue<int32_t, std::vector<int32_t>> v;
+    v.pop(); // expect-error: 'vector' has no member function 'pop_front'
+    std::queue<int32_t, std::deque<int64_t>> w; // expect-error: 'container_of_<std::deque<int64_t>, int32_t>' does not hold
+    return 0;
+}
+
+//--- priority-queue-use.kn
+// [priority.queue]
+import std;
+struct Job {
+    int32_t at;
+    std::string name;
+};
+int32_t main() {
+    std::priority_queue<int32_t> most;
+    for (int32_t x : std::vector<int32_t>{{3, 9, 4, 9, 1}}) {
+        most.push(x);
+    }
+    std::println("{} {}", most.top(), most.size());
+    while (!most.empty()) {
+        std::print("{} ", most.top());
+        most.pop();
+    }
+    std::vector<int32_t> v = {5, 2, 8};
+    std::priority_queue<int32_t, std::vector<int32_t>, std::greater> least{std::from_range, v};
+    least.push_range(v);
+    least.emplace(1);
+    std::println("{} {}", least.top(), least.size());
+    auto later = [](const Job& a, const Job& b) { return a.at > b.at; };
+    std::priority_queue<Job, std::vector<Job>, decltype(later)> jobs{later};
+    jobs.push(Job{3, "c"});
+    jobs.push(Job{1, "a"});
+    jobs.push(Job{2, "b"});
+    std::print("{}", jobs.top().name);
+    jobs.pop();
+    std::println("{}", jobs.top().name);
+    std::priority_queue<int32_t> made{std::less{}, v};
+    std::println("{} {}", made.top(), made);
+    return 0;
+}
+//> 9 5
+//> 9 9 4 3 1 1 7
+//> ab
+//> 8 [8, 2, 5]
+
+//--- priority-queue-moved.kn
+// [priqueue.members]: elements that cannot be copied.
+import std;
+int32_t main() {
+    auto less = [](const std::unique_ptr<int32_t>& a, const std::unique_ptr<int32_t>& b) { return *a < *b; };
+    std::priority_queue<std::unique_ptr<int32_t>, std::vector<std::unique_ptr<int32_t>>, decltype(less)> q{less};
+    for (int32_t i = 0; i < 20; ++i) {
+        q.push(std::make_unique<int32_t>(i * 7 % 20));
+    }
+    q.pop();
+    std::println("{} {}", *q.top(), q.size());
+    return 0;
+}
+//> 18 19
+
+//--- priority-queue-errors.kn
+// [priority.queue]
+import std;
+struct Plain {
+    int32_t v;
+};
+int32_t main() {
+    std::priority_queue<int32_t> q;
+    q.push(1);
+    q.top() = 4; // expect-error: cannot assign to a const object
+    std::priority_queue<Plain> p;
+    p.push(Plain{1}); // expect-error: operator '<' cannot be applied to 'Plain' and 'Plain'
+    std::priority_queue<int32_t, std::greater> r; // expect-error: 'std::greater' has no member type 'value_type'
+    return 0;
+}
+
+//--- heap-use.kn
+// [alg.heap.operations]
+import std;
+struct Job {
+    int32_t at;
+    int32_t id;
+};
+int32_t main() {
+    std::vector<int32_t> v = {3, 1, 4, 1, 5, 9, 2, 6};
+    std::println("{} {}", std::is_heap(v), std::is_heap_until(v) - v.begin());
+    std::make_heap(v);
+    std::println("{} {}", std::is_heap(v), v.front());
+    v.push_back(7);
+    std::push_heap(v);
+    std::pop_heap(v);
+    std::println("{} {}", v.back(), v.front());
+    v.pop_back();
+    std::sort_heap(v);
+    std::println("{}", v);
+    std::make_heap(v, std::greater{});
+    std::println("{} {}", v.front(), std::is_heap(v, std::greater{}));
+    std::vector<Job> jobs = {Job{5, 1}, Job{2, 2}, Job{8, 3}};
+    std::make_heap(jobs, std::greater{}, [](const Job& j) { return j.at; });
+    std::println("{}", jobs.front().id);
+    std::vector<int32_t> none;
+    std::make_heap(none);
+    std::println("{} {}", std::is_heap(none), std::is_heap_until(none) == none.end());
+    return 0;
+}
+//> false 2
+//> true 9
+//> 9 7
+//> [1, 1, 2, 3, 4, 5, 6, 7]
+//> 1 true
+//> 2
+//> true true
+
+//--- heap-of-deque.kn
+// [alg.heap.operations]: any random access range.
+import std;
+int32_t main() {
+    std::deque<std::string> d = {"b", "a", "d", "c"};
+    std::make_heap(d);
+    std::pop_heap(d);
+    std::println("{} {}", d.back(), d.front());
+    std::span<std::string> none;
+    std::sort_heap(none);
+    return 0;
+}
+//> d c

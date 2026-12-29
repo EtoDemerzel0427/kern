@@ -548,6 +548,29 @@ constexpr void insertion_sort_(I first, size_t n, C& comp, P& proj) {
     }
 }
 
+//===--- Heaps ---------------------------------------------------------===//
+//
+// A range is a heap if no element is before one of the two "below" it: the
+// ones below the element at i are at 2i + 1 and 2i + 2. So the first is
+// the largest, or whatever comp puts last, and putting one in or taking
+// the first out takes O(log n) steps. priority_queue is made of these.
+
+/// Moves the element at i up to where it belongs among those above it.
+template <typename I, typename C, typename P>
+constexpr void sift_up_(I first, size_t i, C& comp, P& proj) {
+    if (i == 0 || !comp(proj(first[(i - 1) / 2]), proj(first[i]))) {
+        return;
+    }
+    auto held = std::move(first[i]);
+    do {
+        size_t above = (i - 1) / 2;
+        first[i] = std::move(first[above]);
+        i = above;
+    } while (i > 0 && comp(proj(first[(i - 1) / 2]), proj(held)));
+    first[i] = std::move(held);
+}
+
+/// Moves the element at i down to where it belongs among those below it.
 template <typename I, typename C, typename P>
 constexpr void sift_down_(I first, size_t i, size_t n, C& comp, P& proj) {
     auto held = std::move(first[i]);
@@ -569,14 +592,179 @@ constexpr void sift_down_(I first, size_t i, size_t n, C& comp, P& proj) {
 }
 
 template <typename I, typename C, typename P>
-constexpr void heap_sort_(I first, size_t n, C& comp, P& proj) {
+constexpr void make_heap_(I first, size_t n, C& comp, P& proj) {
     for (size_t i = n / 2; i > 0; --i) {
         sift_down_(first, i - 1, n, comp, proj);
     }
-    for (size_t end = n; end > 1; --end) {
-        std::swap(first[0], first[end - 1]);
-        sift_down_(first, 0, end - 1, comp, proj);
+}
+
+/// Swaps the first of n elements with the last and makes a heap of the
+/// others again. The one from the end is small, so it belongs far down:
+/// the hole goes all the way without looking at it, one comparison for a
+/// level instead of two, and it comes up from there (Floyd).
+template <typename I, typename C, typename P>
+constexpr void pop_heap_(I first, size_t n, C& comp, P& proj) {
+    if (n < 2) {
+        return;
     }
+    size_t last = n - 1;
+    auto held = std::move(first[last]);
+    first[last] = std::move(first[0]);
+    size_t hole = 0;
+    size_t child = 2;
+    while (child < last) {
+        // As in halve: without a branch only if it is a quick comparison.
+        if constexpr (compares_fast<remove_cvref_t<decltype(proj(first[0]))>>) {
+            child -= size_t(bool(comp(proj(first[child]), proj(first[child - 1]))));
+        } else if (comp(proj(first[child]), proj(first[child - 1]))) {
+            if !consteval {
+                __kern_keep_branch();
+            }
+            --child;
+        }
+        first[hole] = std::move(first[child]);
+        hole = child;
+        child = 2 * hole + 2;
+    }
+    if (child == last) {
+        first[hole] = std::move(first[child - 1]);
+        hole = child - 1;
+    }
+    while (hole > 0 && comp(proj(first[(hole - 1) / 2]), proj(held))) {
+        first[hole] = std::move(first[(hole - 1) / 2]);
+        hole = (hole - 1) / 2;
+    }
+    first[hole] = std::move(held);
+}
+
+template <typename I, typename C, typename P>
+constexpr void sort_heap_(I first, size_t n, C& comp, P& proj) {
+    for (size_t end = n; end > 1; --end) {
+        pop_heap_(first, end, comp, proj);
+    }
+}
+
+template <typename I, typename C, typename P>
+constexpr void heap_sort_(I first, size_t n, C& comp, P& proj) {
+    make_heap_(first, n, comp, proj);
+    sort_heap_(first, n, comp, proj);
+}
+
+/// Puts the elements in the order of a heap, in O(n).
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void make_heap(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    make_heap_(first, size_t(r.end() - first), comp, proj);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void make_heap(R&& r, C comp) {
+    std::make_heap(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void make_heap(R&& r) {
+    std::make_heap(r, less{}, identity{});
+}
+
+/// Makes a heap of a range that is one but for the last element: what to
+/// do after "v.push_back(x)".
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void push_heap(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    if (n > 1) {
+        sift_up_(first, n - 1, comp, proj);
+    }
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void push_heap(R&& r, C comp) {
+    std::push_heap(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void push_heap(R&& r) {
+    std::push_heap(r, less{}, identity{});
+}
+
+/// Moves the first element of a heap to the end and makes a heap of the
+/// others: what to do before "v.pop_back()".
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void pop_heap(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    pop_heap_(first, size_t(r.end() - first), comp, proj);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void pop_heap(R&& r, C comp) {
+    std::pop_heap(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void pop_heap(R&& r) {
+    std::pop_heap(r, less{}, identity{});
+}
+
+/// Sorts the elements of a heap.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void sort_heap(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    sort_heap_(first, size_t(r.end() - first), comp, proj);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void sort_heap(R&& r, C comp) {
+    std::sort_heap(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void sort_heap(R&& r) {
+    std::sort_heap(r, less{}, identity{});
+}
+
+/// The first element that would have to be further up, or end().
+export template <typename R, typename C, typename P>
+    requires random_access_range<R> && relation_on_<C, R, P>
+constexpr auto is_heap_until(R& r, C comp, P proj) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    size_t i = 1;
+    while (i < n && !comp(proj(first[(i - 1) / 2]), proj(first[i]))) {
+        ++i;
+    }
+    return n == 0 ? first : first + ptrdiff_t(i);
+}
+export template <typename R, typename C>
+    requires random_access_range<R> && relation_on_<C, R, identity>
+constexpr auto is_heap_until(R& r, C comp) {
+    return std::is_heap_until(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires random_access_range<R> && relation_on_<less, R, identity>
+constexpr auto is_heap_until(R& r) {
+    return std::is_heap_until(r, less{}, identity{});
+}
+
+/// Whether the elements are in the order of a heap.
+export template <typename R, typename C, typename P>
+    requires random_access_range<R> && relation_on_<C, R, P>
+constexpr bool is_heap(const R& r, C comp, P proj) {
+    return std::is_heap_until(r, std::move(comp), std::move(proj)) == r.end();
+}
+export template <typename R, typename C>
+    requires random_access_range<R> && relation_on_<C, R, identity>
+constexpr bool is_heap(const R& r, C comp) {
+    return std::is_heap(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires random_access_range<R> && relation_on_<less, R, identity>
+constexpr bool is_heap(const R& r) {
+    return std::is_heap(r, less{}, identity{});
 }
 
 // From here on the comparison takes the projection into account: "less"
@@ -584,14 +772,14 @@ constexpr void heap_sort_(I first, size_t n, C& comp, P& proj) {
 
 /// Insertion sort of [begin, end) where *(begin - 1) is not after any of
 /// them, so the scan needs no bound.
-template <typename T, typename L>
-constexpr void unguarded_insertion_sort_(T* begin, T* end, L& less) {
-    for (T* cur = begin + 1; cur < end; ++cur) {
+template <typename I, typename L>
+constexpr void unguarded_insertion_sort_(I begin, I end, L& less) {
+    for (I cur = begin + 1; cur < end; ++cur) {
         if (!less(*cur, *(cur - 1))) {
             continue;
         }
-        T held = std::move(*cur);
-        T* sift = cur;
+        auto held = std::move(*cur);
+        I sift = cur;
         do {
             *sift = std::move(*(sift - 1));
             --sift;
@@ -602,16 +790,16 @@ constexpr void unguarded_insertion_sort_(T* begin, T* end, L& less) {
 
 /// An insertion sort that gives up once it has moved elements 8 places:
 /// true if [begin, end) is sorted.
-template <typename T, typename L>
-constexpr bool partial_insertion_sort_(T* begin, T* end, L& less) {
+template <typename I, typename L>
+constexpr bool partial_insertion_sort_(I begin, I end, L& less) {
     if (begin == end) {
         return true;
     }
     size_t moved = 0;
-    for (T* cur = begin + 1; cur < end; ++cur) {
+    for (I cur = begin + 1; cur < end; ++cur) {
         if (less(*cur, *(cur - 1))) {
-            T held = std::move(*cur);
-            T* sift = cur;
+            auto held = std::move(*cur);
+            I sift = cur;
             do {
                 *sift = std::move(*(sift - 1));
                 --sift;
@@ -626,14 +814,14 @@ constexpr bool partial_insertion_sort_(T* begin, T* end, L& less) {
     return true;
 }
 
-template <typename T, typename L>
-constexpr void sort2_(T* a, T* b, L& less) {
+template <typename I, typename L>
+constexpr void sort2_(I a, I b, L& less) {
     if (less(*b, *a)) {
         std::swap(*a, *b);
     }
 }
-template <typename T, typename L>
-constexpr void sort3_(T* a, T* b, T* c, L& less) {
+template <typename I, typename L>
+constexpr void sort3_(I a, I b, I c, L& less) {
     sort2_(a, b, less);
     sort2_(b, c, less);
     sort2_(a, b, less);
@@ -644,11 +832,11 @@ constexpr void sort3_(T* a, T* b, T* c, L& less) {
 /// nothing had to be moved. *(begin - 1) or *(end - 1)... are sentinels as
 /// set up by the caller: some element in the part is not before the
 /// pivot, and the median-of-three left one that is not after it.
-template <typename T, typename L>
-constexpr T* partition_right_(T* begin, T* end, L& less, bool& already) {
-    T pivot = std::move(*begin);
-    T* first = begin;
-    T* last = end;
+template <typename I, typename L>
+constexpr I partition_right_(I begin, I end, L& less, bool& already) {
+    auto pivot = std::move(*begin);
+    I first = begin;
+    I last = end;
     do {
         ++first;
     } while (less(*first, pivot));
@@ -674,7 +862,7 @@ constexpr T* partition_right_(T* begin, T* end, L& less, bool& already) {
             --last;
         } while (!less(*last, pivot));
     }
-    T* pivot_pos = first - 1;
+    I pivot_pos = first - 1;
     *begin = std::move(*pivot_pos);
     *pivot_pos = std::move(pivot);
     return pivot_pos;
@@ -682,8 +870,8 @@ constexpr T* partition_right_(T* begin, T* end, L& less, bool& already) {
 
 /// Swaps the elements at the offsets the block partition found: num of
 /// them on each side.
-template <typename T>
-constexpr void swap_offsets_(T* first, T* last, const uint8_t* left, const uint8_t* right,
+template <typename I>
+constexpr void swap_offsets_(I first, I last, const uint8_t* left, const uint8_t* right,
                    size_t num, bool use_swaps) {
     if (use_swaps) {
         // As many on both sides: a rotation would leave one in place.
@@ -697,9 +885,9 @@ constexpr void swap_offsets_(T* first, T* last, const uint8_t* left, const uint8
     }
     // One rotation through all of them: two moves per pair instead of
     // three.
-    T* l = first + left[0];
-    T* r = last - right[0];
-    T held = std::move(*l);
+    I l = first + left[0];
+    I r = last - right[0];
+    auto held = std::move(*l);
     *l = std::move(*r);
     for (size_t i = 1; i < num; ++i) {
         l = first + left[i];
@@ -713,11 +901,11 @@ constexpr void swap_offsets_(T* first, T* last, const uint8_t* left, const uint8
 /// partition_right_ without a branch on the outcome of a comparison:
 /// blocks of 64 elements are compared first on each side, writing down
 /// the offsets of those on the wrong side, and then swapped in pairs.
-template <typename T, typename L>
-constexpr T* partition_right_branchless_(T* begin, T* end, L& less, bool& already) {
-    T pivot = std::move(*begin);
-    T* first = begin;
-    T* last = end;
+template <typename I, typename L>
+constexpr I partition_right_branchless_(I begin, I end, L& less, bool& already) {
+    auto pivot = std::move(*begin);
+    I first = begin;
+    I last = end;
     do {
         ++first;
     } while (less(*first, pivot));
@@ -739,8 +927,8 @@ constexpr T* partition_right_branchless_(T* begin, T* end, L& less, bool& alread
         ++first;
         std::array<uint8_t, 64> left{};
         std::array<uint8_t, 64> right{};
-        T* left_base = first;
-        T* right_base = last;
+        I left_base = first;
+        I right_base = last;
         size_t num_l = 0;
         size_t num_r = 0;
         size_t start_l = 0;
@@ -793,7 +981,7 @@ constexpr T* partition_right_branchless_(T* begin, T* end, L& less, bool& alread
             last = first;
         }
     }
-    T* pivot_pos = first - 1;
+    I pivot_pos = first - 1;
     *begin = std::move(*pivot_pos);
     *pivot_pos = std::move(pivot);
     return pivot_pos;
@@ -802,11 +990,11 @@ constexpr T* partition_right_branchless_(T* begin, T* end, L& less, bool& alread
 /// Partitions [begin, end) around *begin with the elements equal to it on
 /// the left: used when the pivot equals the element before the part, so
 /// that all of them are done with at once. Gives where the pivot ends up.
-template <typename T, typename L>
-constexpr T* partition_left_(T* begin, T* end, L& less) {
-    T pivot = std::move(*begin);
-    T* first = begin;
-    T* last = end;
+template <typename I, typename L>
+constexpr I partition_left_(I begin, I end, L& less) {
+    auto pivot = std::move(*begin);
+    I first = begin;
+    I last = end;
     do {
         --last;
     } while (less(pivot, *last));
@@ -831,14 +1019,14 @@ constexpr T* partition_left_(T* begin, T* end, L& less) {
             ++first;
         } while (!less(pivot, *first));
     }
-    T* pivot_pos = last;
+    I pivot_pos = last;
     *begin = std::move(*pivot_pos);
     *pivot_pos = std::move(pivot);
     return pivot_pos;
 }
 
-template <bool Branchless, typename T, typename L>
-constexpr void pdqsort_(T* begin, T* end, L& less, size_t bad_allowed, bool leftmost) {
+template <bool Branchless, typename I, typename L>
+constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmost) {
     while (true) {
         size_t size = size_t(end - begin);
         if (size < 24) {
@@ -871,7 +1059,7 @@ constexpr void pdqsort_(T* begin, T* end, L& less, size_t bad_allowed, bool left
         }
 
         bool already = false;
-        T* pivot_pos = nullptr;
+        I pivot_pos = begin;
         if constexpr (Branchless) {
             pivot_pos = partition_right_branchless_(begin, end, less, already);
         } else {
@@ -921,8 +1109,9 @@ constexpr void pdqsort_(T* begin, T* end, L& less, size_t bad_allowed, bool left
     }
 }
 
-template <typename T, typename C, typename P>
-constexpr void sort_(T* first, size_t n, C& comp, P& proj) {
+template <typename I, typename C, typename P>
+constexpr void sort_(I first, size_t n, C& comp, P& proj) {
+    using T = remove_cvref_t<decltype(*first)>;
     if (n < 2) {
         return;
     }
@@ -944,9 +1133,7 @@ constexpr void sort_(T* first, size_t n, C& comp, P& proj) {
     }
 }
 
-/// Sorts the elements; equivalent ones end up in no particular order. The
-/// elements have to be next to each other in memory (begin() gives a
-/// pointer), as in every container here that is a random-access range.
+/// Sorts the elements; equivalent ones end up in no particular order.
 export template <typename R, typename C, typename P>
     requires permutable_<R> && relation_on_<C, R, P>
 constexpr void sort(R&& r, C comp, P proj) {
@@ -974,8 +1161,8 @@ constexpr void sort(R&& r) {
 
 /// Merges the sorted [a, a_end) and [b, b_end) into out, which holds no
 /// objects yet. Of equivalent elements those of a come first.
-template <typename T, typename L>
-constexpr void merge_construct_(T* a, T* a_end, T* b, T* b_end, T* out, L& less) {
+template <typename I, typename T, typename L>
+constexpr void merge_construct_(I a, I a_end, I b, I b_end, T* out, L& less) {
     while (a != a_end && b != b_end) {
         if (less(*b, *a)) {
             std::construct_at(out, std::move(*b));
@@ -997,8 +1184,8 @@ constexpr void merge_construct_(T* a, T* a_end, T* b, T* b_end, T* out, L& less)
 }
 
 /// The same into out, whose objects are assigned.
-template <typename T, typename L>
-constexpr void merge_assign_(T* a, T* a_end, T* b, T* b_end, T* out, L& less) {
+template <typename I, typename T, typename L>
+constexpr void merge_assign_(T* a, T* a_end, T* b, T* b_end, I out, L& less) {
     while (a != a_end && b != b_end) {
         if (less(*b, *a)) {
             *out = std::move(*b);
@@ -1020,8 +1207,8 @@ constexpr void merge_assign_(T* a, T* a_end, T* b, T* b_end, T* out, L& less) {
 }
 
 /// Sorts [first, first + n), with room for n objects at buffer.
-template <typename T, typename L>
-constexpr void stable_sort_in_place_(T* first, size_t n, T* buffer, L& less) {
+template <typename I, typename T, typename L>
+constexpr void stable_sort_in_place_(I first, size_t n, T* buffer, L& less) {
     size_t small = std::is_trivially_copyable_v<T> ? 128 : 16;
     if (n <= small) {
         identity same;
@@ -1039,8 +1226,8 @@ constexpr void stable_sort_in_place_(T* first, size_t n, T* buffer, L& less) {
 
 /// Sorts [first, first + n) into out, where there are no objects yet.
 /// The elements are left moved from.
-template <typename T, typename L>
-constexpr void stable_sort_into_(T* first, size_t n, T* out, L& less) {
+template <typename I, typename T, typename L>
+constexpr void stable_sort_into_(I first, size_t n, T* out, L& less) {
     if (n <= 8) {
         // An insertion sort that builds the result in out.
         for (size_t i = 0; i < n; ++i) {
@@ -1066,8 +1253,9 @@ constexpr void stable_sort_into_(T* first, size_t n, T* out, L& less) {
     merge_construct_(first, first + half, first + half, first + n, out, less);
 }
 
-template <typename T, typename C, typename P>
-constexpr void stable_sort_(T* first, size_t n, C& comp, P& proj) {
+template <typename I, typename C, typename P>
+constexpr void stable_sort_(I first, size_t n, C& comp, P& proj) {
+    using T = remove_cvref_t<decltype(*first)>;
     auto before = [&comp, &proj](const T& a, const T& b) -> bool {
         return comp(proj(a), proj(b));
     };
@@ -1081,9 +1269,7 @@ constexpr void stable_sort_(T* first, size_t n, C& comp, P& proj) {
     std::deallocate(buffer, n);
 }
 
-/// Like sort, and elements that are equivalent keep their order. The
-/// elements have to be next to each other in memory (begin() gives a
-/// pointer), as in every container that is a random-access range here.
+/// Like sort, and elements that are equivalent keep their order.
 export template <typename R, typename C, typename P>
     requires permutable_<R> && relation_on_<C, R, P>
 constexpr void stable_sort(R&& r, C comp, P proj) {

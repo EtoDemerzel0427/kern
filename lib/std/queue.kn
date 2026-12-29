@@ -1,0 +1,229 @@
+// std::queue, first in first out, and std::priority_queue, the largest
+// first: containers seen through the few members that keep the order.
+//
+// As in C++, pop() gives nothing back: "T x = std::move(q.front());
+// q.pop();". What C++ leaves undefined, front(), back(), top() and pop()
+// of an empty queue, stops the program.
+//
+// There is no std::stack: a vector is one.
+//
+// Differences from C++: no constructor from a pair of iterators, a range
+// takes its place; no allocators.
+
+/// C is a container of Ts.
+export template <typename C, typename T>
+concept container_of_ = std::same_as<typename C::value_type, T>;
+/// F says which of two Ts comes first.
+export template <typename F, typename T>
+concept orders_ = requires(F& f, const T& a, const T& b) {
+    { f(a, b) } -> std::convertible_to<bool>;
+};
+
+export template <typename T, typename C = deque<T>>
+    requires container_of_<C, T>
+class queue {
+public:
+    using container_type = C;
+    using value_type = T;
+    using size_type = size_t;
+    using reference = T&;
+    using const_reference = const T&;
+
+    constexpr queue() : items_{} {}
+    constexpr queue(const C& items) requires copy_constructible<C> : items_{items} {}
+    constexpr queue(C&& items) : items_{std::move(items)} {}
+    /// The elements of a range, the first of them in front.
+    template <typename R> requires range_of_<R, T>
+    constexpr queue(from_range_t tag, R&& items) : items_{} {
+        items_.append_range(std::forward<R>(items));
+    }
+
+    constexpr bool empty() const { return items_.empty(); }
+    constexpr size_t size() const { return items_.size(); }
+
+    /// The one that has been here longest.
+    constexpr T& front(source_location at = source_location::current()) {
+        check(c"front", at);
+        return items_.front();
+    }
+    constexpr const T& front(source_location at = source_location::current()) const {
+        check(c"front", at);
+        return items_.front();
+    }
+    /// The one that came last.
+    constexpr T& back(source_location at = source_location::current()) {
+        check(c"back", at);
+        return items_.back();
+    }
+    constexpr const T& back(source_location at = source_location::current()) const {
+        check(c"back", at);
+        return items_.back();
+    }
+
+    constexpr void push(const T& value) requires copy_constructible<T> {
+        items_.push_back(value);
+    }
+    constexpr void push(T&& value) { items_.push_back(std::move(value)); }
+    template <typename... Args>
+    constexpr T& emplace(Args&&... args) {
+        return items_.emplace_back(std::forward<Args>(args)...);
+    }
+    template <typename R> requires range_of_<R, T>
+    constexpr void push_range(R&& items) {
+        items_.append_range(std::forward<R>(items));
+    }
+    /// Takes out the one in front.
+    constexpr void pop(source_location at = source_location::current())
+        requires requires(C& c) { c.pop_front(); } {
+        check(c"pop", at);
+        items_.pop_front();
+    }
+
+    constexpr void swap(queue& other) { std::swap(items_, other.items_); }
+
+    constexpr bool operator==(const queue& other) const requires equality_comparable<C> {
+        return items_ == other.items_;
+    }
+    constexpr auto operator<=>(const queue& other) const requires ordered_<C> {
+        return items_ <=> other.items_;
+    }
+
+    /// For its formatter. Not a friend: naming that one here would make it,
+    /// for every queue there is.
+    constexpr const C& container_() const { return items_; }
+
+private:
+    constexpr void check(const char* member, source_location at) const {
+        if (items_.empty()) {
+            fail_empty(c"std::queue", member, at);
+        }
+    }
+
+    C items_;
+};
+
+/// top() is an element no other comes after: the largest for std::less,
+/// the smallest with "priority_queue<int32_t, std::vector<int32_t>,
+/// std::greater>". Putting one in or taking one out takes O(log n) steps.
+export template <typename T, typename C = vector<T>, typename Compare = less>
+    requires container_of_<C, T>
+class priority_queue {
+public:
+    using container_type = C;
+    using value_compare = Compare;
+    using value_type = T;
+    using size_type = size_t;
+    using reference = T&;
+    using const_reference = const T&;
+
+    constexpr priority_queue() requires default_initializable<Compare>
+        : items_{}, comp_{} {}
+    constexpr priority_queue(Compare comp) : items_{}, comp_{std::move(comp)} {}
+    constexpr priority_queue(Compare comp, C items) requires orders_<Compare, T>
+        : items_{std::move(items)}, comp_{std::move(comp)} {
+        order();
+    }
+    /// The elements of a range, in O(n).
+    template <typename R>
+        requires range_of_<R, T> && orders_<Compare, T> && default_initializable<Compare>
+    constexpr priority_queue(from_range_t tag, R&& items) : items_{}, comp_{} {
+        items_.append_range(std::forward<R>(items));
+        order();
+    }
+    template <typename R> requires range_of_<R, T> && orders_<Compare, T>
+    constexpr priority_queue(from_range_t tag, R&& items, Compare comp)
+        : items_{}, comp_{std::move(comp)} {
+        items_.append_range(std::forward<R>(items));
+        order();
+    }
+
+    constexpr bool empty() const { return items_.empty(); }
+    constexpr size_t size() const { return items_.size(); }
+
+    /// Const, as changing it could put it out of order.
+    constexpr const T& top(source_location at = source_location::current()) const {
+        check(c"top", at);
+        return items_.front();
+    }
+
+    constexpr void push(const T& value)
+        requires orders_<Compare, T> && copy_constructible<T> {
+        items_.push_back(value);
+        settle_last();
+    }
+    constexpr void push(T&& value) requires orders_<Compare, T> {
+        items_.push_back(std::move(value));
+        settle_last();
+    }
+    template <typename... Args>
+    constexpr void emplace(Args&&... args) requires orders_<Compare, T> {
+        items_.emplace_back(std::forward<Args>(args)...);
+        settle_last();
+    }
+    template <typename R> requires range_of_<R, T> && orders_<Compare, T>
+    constexpr void push_range(R&& items) {
+        size_t before = items_.size();
+        items_.append_range(std::forward<R>(items));
+        size_t n = items_.size();
+        if (n - before > before / 8) {
+            order();
+            return;
+        }
+        // A few: cheaper one at a time than looking at all of them.
+        identity same;
+        for (size_t i = before; i < n; ++i) {
+            sift_up_(items_.begin(), i, comp_, same);
+        }
+    }
+    /// Takes out top().
+    constexpr void pop(source_location at = source_location::current())
+        requires orders_<Compare, T> {
+        check(c"pop", at);
+        identity same;
+        pop_heap_(items_.begin(), items_.size(), comp_, same);
+        items_.pop_back();
+    }
+
+    constexpr void swap(priority_queue& other) {
+        std::swap(items_, other.items_);
+        std::swap(comp_, other.comp_);
+    }
+
+    /// For its formatter.
+    constexpr const C& container_() const { return items_; }
+
+private:
+    constexpr void check(const char* member, source_location at) const {
+        if (items_.empty()) {
+            fail_empty(c"std::priority_queue", member, at);
+        }
+    }
+    constexpr void order() {
+        identity same;
+        make_heap_(items_.begin(), items_.size(), comp_, same);
+    }
+    constexpr void settle_last() {
+        identity same;
+        sift_up_(items_.begin(), items_.size() - 1, comp_, same);
+    }
+
+    C items_;
+    Compare comp_;
+};
+
+/// Written as their containers are, "[1, 2, 3]": a queue from the front
+/// on, a priority_queue in the order of its heap.
+template <typename T, typename C>
+    requires formattable<C>
+struct formatter<queue<T, C>> : formatter<C> {
+    constexpr auto format(const queue<T, C>& q, format_context& ctx) const {
+        return formatter<C>::format(q.container_(), ctx);
+    }
+};
+template <typename T, typename C, typename Compare>
+    requires formattable<C>
+struct formatter<priority_queue<T, C, Compare>> : formatter<C> {
+    constexpr auto format(const priority_queue<T, C, Compare>& q, format_context& ctx) const {
+        return formatter<C>::format(q.container_(), ctx);
+    }
+};

@@ -1119,6 +1119,52 @@ std::get<1>(s);                                     // 不是 Rect 时程序停�
 - `emplace_back(args...)` 把新元素直接造在它的位置上，返回它的引用。实参可以引用 vector 自己的元素（`v.emplace_back(v[0])`），扩容时新元素在旧元素搬走之前造好，和 `push_back` 一样。
 - 和 C++ 的差别：没有分配器参数；没有 `at`（`[]` 就检查）、`cbegin` 这一组；没有 `vector<bool>` 的特化，`vector<bool>` 就是一个 `bool` 的数组。`emplace_back(3)` 不能造"3 个元素的 vector"：字面量传过去时已经是 `int32_t`，不能转成 `size_t`，写 `size_t(3)`。
 
+#### `std::deque<T>`、`std::queue`、`std::priority_queue`
+
+源码在 `lib/std/deque.kn`、`lib/std/queue.kn`，堆的算法在 `lib/std/algorithm.kn`。
+
+```cpp
+std::queue<Task> todo;                 // 先进先出
+todo.push(first);
+Task t = std::move(todo.front());
+todo.pop();
+
+std::priority_queue<int32_t> largest;  // top() 是最大的
+std::priority_queue<int32_t, std::vector<int32_t>, std::greater> smallest;
+```
+
+- **`deque` 的元素分块存放**，每块的长度是 2 的幂：4096 字节里放得下的个数，至少 16 个。另有一个数组按顺序存着每块的地址，所以第 `i` 个元素用移位和取低位就能找到。
+- **在两端放进、取出时，其他元素不动**，指向它们的引用和指针一直有效，和 C++ 一样；不能移动的类型也能放进去（`emplace_back`、`emplace_front`）。迭代器会失效，也和 C++ 一样。在中间插入、删除时搬较短的那一边，引用和迭代器都失效。
+  - 考虑过改用一整块的环形缓冲（Rust 的 `VecDeque`）：少读一次地址，元素少的时候省内存。但扩容要搬所有元素，C++ 里 `auto& x = d.front(); d.push_back(y); use(x);` 是对的，搬过来能编译，然后悄悄用到失效的引用。
+- 空出来的块留一个备用，其余的还给系统。一边放一边取、长度差不多的队列不再分配内存。
+- **代价**：只放一个元素也占 4096 字节的一块，libc++ 也是。元素不连续，不能当成一个 `span`；用下标找元素比 `vector` 多读一次内存。能用 `vector` 的地方用 `vector`。
+- 有的成员：`vector` 有的那些，除了 `data`、`capacity`、`reserve` 和两个指针的写法，加上 `push_front`、`emplace_front`、`pop_front`、`prepend_range`。实参可以是 deque 自己的元素。`[]`、`front`、`back`、两个 `pop`、`insert` 和 `erase` 的位置都检查。
+- 编译期能用；元素类型可以还没定义完（`struct Node { std::deque<Node> below; };`），C++ 只允许 `vector` 这样。
+- **`queue<T, C = deque<T>>`**：`push`、`emplace`、`push_range`、`front`、`back`、`pop`、`size`、`empty`、`swap`、`==`、`<=>`，从 `C` 或者范围（`{std::from_range, r}`）构造。
+- **`priority_queue<T, C = vector<T>, Compare = std::less>`**：`push`、`emplace`、`push_range`、`top`、`pop`、`size`、`empty`、`swap`，构造可以给比较函数、容器或范围。比较函数可以是有状态的对象或者 lambda。`push_range` 放进的多就整个重新建堆，放进的少就逐个上移。
+- 空的时候 `front`、`back`、`top`、`pop` 停止程序，报告调用处；C++ 里是未定义行为。`pop` 不返回元素，和 C++ 一样。`top` 是 `const` 的，所以只能移动的元素从 `priority_queue` 里拿不出来，也和 C++ 一样。
+- `C` 的元素类型要是 `T`、`Compare` 要能比较两个 `T`，写在约束上：`std::priority_queue<int32_t, std::greater>`（漏了中间的容器）在这一行报错，说 `std::greater` 不是容器。
+- 格式化成 `[1, 2, 3]`，和 C++23 一样；`priority_queue` 按堆里的次序，不是从大到小。
+- **没有 `std::stack`**，`vector` 就是一个栈，报错里这样说。没有分配器和接受一对迭代器的构造。
+- **速度**（Apple M2 Pro，`-O2`，7 轮取最快，数越小越好）：
+
+  | | Kern | libc++ |
+  |---|---|---|
+  | `deque<int32_t>` 尾部放 100 万个，每个 | 0.49 ns | 0.89 ns |
+  | 遍历，每个 | 0.32 ns | 0.44 ns |
+  | 随机下标读（Kern 检查，libc++ 不检查） | 1.2 ns | 1.0 ns |
+  | 拷贝 100 万个 | 0.11 ms | 0.42 ms |
+  | 在第 10 万个的位置插入一个 | 7.6 µs | 7.3 µs |
+  | `std::sort` 100 万个随机数 | 31 ms | 60 ms |
+  | `queue`，放一个取一个 | 1.0 ns | 1.7 ns |
+  | `priority_queue<uint32_t>` 放 100 万个，每个 | 8.9 ns | 9.0 ns |
+  | 再全部取出，每个 | 48 ns | 53 ns |
+  | `make_heap` 加 `sort_heap`，10 万个 `string` | 15.0 ms | 13.8 ms |
+  | `std::stable_sort` 100 万个 `int32_t` | 12 ms | 4.4 ms |
+
+  随机下标读慢约 15%，多了一次边界检查。最后两行也比 libc++ 慢：`string` 的一行慢约 9%，原因没有细查；`stable_sort` 是因为 libc++ 对整数用基数排序（下面一节）。
+- 测试：`test/audit/lib-queues.kn`（和 clang 对照）、`test/codegen/run-std-deque-edits.kn`（随机改 1.5 万轮，加上 6 万次队列操作，结果和 libc++ 相同）、`test/codegen/run-std-deque-checks.kn`。
+
 #### 算法（M7）
 
 ```cpp
@@ -1132,14 +1178,15 @@ v.erase(end, v.end());
 ```
 
 - 源码在 `lib/std/algorithm.kn`，用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string` 都是。
-- 有这些：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`find`、`find_if`、`find_if_not`、`contains`、`min_element`、`max_element`、两个值的 `min`/`max`、有序范围上的 `lower_bound`、`upper_bound`、`binary_search`、会改元素的 `fill`、`reverse`、`remove_if`、`sort`、`stable_sort`。
+- 有这些：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`find`、`find_if`、`find_if_not`、`contains`、`min_element`、`max_element`、两个值的 `min`/`max`、有序范围上的 `lower_bound`、`upper_bound`、`binary_search`、会改元素的 `fill`、`reverse`、`remove_if`、`sort`、`stable_sort`，以及堆：`make_heap`、`push_heap`、`pop_heap`、`sort_heap`、`is_heap`、`is_heap_until`。
 - **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。
 - `sort` 是 pdqsort（pattern-defeating quicksort，Orson Peters），libc++ 的 `std::sort`、Rust 的 `sort_unstable`、Go 的 `sort.Sort` 都是它：三数取中（大于 128 个元素时九数取中）选枢轴；分区时发现这一段本来就有序，就用一次最多挪 8 步的插入排序收尾，所以有序和几乎有序的输入是 O(n)；枢轴等于这一段前面那个元素时，把所有和它相等的一次分到左边，k 种不同值的输入是 O(n log k)；分得很偏就打乱几个元素，偏了 log2(n) 次就改用堆排序，最坏 O(n log n)。用默认的 `std::less`、元素可平凡拷贝时，分区不在比较结果上分支（BlockQuicksort），随机顺序下不会有一半的分支预测失败，这一条和 libc++ 一样只对默认比较开：自定义的比较可能有副作用或者很贵，按块先比再换不划算。
 - `stable_sort` 是归并排序，缓冲区和范围一样大（`std::allocate`），每层归并每个元素只搬一次，128 个以内的可平凡拷贝元素用插入排序。相等的元素保持原来的顺序。分配不到内存时程序停止；libstdc++ 这时退回 O(n log² n) 的原地归并。
+- `pop_heap` 先让空位一路降到底，每层只比较一次，再把末尾的元素从那里往上移（Floyd）：末尾的元素一般很小，照普通做法每层要比较两次。和 libc++ 一样。
 - 量过（Apple M2 Pro，`-O2`，500 万个随机 `int32_t`）：`std::sort` 约 120 ms，libc++ 约 110 ms；元素是 8 字节的结构、自定义比较时两边都在 270–300 ms。`stable_sort` 排 `int32_t` 约 240 ms，libc++ 约 115 ms：libc++ 对默认比较的整数改用基数排序，Kern 没有做；结构加自定义比较时两边一样（约 270 ms）。原来的内省排序（libstdc++ 的做法）排 `int32_t` 要 300 ms，和照抄到 C++ 里的同一份代码一样快，慢在算法不在编译器，所以换成了 pdqsort。
 - 和 C++ 的差别：
   - 名字在 `std::` 里，不在 `std::ranges::`。Kern 没有旧的迭代器对版本，用不着分开。
-  - `sort` 和 `stable_sort` 要求元素在内存里连续存放（`begin()` 给出指针），标准库里能随机访问的容器都是这样；C++ 只要求随机访问迭代器，`std::deque` 也能排。
+  - 堆的算法不返回迭代器，C++ 返回 `r.end()`。
   - `find`、`find_if`、`min_element` 这些返回迭代器的只接受左值容器：`std::find(make(), 3)` 报错，因为返回的迭代器指向一个马上销毁的临时对象。C++ 接受，返回 `std::ranges::dangling`，用的时候才报错。
   - `count` 返回 `size_t`，C++ 是有符号的 `difference_type`。`fold_left` 返回初值的类型 `T`，C++ 返回 `T` 和 `f` 结果的公共类型。`for_each` 返回 `f`，C++ 返回 `{迭代器, f}`。
   - 没有 `transform`、`copy`、`unique`、`partition`、`nth_element`、视图和 `|` 管道：输出迭代器和视图需要迭代器 concept 的整套体系，Kern 还没有。

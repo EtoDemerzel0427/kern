@@ -2982,9 +2982,6 @@ int main() {
     std::stack<int32_t> s;
     std::list<int32_t> l;
     std::unordered_multimap<int32_t, int32_t> n;
-    std::deque<int32_t> d;
-    std::queue<int32_t> q;
-    std::priority_queue<int32_t> p;
     return 0;
 }
 

@@ -43,6 +43,14 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - `span{first, last}`、`as_bytes`、`as_writable_bytes`。
 - C++ 有、Kern 没有的名字，报错里说写什么（other-names）。
 
+## 审计之后补的
+
+`std::deque`、`std::queue`、`std::priority_queue` 和堆的算法，这是审计时这一块最大的缺口。对照程序在 `test/audit/lib-queues.kn` 和 `test/audit/Inputs/lib-queues.cpp`，29 个例子。做法和速度见 spec §4.5。
+
+- `sort` 和 `stable_sort` 不再要求元素连续存放，能排 `deque`。`vector` 的排序执行的指令数没有变。
+- `reverse_iterator` 加减的数可以是任何整数类型，和指针一样；原来 `v.rbegin() + n` 的 `n` 是 `size_t` 时报错。
+- 随机测试查出过一个错误：两块内存恰好相邻时，"最后一块的末尾"和"另一块的开头"地址相同，遍历会提前停。现在末尾用空指针表示，例子是 deque-full-blocks。
+
 ## 有意和 C++ 不同的
 
 - **`T{...}` 调用构造函数，`= {...}` 和 `T{{...}}` 是元素**（vector-braces）：`vector<int32_t>{3, 5}` 是三个 5。
@@ -52,12 +60,14 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **`std::hash<std::string>` 能算任何文字**（table-text-keys），C++ 要自己写透明的 hash 和相等。
 - `std::array<int32_t, 3> a;` 报错，变量都要有值；`array` 的花括号只写一层（array-made）。
 - 没有 `std::map`、`std::set`、`std::list`、`std::stack`，报错里说用什么。
+- `deque`、`queue`、`priority_queue` 空的时候再取，程序停止（queue-pop-empty、priority-queue-top-empty）；编译期能用（deque-constexpr），C++ 要到 C++26；`deque` 的元素类型可以还没定义完（deque-of-itself）。
 - 没有分配器和 `KeyEqual`。
 - `vector<bool>` 不是特化。
 
 ## 比 C++ 弱的地方
 
-- **没有 `deque`、`queue`、`priority_queue`，也没有堆的算法。** 广度优先搜索、任务队列、取最小的一个，现在都要自己写。这是这一块最大的缺口。
+- `priority_queue` 的 `top()` 是 `const` 的，只能移动的元素（`unique_ptr`）拿不出来。C++ 也一样。
+- 只放几个元素的 `deque` 也占 4096 字节。libc++ 也一样。
 - 需要大量交替插入又按序遍历的程序没有合适的容器（没有树）。
 - `vector<vector<int32_t>> v; v.emplace_back(3);` 不行，要写 `size_t(3)`（vector-emplace-count）。
 - `span` 没有静态长度，也不能从容器推导模板实参（span-deduce、span-extent）。
@@ -77,7 +87,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [array.overview]、[array.cons] | `array` | 同，元素都有值 | array-use、array-elements、array-made |
 | [array.members]、[array.special]、[array.tuple]、[array.zero] | | 同 | array-use、array-compare、array-index、array-errors |
 | [array.creation] | `to_array` | 异，写 `std::array a = {...}` | array-made |
-| [deque] | | 无 | other-names |
+| [deque] | `deque` | 同，空的和越界的会停止程序 | deque-made、deque-ends、deque-middle、deque-ranges、deque-own-elements、deque-references、deque-moves、deque-pinned、deque-iterators、deque-full-blocks、deque-erasure |
 | [forward.list]、[list] | | 不做 | other-names |
 | [vector.cons]、[vector.capacity]、[vector.data]、[vector.modifiers]、[vector.erasure] | `vector` | 同 | vector-made、vector-ask、vector-copies、vector-moved-elements、vector-erase、vector-constexpr |
 | [vector.bool] | | 不适用 | vector-ask |
@@ -85,7 +95,9 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [unord.map.cnstr]、[unord.map.elem]、[unord.map.modifiers]、[unord.map.erasure] | `unordered_map` | 同，除了上面列的 | table-insert、table-insert-moves、table-ranges、table-erase、table-try-emplace、table-hash-object、table-text-keys |
 | [unord.set] | `unordered_set` | 同上 | set-use、table-keys |
 | [unord.multimap]、[unord.multiset] | | 无 | other-names |
-| [stack]、[queue]、[priority.queue] | | `stack` 用 `vector`；另两个无 | other-names |
+| [stack] | | 不做，用 `vector` | other-names |
+| [queue]、[priority.queue] | `queue`、`priority_queue` | 同，`C` 和 `Compare` 有约束 | queue-use、queue-walk、queue-errors、priority-queue-use、priority-queue-moved、priority-queue-errors |
+| [alg.heap.operations]（第 27 章） | 堆的算法 | 同，不返回迭代器 | heap-use、heap-of-deque |
 | [flat.map]、[flat.multimap]、[flat.set]、[flat.multiset] | | 同，比较器不是模板 | flat-map-use、flat-set-use、flat-compare-template、flat-erase-end、flat-at |
 | [span.cons]、[span.sub]、[span.elem]、[span.iterators] | `span` | 同，越界时停止程序 | span-use、span-errors、span-first |
 | [span.deduct]、[span.overview] 的静态长度 | | 无 | span-deduce、span-extent |

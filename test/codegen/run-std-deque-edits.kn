@@ -1,0 +1,177 @@
+// std::deque, std::queue, std::priority_queue and the heap algorithms under
+// random changes (lib/std/deque.kn, queue.kn, algorithm.kn): the numbers are
+// those of the same program with libc++. Arguments are often elements of
+// the container itself. The order equivalent elements leave a priority_queue
+// in is not specified, so those here cannot be told apart.
+//
+// RUN: %kernc -O0 %s -o %t.O0
+// RUN: %t.O0 | FileCheck %s
+// RUN: %kernc -O2 %s -o %t.O2
+// RUN: %t.O2 | FileCheck %s
+// CHECK: 4333121813581975444
+// CHECK-NEXT: 14516149513671292303
+// CHECK-NEXT: 13556866796366519555
+// CHECK-NEXT: 7118202540181387053
+import std;
+
+struct Random {
+    uint64_t state;
+    uint32_t next(uint32_t below) {
+        state = state * 6364136223846793005 + 1442695040888963407;
+        return uint32_t(state >> 33) % below;
+    }
+};
+
+struct Sum {
+    uint64_t value = 14695981039346656037;
+    void add(uint64_t x) { value = (value ^ x) * 1099511628211; }
+};
+
+/// 24 bytes, so a block's length is not what fits in it.
+struct Wide {
+    int64_t a;
+    int64_t b;
+    int64_t c;
+    bool operator==(const Wide& other) const = default;
+    auto operator<=>(const Wide& other) const = default;
+};
+
+int32_t make_int(uint32_t n) { return int32_t(n); }
+std::string make_text(uint32_t n) { return std::format("{}{}", n, n % 3 == 0 ? "-long enough for the heap" : ""); }
+Wide make_wide(uint32_t n) { return Wide{int64_t(n), int64_t(n) * 3, 7}; }
+uint64_t number(int32_t x) { return uint64_t(uint32_t(x)); }
+uint64_t number(const std::string& x) {
+    Sum s;
+    for (char c : x) { s.add(uint64_t(uint8_t(c))); }
+    return s.value;
+}
+uint64_t number(const Wide& x) { return uint64_t(x.a + x.b * 5 + x.c); }
+
+template <typename T, typename F>
+uint64_t edit(uint64_t seed, int32_t rounds, uint32_t most, F make) {
+    Random r{seed};
+    Sum sum;
+    std::deque<T> d;
+    std::deque<T> other;
+    for (int32_t round = 0; round < rounds; ++round) {
+        size_t n = d.size();
+        size_t at = size_t(r.next(uint32_t(n) + 1));
+        size_t some = size_t(r.next(uint32_t(n) + 1));
+        uint32_t what = r.next(n > size_t(most) ? uint32_t(30) : uint32_t(24));
+        T fresh = make(r.next(100000));
+        if (what < 3) {
+            for (uint32_t i = 0; i < 100; ++i) { d.push_back(make(i)); }
+        } else if (what < 6) {
+            for (uint32_t i = 0; i < 100; ++i) { d.push_front(make(i)); }
+        } else if (what < 8) {
+            for (uint32_t i = r.next(150); i > 0 && !d.empty(); --i) { d.pop_front(); }
+        } else if (what < 10) {
+            for (uint32_t i = r.next(150); i > 0 && !d.empty(); --i) { d.pop_back(); }
+        } else if (what == 10) {
+            sum.add(uint64_t(d.insert(d.begin() + ptrdiff_t(at), fresh) - d.begin()));
+        } else if (what == 11 && at < n) {
+            sum.add(uint64_t(d.erase(d.begin() + ptrdiff_t(at)) - d.begin()));
+        } else if (what == 12 && at < n) {
+            d.insert(d.begin() + ptrdiff_t(some), d[at]);
+        } else if (what == 13 && at < n) {
+            d.insert(d.begin() + ptrdiff_t(some), size_t(r.next(40)), d[at]);
+        } else if (what == 14) {
+            size_t to = at < some ? some : at;
+            size_t from = at < some ? at : some;
+            if (to - from > 200) { from = to - 200; }
+            sum.add(uint64_t(d.erase(d.begin() + ptrdiff_t(from), d.begin() + ptrdiff_t(to)) - d.begin()));
+        } else if (what == 15) {
+            std::vector<T> more;
+            for (uint32_t i = r.next(300); i > 0; --i) { more.push_back(make(i)); }
+            if (some % 3 == 0) { d.append_range(more); }
+            else if (some % 3 == 1) { d.prepend_range(more); }
+            else { d.insert_range(d.begin() + ptrdiff_t(at), more); }
+        } else if (what == 16 && at < n) {
+            T& kept = d[at];
+            d.push_back(kept);
+            d.push_front(kept);
+            for (uint32_t i = 0; i < 700; ++i) { d.push_back(fresh); }
+            for (uint32_t i = 0; i < 700; ++i) { d.pop_back(); }
+            sum.add(number(kept));
+        } else if (what == 17) {
+            other = d;
+            sum.add(uint64_t(other == d));
+        } else if (what == 18) {
+            d.swap(other);
+        } else if (what == 19) {
+            d.resize(at + 10, fresh);
+        } else if (what == 20) {
+            d.emplace(d.begin() + ptrdiff_t(at), fresh);
+        } else if (what == 21) {
+            std::reverse(d);
+            sum.add(uint64_t(d < other));
+        } else if (what == 22) {
+            d.shrink_to_fit();
+        } else if (what == 23 && some % 4 == 0) {
+            std::sort(d);
+            sum.add(uint64_t(std::binary_search(d, fresh)));
+        } else if (what > 23) {
+            while (d.size() > size_t(most) / 2) { d.pop_front(); }
+        }
+        sum.add(uint64_t(d.size()));
+        if (!d.empty()) {
+            sum.add(number(d.front()));
+            sum.add(number(d.back()));
+            sum.add(number(d[d.size() / 2]));
+        }
+        if (round % 50 == 0) {
+            for (const T& x : d) { sum.add(number(x)); }
+            for (auto it = d.rbegin(); it != d.rend(); ++it) { sum.add(number(*it)); }
+        }
+    }
+    return sum.value;
+}
+
+uint64_t queues(uint64_t seed) {
+    Random r{seed};
+    Sum sum;
+    std::queue<std::string> q;
+    std::priority_queue<std::string> p;
+    std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater> least;
+    for (int32_t round = 0; round < 60000; ++round) {
+        uint32_t x = r.next(1000000);
+        // It fills, and empties again.
+        bool filling = round / 10000 % 2 == 0;
+        if (r.next(10) < (filling ? uint32_t(7) : uint32_t(3))) {
+            q.push(make_text(x));
+            p.push(make_text(x));
+            least.push(x);
+        } else if (!q.empty()) {
+            sum.add(number(q.front()));
+            sum.add(number(p.top()));
+            sum.add(uint64_t(least.top()));
+            q.pop();
+            p.pop();
+            least.pop();
+        }
+        sum.add(uint64_t(q.size() + p.size() + least.size()));
+    }
+    std::vector<uint32_t> v;
+    for (int32_t i = 0; i < 5000; ++i) { v.push_back(r.next(3000)); }
+    std::make_heap(v);
+    sum.add(uint64_t(std::is_heap(v)));
+    for (int32_t i = 0; i < 1000; ++i) {
+        std::pop_heap(v);
+        sum.add(uint64_t(v.back()));
+        v.pop_back();
+    }
+    v.push_back(1500);
+    std::push_heap(v);
+    sum.add(uint64_t(std::is_heap(v)));
+    std::sort_heap(v);
+    for (uint32_t x : v) { sum.add(uint64_t(x)); }
+    return sum.value;
+}
+
+int32_t main() {
+    std::println("{}", edit<int32_t>(1, 6000, 6000, make_int));
+    std::println("{}", edit<std::string>(2, 3000, 3000, make_text));
+    std::println("{}", edit<Wide>(3, 6000, 2000, make_wide));
+    std::println("{}", queues(4));
+    return 0;
+}

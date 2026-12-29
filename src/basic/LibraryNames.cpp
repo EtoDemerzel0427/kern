@@ -107,8 +107,8 @@ std::string kern::insteadOfStdName(llvm::StringRef Name) {
 std::string kern::insteadOfStdMember(llvm::StringRef Class,
                                      llvm::StringRef Name) {
   bool IsText = Class == "string" || Class == "string_view";
-  if (Name == "at" &&
-      (IsText || Class == "vector" || Class == "array" || Class == "span"))
+  if (Name == "at" && (IsText || Class == "vector" || Class == "array" ||
+                       Class == "span" || Class == "deque"))
     return "; '[]' checks the index";
   if (Name == "cbegin" || Name == "cend" || Name == "crbegin" ||
       Name == "crend")

@@ -1,0 +1,41 @@
+// The checked accesses of std::deque, std::queue and std::priority_queue stop
+// the program with a message that has the caller's place (spec §4.5).
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=INDEX
+// INDEX: {{.*}}run-std-deque-checks.kn:31:21: std::deque: index 2 is out of range, the size is 2
+// RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=FRONT
+// FRONT: {{.*}}run-std-deque-checks.kn:32:25: std::deque: front() of an empty container
+// RUN: not --crash %t 2 3 2>&1 | FileCheck %s --check-prefix=POPF
+// POPF: {{.*}}run-std-deque-checks.kn:33:18: std::deque: pop_front() of an empty container
+// RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=POPB
+// POPB: {{.*}}run-std-deque-checks.kn:34:18: std::deque: pop_back() of an empty container
+// RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=ERASE
+// ERASE: {{.*}}run-std-deque-checks.kn:35:15: std::deque::erase: the position is end()
+// RUN: not --crash %t 2 3 4 5 6 2>&1 | FileCheck %s --check-prefix=RESIZE
+// RESIZE: {{.*}}run-std-deque-checks.kn:36:15: std::deque: 4611686018427387904 elements are too many
+// RUN: not --crash %t 2 3 4 5 6 7 2>&1 | FileCheck %s --check-prefix=QUEUE
+// QUEUE: {{.*}}run-std-deque-checks.kn:37:22: std::queue: front() of an empty container
+// RUN: not --crash %t 2 3 4 5 6 7 8 2>&1 | FileCheck %s --check-prefix=TOP
+// TOP: {{.*}}run-std-deque-checks.kn:38:23: std::priority_queue: top() of an empty container
+
+import std;
+
+int32_t main(int32_t argc, char** argv) {
+    std::deque<int32_t> d = {1, 2};
+    std::deque<int32_t> none;
+    std::queue<int32_t> q;
+    std::priority_queue<int32_t> p;
+    switch (argc) {
+    // The place is that of the call, not one in the library.
+
+    case 1: return d[2];
+    case 2: return none.front();
+    case 3: none.pop_front(); break;
+    case 4: none.pop_back(); break;
+    case 5: d.erase(d.end()); break;
+    case 6: d.resize(size_t(1) << 62); break;
+    case 7: return q.front();
+    default: return p.top();
+    }
+    return 0;
+}

@@ -90,7 +90,7 @@ public:
             return at.operator->();
         }
     }
-    constexpr reference operator[](ptrdiff_t n) const { return *(*this + n); }
+    constexpr reference operator[](std::integral auto n) const { return *(*this + n); }
     constexpr reverse_iterator& operator++() {
         --behind_;
         return *this;
@@ -109,19 +109,19 @@ public:
         ++behind_;
         return old;
     }
-    constexpr reverse_iterator& operator+=(ptrdiff_t n) {
-        behind_ -= n;
+    constexpr reverse_iterator& operator+=(std::integral auto n) {
+        behind_ -= ptrdiff_t(n);
         return *this;
     }
-    constexpr reverse_iterator& operator-=(ptrdiff_t n) {
-        behind_ += n;
+    constexpr reverse_iterator& operator-=(std::integral auto n) {
+        behind_ += ptrdiff_t(n);
         return *this;
     }
-    constexpr reverse_iterator operator+(ptrdiff_t n) const {
-        return reverse_iterator{behind_ - n};
+    constexpr reverse_iterator operator+(std::integral auto n) const {
+        return reverse_iterator{behind_ - ptrdiff_t(n)};
     }
-    constexpr reverse_iterator operator-(ptrdiff_t n) const {
-        return reverse_iterator{behind_ + n};
+    constexpr reverse_iterator operator-(std::integral auto n) const {
+        return reverse_iterator{behind_ + ptrdiff_t(n)};
     }
     constexpr ptrdiff_t operator-(const reverse_iterator& other) const {
         return other.behind_ - behind_;
