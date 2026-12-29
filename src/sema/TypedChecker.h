@@ -281,8 +281,10 @@ private:
         ReversedTemplates;
     /// The templates that make no function for these arguments, and why.
     llvm::SmallVector<std::pair<const TemplateDecl *, std::string>, 0> Refused;
-    /// One of those takes this many arguments, and may be what was meant.
-    bool RefusedOne = false;
+    /// How many of those take this many arguments, and so may be what was
+    /// meant, and where the last of them is.
+    unsigned NumMeant = 0;
+    size_t LastMeant = 0;
     /// One of the name that is not exported.
     const Decl *Hidden = nullptr;
     llvm::ArrayRef<TypeRepr *> Written;

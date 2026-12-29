@@ -1762,16 +1762,7 @@ bool Sema::findModule(llvm::StringRef Namespace, llvm::SMRange Range,
       Result = Import.Target;
       return Result != nullptr; // a module that failed to load was reported
     }
-  std::string Dotted;
-  for (llvm::StringRef Rest = Namespace; !Rest.empty();) {
-    auto [Part, Tail] = Rest.split("::");
-    Dotted += (Dotted.empty() ? "" : ".") + Part.str();
-    Rest = Tail;
-  }
-  error(Range.Start,
-        "'" + Namespace + "' is not a module this file imports; add 'import " +
-            Dotted + ";' at the top of the file",
-        Range);
+  error(Range.Start, notImported(Namespace), Range);
   return false;
 }
 

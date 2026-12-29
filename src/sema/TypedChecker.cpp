@@ -907,7 +907,10 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
           S.note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
         return false;
       }
-      C.RefusedOne |= !Failure.WrongCount;
+      if (!Failure.WrongCount) {
+        ++C.NumMeant;
+        C.LastMeant = C.Refused.size();
+      }
       C.Refused.push_back({T, std::move(Failure.Message)});
       continue;
     }
@@ -1132,7 +1135,7 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
   // Nor where what is wrong is the braces, and not the arguments. And of a
   // function it is only said if no template was left out, which may be the
   // one that was meant: "erase_if(v, 3)" is not about the one for strings.
-  bool Alone = !C.Made && (C.As == Candidates::Operator || !C.RefusedOne);
+  bool Alone = !C.Made && (C.As == Candidates::Operator || C.NumMeant == 0);
   if (Only && (Left[0]->Reached == Stage::Fits || Alone ||
                (C.Made &&
                 (!Left[0]->F->isSpecialMember() ||

@@ -9,20 +9,48 @@
 // has one namespace per module. Kern has no default arguments, so the
 // shorter forms are overloads that pass std::less{} and std::identity{}.
 
+/// An It goes from element to element until it is equal to an End.
+template <typename It, typename End>
+concept steps_to_ = requires(It& it, const End& end) {
+    *it;
+    ++it;
+    { it != end } -> std::convertible_to<bool>;
+};
+
 /// Anything with begin() and end(): the containers, std::span,
 /// std::string_view.
 export template <typename R>
 concept range = requires(R& r) {
     r.begin();
     r.end();
-};
+} && steps_to_<decltype(declval<R&>().begin()), decltype(declval<R&>().end())>;
 
 /// One whose elements can be reached by number: "r.begin()[i]".
 export template <typename R>
 concept random_access_range = range<R> && requires(R& r) {
-    r.end() - r.begin();
-    r.begin()[0];
+    { r.end() - r.begin() } -> std::same_as<ptrdiff_t>;
+    r.begin()[ptrdiff_t(0)];
+    r.begin() + ptrdiff_t(0);
 };
+
+/// Whether an iterator into an R is still good once the R is gone: true
+/// for the ones that only point at elements somewhere else. A class of
+/// that kind says so itself:
+///
+///     template <> constexpr bool std::enable_borrowed_range<Mine> = true;
+export template <typename R>
+constexpr bool enable_borrowed_range = false;
+template <typename T>
+constexpr bool enable_borrowed_range<span<T>> = true;
+template <>
+constexpr bool enable_borrowed_range<string_view> = true;
+
+/// What an iterator can be given back into: an object with a name, or a
+/// temporary that only points at the elements. For a parameter "R&& r",
+/// R is a reference if the argument is an object with a name.
+export template <typename R>
+concept borrowed_range = range<R> &&
+    (std::is_lvalue_reference_v<R> || enable_borrowed_range<R>);
 
 /// One whose elements can be made into Ts without saying so: what a
 /// container of Ts can be filled from.
@@ -100,10 +128,37 @@ concept relation_on_ = requires(F& f, P& proj, R& r) {
     { f(proj(*r.begin()), proj(*r.begin())) } -> std::convertible_to<bool>;
 };
 
-/// The elements of R can be moved around in place: not const.
+/// An element of R, seen through P, can be compared with a T.
+template <typename R, typename T, typename P>
+concept holds_equal_ = requires(P& proj, R& r, const T& value) {
+    { proj(*r.begin()) == value } -> std::convertible_to<bool>;
+};
+
+/// C says whether an element of R, seen through P, is before a T.
+template <typename C, typename R, typename T, typename P>
+concept before_value_ = requires(C& comp, P& proj, R& r, const T& value) {
+    { comp(proj(*r.begin()), value) } -> std::convertible_to<bool>;
+};
+/// C says whether a T is before an element of R, seen through P.
+template <typename C, typename R, typename T, typename P>
+concept after_value_ = requires(C& comp, P& proj, R& r, const T& value) {
+    { comp(value, proj(*r.begin())) } -> std::convertible_to<bool>;
+};
+
+/// The elements of R can be moved from one place to another: not const.
 template <typename R>
-concept permutable_ = random_access_range<R> && requires(R& r) {
+concept movable_within_ = range<R> && requires(R& r) {
     *r.begin() = std::move(*r.begin());
+};
+
+/// The same where every place can be reached by number.
+template <typename R>
+concept permutable_ = random_access_range<R> && movable_within_<R>;
+
+/// Its iterators go backwards as well.
+template <typename R>
+concept goes_back_ = range<R> && requires(decltype(declval<R&>().begin())& it) {
+    --it;
 };
 
 //===--- Questions about the elements ----------------------------------===//
@@ -111,7 +166,7 @@ concept permutable_ = random_access_range<R> && requires(R& r) {
 export template <typename R, typename F, typename P>
     requires range<R> && predicate_on_<F, R, P>
 constexpr bool all_of(R&& r, F pred, P proj) {
-    for (auto& x : r) {
+    for (auto&& x : r) {
         if (!pred(proj(x))) {
             return false;
         }
@@ -127,7 +182,7 @@ constexpr bool all_of(R&& r, F pred) {
 export template <typename R, typename F, typename P>
     requires range<R> && predicate_on_<F, R, P>
 constexpr bool any_of(R&& r, F pred, P proj) {
-    for (auto& x : r) {
+    for (auto&& x : r) {
         if (pred(proj(x))) {
             return true;
         }
@@ -152,10 +207,10 @@ constexpr bool none_of(R&& r, F pred) {
 }
 
 export template <typename R, typename T, typename P>
-    requires range<R>
+    requires range<R> && holds_equal_<R, T, P>
 constexpr size_t count(R&& r, const T& value, P proj) {
     size_t n = 0;
-    for (auto& x : r) {
+    for (auto&& x : r) {
         if (proj(x) == value) {
             ++n;
         }
@@ -163,7 +218,7 @@ constexpr size_t count(R&& r, const T& value, P proj) {
     return n;
 }
 export template <typename R, typename T>
-    requires range<R>
+    requires range<R> && holds_equal_<R, T, identity>
 constexpr size_t count(R&& r, const T& value) {
     return std::count(r, value, identity{});
 }
@@ -172,7 +227,7 @@ export template <typename R, typename F, typename P>
     requires range<R> && predicate_on_<F, R, P>
 constexpr size_t count_if(R&& r, F pred, P proj) {
     size_t n = 0;
-    for (auto& x : r) {
+    for (auto&& x : r) {
         if (pred(proj(x))) {
             ++n;
         }
@@ -185,26 +240,71 @@ constexpr size_t count_if(R&& r, F pred) {
     return std::count_if(r, std::move(pred), identity{});
 }
 
-/// Whether the two hold equal elements in the same order.
-export template <typename A, typename B>
-    requires range<A> && range<B>
-constexpr bool equal(const A& a, const B& b) {
+/// What a predicate on an element of A and one of B, seen through PA and
+/// PB, has to be.
+template <typename F, typename A, typename B, typename PA, typename PB>
+concept pairs_up_ = requires(F& f, PA& proj_a, PB& proj_b, A& a, B& b) {
+    { f(proj_a(*a.begin()), proj_b(*b.begin())) } -> std::convertible_to<bool>;
+};
+
+/// "a == b", for whatever a and b can be compared so.
+export struct equal_to {
+    using is_transparent = void;
+    template <typename A, typename B>
+        requires requires(const A& a, const B& b) {
+            { a == b } -> std::convertible_to<bool>;
+        }
+    constexpr bool operator()(const A& a, const B& b) const {
+        return a == b;
+    }
+};
+
+/// Whether the two hold equal elements in the same order. If both know how
+/// many they have, and it is not the same number, none are compared.
+export template <typename A, typename B, typename F, typename PA, typename PB>
+    requires range<A> && range<B> && pairs_up_<F, A, B, PA, PB>
+constexpr bool equal(A&& a, B&& b, F pred, PA proj_a, PB proj_b) {
+    if constexpr (counted_range_<A> && counted_range_<B>) {
+        if (length_of_range_(a) != length_of_range_(b)) {
+            return false;
+        }
+    }
     auto i = a.begin();
     auto j = b.begin();
-    for (; i != a.end() && j != b.end(); ++i) {
-        if (!(*i == *j)) {
+    auto a_end = a.end();
+    auto b_end = b.end();
+    for (; i != a_end && j != b_end; ++i) {
+        if (!pred(proj_a(*i), proj_b(*j))) {
             return false;
         }
         ++j;
     }
-    return i == a.end() && j == b.end();
+    return !(i != a_end) && !(j != b_end);
+}
+export template <typename A, typename B, typename F>
+    requires range<A> && range<B> && pairs_up_<F, A, B, identity, identity>
+constexpr bool equal(A&& a, B&& b, F pred) {
+    return std::equal(a, b, std::move(pred), identity{}, identity{});
+}
+export template <typename A, typename B>
+    requires range<A> && range<B> && pairs_up_<equal_to, A, B, identity, identity>
+constexpr bool equal(A&& a, B&& b) {
+    return std::equal(a, b, equal_to{}, identity{}, identity{});
 }
 
 /// Calls f with each element in turn, and gives f back.
+export template <typename R, typename F, typename P>
+    requires range<R> && requires(F& f, P& proj, R& r) { f(proj(*r.begin())); }
+constexpr F for_each(R&& r, F f, P proj) {
+    for (auto&& x : r) {
+        f(proj(x));
+    }
+    return f;
+}
 export template <typename R, typename F>
-    requires range<R>
+    requires range<R> && requires(F& f, R& r) { f(*r.begin()); }
 constexpr F for_each(R&& r, F f) {
-    for (auto& x : r) {
+    for (auto&& x : r) {
         f(x);
     }
     return f;
@@ -213,9 +313,11 @@ constexpr F for_each(R&& r, F f) {
 /// f(f(f(init, a), b), c): C++23's std::ranges::fold_left. The result
 /// has the type of init.
 export template <typename R, typename T, typename F>
-    requires range<R>
+    requires range<R> && requires(R& r, T& init, F& f) {
+        init = f(std::move(init), *r.begin());
+    }
 constexpr T fold_left(R&& r, T init, F f) {
-    for (auto& x : r) {
+    for (auto&& x : r) {
         init = f(std::move(init), x);
     }
     return init;
@@ -223,15 +325,16 @@ constexpr T fold_left(R&& r, T init, F f) {
 
 //===--- Finding an element --------------------------------------------===//
 //
-// These give an iterator into the range, so the range has to be an object
-// with a name: an iterator into a temporary would point at nothing once
-// the call is over (C++ gives std::ranges::dangling there).
+// These give an iterator into the range, so the range has to be a
+// borrowed_range: an iterator into a temporary vector would point at
+// nothing once the call is over (C++ gives std::ranges::dangling there).
 
 export template <typename R, typename T, typename P>
-    requires range<R>
-constexpr auto find(R& r, const T& value, P proj) {
+    requires borrowed_range<R> && holds_equal_<R, T, P>
+constexpr auto find(R&& r, const T& value, P proj) {
     auto it = r.begin();
-    for (; it != r.end(); ++it) {
+    auto end = r.end();
+    for (; it != end; ++it) {
         if (proj(*it) == value) {
             break;
         }
@@ -239,16 +342,17 @@ constexpr auto find(R& r, const T& value, P proj) {
     return it;
 }
 export template <typename R, typename T>
-    requires range<R>
-constexpr auto find(R& r, const T& value) {
+    requires borrowed_range<R> && holds_equal_<R, T, identity>
+constexpr auto find(R&& r, const T& value) {
     return std::find(r, value, identity{});
 }
 
 export template <typename R, typename F, typename P>
-    requires range<R> && predicate_on_<F, R, P>
-constexpr auto find_if(R& r, F pred, P proj) {
+    requires borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto find_if(R&& r, F pred, P proj) {
     auto it = r.begin();
-    for (; it != r.end(); ++it) {
+    auto end = r.end();
+    for (; it != end; ++it) {
         if (pred(proj(*it))) {
             break;
         }
@@ -256,16 +360,17 @@ constexpr auto find_if(R& r, F pred, P proj) {
     return it;
 }
 export template <typename R, typename F>
-    requires range<R> && predicate_on_<F, R, identity>
-constexpr auto find_if(R& r, F pred) {
+    requires borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto find_if(R&& r, F pred) {
     return std::find_if(r, std::move(pred), identity{});
 }
 
 export template <typename R, typename F, typename P>
-    requires range<R> && predicate_on_<F, R, P>
-constexpr auto find_if_not(R& r, F pred, P proj) {
+    requires borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto find_if_not(R&& r, F pred, P proj) {
     auto it = r.begin();
-    for (; it != r.end(); ++it) {
+    auto end = r.end();
+    for (; it != end; ++it) {
         if (!pred(proj(*it))) {
             break;
         }
@@ -273,33 +378,39 @@ constexpr auto find_if_not(R& r, F pred, P proj) {
     return it;
 }
 export template <typename R, typename F>
-    requires range<R> && predicate_on_<F, R, identity>
-constexpr auto find_if_not(R& r, F pred) {
+    requires borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto find_if_not(R&& r, F pred) {
     return std::find_if_not(r, std::move(pred), identity{});
 }
 
 /// C++23's std::ranges::contains.
-export template <typename R, typename T>
-    requires range<R>
-constexpr bool contains(const R& r, const T& value) {
-    for (const auto& x : r) {
-        if (x == value) {
+export template <typename R, typename T, typename P>
+    requires range<R> && holds_equal_<R, T, P>
+constexpr bool contains(R&& r, const T& value, P proj) {
+    for (auto&& x : r) {
+        if (proj(x) == value) {
             return true;
         }
     }
     return false;
 }
+export template <typename R, typename T>
+    requires range<R> && holds_equal_<R, T, identity>
+constexpr bool contains(R&& r, const T& value) {
+    return std::contains(r, value, identity{});
+}
 
 /// The first of the smallest elements, or end() if there are none.
 export template <typename R, typename C, typename P>
-    requires range<R> && relation_on_<C, R, P>
-constexpr auto min_element(R& r, C comp, P proj) {
+    requires borrowed_range<R> && relation_on_<C, R, P>
+constexpr auto min_element(R&& r, C comp, P proj) {
     auto best = r.begin();
-    if (best == r.end()) {
+    auto end = r.end();
+    if (!(best != end)) {
         return best;
     }
     auto it = best;
-    for (++it; it != r.end(); ++it) {
+    for (++it; it != end; ++it) {
         if (comp(proj(*it), proj(*best))) {
             best = it;
         }
@@ -307,26 +418,27 @@ constexpr auto min_element(R& r, C comp, P proj) {
     return best;
 }
 export template <typename R, typename C>
-    requires range<R> && relation_on_<C, R, identity>
-constexpr auto min_element(R& r, C comp) {
+    requires borrowed_range<R> && relation_on_<C, R, identity>
+constexpr auto min_element(R&& r, C comp) {
     return std::min_element(r, std::move(comp), identity{});
 }
 export template <typename R>
-    requires range<R> && relation_on_<less, R, identity>
-constexpr auto min_element(R& r) {
+    requires borrowed_range<R> && relation_on_<less, R, identity>
+constexpr auto min_element(R&& r) {
     return std::min_element(r, less{}, identity{});
 }
 
 /// The first of the largest elements, or end() if there are none.
 export template <typename R, typename C, typename P>
-    requires range<R> && relation_on_<C, R, P>
-constexpr auto max_element(R& r, C comp, P proj) {
+    requires borrowed_range<R> && relation_on_<C, R, P>
+constexpr auto max_element(R&& r, C comp, P proj) {
     auto best = r.begin();
-    if (best == r.end()) {
+    auto end = r.end();
+    if (!(best != end)) {
         return best;
     }
     auto it = best;
-    for (++it; it != r.end(); ++it) {
+    for (++it; it != end; ++it) {
         if (comp(proj(*best), proj(*it))) {
             best = it;
         }
@@ -334,33 +446,47 @@ constexpr auto max_element(R& r, C comp, P proj) {
     return best;
 }
 export template <typename R, typename C>
-    requires range<R> && relation_on_<C, R, identity>
-constexpr auto max_element(R& r, C comp) {
+    requires borrowed_range<R> && relation_on_<C, R, identity>
+constexpr auto max_element(R&& r, C comp) {
     return std::max_element(r, std::move(comp), identity{});
 }
 export template <typename R>
-    requires range<R> && relation_on_<less, R, identity>
-constexpr auto max_element(R& r) {
+    requires borrowed_range<R> && relation_on_<less, R, identity>
+constexpr auto max_element(R&& r) {
     return std::max_element(r, less{}, identity{});
 }
 
 /// The smaller of two values; a if they are equivalent.
-export template <typename T>
-constexpr const T& min(const T& a, const T& b) {
-    return b < a ? b : a;
+export template <typename T, typename C, typename P>
+    requires requires(const T& a, C& comp, P& proj) {
+        { comp(proj(a), proj(a)) } -> std::convertible_to<bool>;
+    }
+constexpr const T& min(const T& a, const T& b, C comp, P proj) {
+    return comp(proj(b), proj(a)) ? b : a;
 }
-export template <typename T, typename C>
+export template <typename T, typename C> requires orders_<C, T>
 constexpr const T& min(const T& a, const T& b, C comp) {
     return comp(b, a) ? b : a;
 }
-/// The larger of two values; a if they are equivalent.
-export template <typename T>
-constexpr const T& max(const T& a, const T& b) {
-    return a < b ? b : a;
+export template <typename T> requires orders_<less, T>
+constexpr const T& min(const T& a, const T& b) {
+    return b < a ? b : a;
 }
-export template <typename T, typename C>
+/// The larger of two values; a if they are equivalent.
+export template <typename T, typename C, typename P>
+    requires requires(const T& a, C& comp, P& proj) {
+        { comp(proj(a), proj(a)) } -> std::convertible_to<bool>;
+    }
+constexpr const T& max(const T& a, const T& b, C comp, P proj) {
+    return comp(proj(a), proj(b)) ? b : a;
+}
+export template <typename T, typename C> requires orders_<C, T>
 constexpr const T& max(const T& a, const T& b, C comp) {
     return comp(a, b) ? b : a;
+}
+export template <typename T> requires orders_<less, T>
+constexpr const T& max(const T& a, const T& b) {
+    return a < b ? b : a;
 }
 
 //===--- Sorted ranges -------------------------------------------------===//
@@ -391,18 +517,18 @@ constexpr size_t halve(It first, size_t n, F goes_before) {
         }
         while (n > 1) {
             size_t half = n / 2;
-            base = goes_before(base[half - 1]) ? base + half : base;
+            base = goes_before(base[ptrdiff_t(half - 1)]) ? base + ptrdiff_t(half) : base;
             n -= half;
         }
         return size_t(base - first) + (goes_before(*base) ? 1 : 0);
     } else {
         while (n > 0) {
             size_t half = n / 2;
-            if (goes_before(base[half])) {
+            if (goes_before(base[ptrdiff_t(half)])) {
                 if !consteval {
                     __kern_keep_branch(); // LLVM would do without one here too
                 }
-                base += half + 1;
+                base += ptrdiff_t(half + 1);
                 n -= half + 1;
             } else {
                 n = half;
@@ -414,54 +540,62 @@ constexpr size_t halve(It first, size_t n, F goes_before) {
 
 /// The first element that is not before value, in a range sorted by comp.
 export template <typename R, typename T, typename C, typename P>
-    requires random_access_range<R>
-constexpr auto lower_bound(R& r, const T& value, C comp, P proj) {
+    requires random_access_range<R> && borrowed_range<R> && before_value_<C, R, T, P>
+constexpr auto lower_bound(R&& r, const T& value, C comp, P proj) {
     auto first = r.begin();
     size_t n = size_t(r.end() - first);
     return first + ptrdiff_t(halve<remove_cvref_t<decltype(proj(first[0]))>>(
-                       first, n, [&](const auto& e) -> bool { return comp(proj(e), value); }));
+                       first, n, [&](auto&& e) -> bool { return comp(proj(e), value); }));
 }
 export template <typename R, typename T, typename C>
-    requires random_access_range<R>
-constexpr auto lower_bound(R& r, const T& value, C comp) {
+    requires random_access_range<R> && borrowed_range<R> && before_value_<C, R, T, identity>
+constexpr auto lower_bound(R&& r, const T& value, C comp) {
     return std::lower_bound(r, value, std::move(comp), identity{});
 }
 export template <typename R, typename T>
-    requires random_access_range<R>
-constexpr auto lower_bound(R& r, const T& value) {
+    requires random_access_range<R> && borrowed_range<R> && before_value_<less, R, T, identity>
+constexpr auto lower_bound(R&& r, const T& value) {
     return std::lower_bound(r, value, less{}, identity{});
 }
 
 /// The first element that value is before.
 export template <typename R, typename T, typename C, typename P>
-    requires random_access_range<R>
-constexpr auto upper_bound(R& r, const T& value, C comp, P proj) {
+    requires random_access_range<R> && borrowed_range<R> && after_value_<C, R, T, P>
+constexpr auto upper_bound(R&& r, const T& value, C comp, P proj) {
     auto first = r.begin();
     size_t n = size_t(r.end() - first);
     return first + ptrdiff_t(halve<remove_cvref_t<decltype(proj(first[0]))>>(
-                       first, n, [&](const auto& e) -> bool { return !comp(value, proj(e)); }));
+                       first, n, [&](auto&& e) -> bool { return !comp(value, proj(e)); }));
 }
 export template <typename R, typename T, typename C>
-    requires random_access_range<R>
-constexpr auto upper_bound(R& r, const T& value, C comp) {
+    requires random_access_range<R> && borrowed_range<R> && after_value_<C, R, T, identity>
+constexpr auto upper_bound(R&& r, const T& value, C comp) {
     return std::upper_bound(r, value, std::move(comp), identity{});
 }
 export template <typename R, typename T>
-    requires random_access_range<R>
-constexpr auto upper_bound(R& r, const T& value) {
+    requires random_access_range<R> && borrowed_range<R> && after_value_<less, R, T, identity>
+constexpr auto upper_bound(R&& r, const T& value) {
     return std::upper_bound(r, value, less{}, identity{});
 }
 
+export template <typename R, typename T, typename C, typename P>
+    requires random_access_range<R> && before_value_<C, R, T, P> &&
+        after_value_<C, R, T, P>
+constexpr bool binary_search(R&& r, const T& value, C comp, P proj) {
+    auto it = std::lower_bound(r, value, comp, proj);
+    return it != r.end() && !comp(value, proj(*it));
+}
 export template <typename R, typename T, typename C>
-    requires random_access_range<R>
-constexpr bool binary_search(const R& r, const T& value, C comp) {
-    auto it = std::lower_bound(r, value, comp, identity{});
-    return it != r.end() && !comp(value, *it);
+    requires random_access_range<R> && before_value_<C, R, T, identity> &&
+        after_value_<C, R, T, identity>
+constexpr bool binary_search(R&& r, const T& value, C comp) {
+    return std::binary_search(r, value, std::move(comp), identity{});
 }
 export template <typename R, typename T>
-    requires random_access_range<R>
-constexpr bool binary_search(const R& r, const T& value) {
-    return std::binary_search(r, value, less{});
+    requires random_access_range<R> && before_value_<less, R, T, identity> &&
+        after_value_<less, R, T, identity>
+constexpr bool binary_search(R&& r, const T& value) {
+    return std::binary_search(r, value, less{}, identity{});
 }
 
 //===--- Changing the elements -----------------------------------------===//
@@ -469,20 +603,32 @@ constexpr bool binary_search(const R& r, const T& value) {
 // These take a temporary as well: "std::sort(std::span<int32_t>{p, n})".
 
 export template <typename R, typename T>
-    requires permutable_<R>
+    requires range<R> && requires(R& r, const T& value) { *r.begin() = value; }
 constexpr void fill(R&& r, const T& value) {
-    for (auto& x : r) {
+    for (auto&& x : r) {
         x = value;
     }
 }
 
 export template <typename R>
-    requires permutable_<R>
+    requires movable_within_<R> && goes_back_<R>
 constexpr void reverse(R&& r) {
     auto first = r.begin();
-    size_t n = size_t(r.end() - first);
-    for (size_t i = 0; i < n / 2; ++i) {
-        std::swap(first[i], first[n - 1 - i]);
+    if constexpr (random_access_range<R>) {
+        size_t n = size_t(r.end() - first);
+        for (size_t i = 0; i < n / 2; ++i) {
+            std::swap(first[ptrdiff_t(i)], first[ptrdiff_t(n - 1 - i)]);
+        }
+    } else {
+        auto last = r.end();
+        while (first != last) {
+            --last;
+            if (!(first != last)) {
+                break;
+            }
+            std::swap(*first, *last);
+            ++first;
+        }
     }
 }
 
@@ -490,14 +636,15 @@ constexpr void reverse(R&& r) {
 /// the others, and returns where the moved ones start; what they hold
 /// then is whatever was moved out of them. "std::erase_if" uses it.
 export template <typename R, typename F, typename P>
-    requires permutable_<R> && predicate_on_<F, R, P>
-constexpr auto remove_if(R& r, F pred, P proj) {
+    requires movable_within_<R> && borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto remove_if(R&& r, F pred, P proj) {
     auto out = std::find_if(r, pred, proj);
-    if (out == r.end()) {
+    auto end = r.end();
+    if (!(out != end)) {
         return out;
     }
     auto it = out;
-    for (++it; it != r.end(); ++it) {
+    for (++it; it != end; ++it) {
         if (!pred(proj(*it))) {
             *out = std::move(*it);
             ++out;
@@ -506,8 +653,8 @@ constexpr auto remove_if(R& r, F pred, P proj) {
     return out;
 }
 export template <typename R, typename F>
-    requires permutable_<R> && predicate_on_<F, R, identity>
-constexpr auto remove_if(R& r, F pred) {
+    requires movable_within_<R> && borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto remove_if(R&& r, F pred) {
     return std::remove_if(r, std::move(pred), identity{});
 }
 
@@ -529,22 +676,29 @@ constexpr auto remove_if(R& r, F pred) {
 //     branches on the comparison (Edelkamp and Weiss's BlockQuicksort), which
 //     a random order would otherwise mispredict half of the time.
 // Insertion sort for parts of fewer than 24 elements.
+//
+// A comparison that is no order ("<=", or "<" on NaNs) leaves the elements
+// in some order, but none is lost and nothing outside of the range is
+// touched, where C++ promises nothing. For that the first scan of a
+// partition checks for the end of the part, and the insertion sort for the
+// beginning. The other scans stop at an element the comparison has already
+// answered for; that takes one that answers the same again.
 
 template <typename I, typename C, typename P>
 constexpr void insertion_sort_(I first, size_t n, C& comp, P& proj) {
     for (size_t i = 1; i < n; ++i) {
         // Only past elements that are strictly greater: equal elements
         // keep their order, which stable_sort relies on.
-        if (!comp(proj(first[i]), proj(first[i - 1]))) {
+        if (!comp(proj(first[ptrdiff_t(i)]), proj(first[ptrdiff_t(i - 1)]))) {
             continue;
         }
-        auto held = std::move(first[i]);
+        auto held = std::move(first[ptrdiff_t(i)]);
         size_t j = i;
         do {
-            first[j] = std::move(first[j - 1]);
+            first[ptrdiff_t(j)] = std::move(first[ptrdiff_t(j - 1)]);
             --j;
-        } while (j > 0 && comp(proj(held), proj(first[j - 1])));
-        first[j] = std::move(held);
+        } while (j > 0 && comp(proj(held), proj(first[ptrdiff_t(j - 1)])));
+        first[ptrdiff_t(j)] = std::move(held);
     }
 }
 
@@ -558,37 +712,37 @@ constexpr void insertion_sort_(I first, size_t n, C& comp, P& proj) {
 /// Moves the element at i up to where it belongs among those above it.
 template <typename I, typename C, typename P>
 constexpr void sift_up_(I first, size_t i, C& comp, P& proj) {
-    if (i == 0 || !comp(proj(first[(i - 1) / 2]), proj(first[i]))) {
+    if (i == 0 || !comp(proj(first[ptrdiff_t((i - 1) / 2)]), proj(first[ptrdiff_t(i)]))) {
         return;
     }
-    auto held = std::move(first[i]);
+    auto held = std::move(first[ptrdiff_t(i)]);
     do {
         size_t above = (i - 1) / 2;
-        first[i] = std::move(first[above]);
+        first[ptrdiff_t(i)] = std::move(first[ptrdiff_t(above)]);
         i = above;
-    } while (i > 0 && comp(proj(first[(i - 1) / 2]), proj(held)));
-    first[i] = std::move(held);
+    } while (i > 0 && comp(proj(first[ptrdiff_t((i - 1) / 2)]), proj(held)));
+    first[ptrdiff_t(i)] = std::move(held);
 }
 
 /// Moves the element at i down to where it belongs among those below it.
 template <typename I, typename C, typename P>
 constexpr void sift_down_(I first, size_t i, size_t n, C& comp, P& proj) {
-    auto held = std::move(first[i]);
+    auto held = std::move(first[ptrdiff_t(i)]);
     while (true) {
         size_t child = 2 * i + 1;
         if (child >= n) {
             break;
         }
-        if (child + 1 < n && comp(proj(first[child]), proj(first[child + 1]))) {
+        if (child + 1 < n && comp(proj(first[ptrdiff_t(child)]), proj(first[ptrdiff_t(child + 1)]))) {
             ++child;
         }
-        if (!comp(proj(held), proj(first[child]))) {
+        if (!comp(proj(held), proj(first[ptrdiff_t(child)]))) {
             break;
         }
-        first[i] = std::move(first[child]);
+        first[ptrdiff_t(i)] = std::move(first[ptrdiff_t(child)]);
         i = child;
     }
-    first[i] = std::move(held);
+    first[ptrdiff_t(i)] = std::move(held);
 }
 
 template <typename I, typename C, typename P>
@@ -608,33 +762,33 @@ constexpr void pop_heap_(I first, size_t n, C& comp, P& proj) {
         return;
     }
     size_t last = n - 1;
-    auto held = std::move(first[last]);
-    first[last] = std::move(first[0]);
+    auto held = std::move(first[ptrdiff_t(last)]);
+    first[ptrdiff_t(last)] = std::move(first[ptrdiff_t(0)]);
     size_t hole = 0;
     size_t child = 2;
     while (child < last) {
         // As in halve: without a branch only if it is a quick comparison.
-        if constexpr (compares_fast<remove_cvref_t<decltype(proj(first[0]))>>) {
-            child -= size_t(bool(comp(proj(first[child]), proj(first[child - 1]))));
-        } else if (comp(proj(first[child]), proj(first[child - 1]))) {
+        if constexpr (compares_fast<remove_cvref_t<decltype(proj(first[ptrdiff_t(0)]))>>) {
+            child -= size_t(bool(comp(proj(first[ptrdiff_t(child)]), proj(first[ptrdiff_t(child - 1)]))));
+        } else if (comp(proj(first[ptrdiff_t(child)]), proj(first[ptrdiff_t(child - 1)]))) {
             if !consteval {
                 __kern_keep_branch();
             }
             --child;
         }
-        first[hole] = std::move(first[child]);
+        first[ptrdiff_t(hole)] = std::move(first[ptrdiff_t(child)]);
         hole = child;
         child = 2 * hole + 2;
     }
     if (child == last) {
-        first[hole] = std::move(first[child - 1]);
+        first[ptrdiff_t(hole)] = std::move(first[ptrdiff_t(child - 1)]);
         hole = child - 1;
     }
-    while (hole > 0 && comp(proj(first[(hole - 1) / 2]), proj(held))) {
-        first[hole] = std::move(first[(hole - 1) / 2]);
+    while (hole > 0 && comp(proj(first[ptrdiff_t((hole - 1) / 2)]), proj(held))) {
+        first[ptrdiff_t(hole)] = std::move(first[ptrdiff_t((hole - 1) / 2)]);
         hole = (hole - 1) / 2;
     }
-    first[hole] = std::move(held);
+    first[ptrdiff_t(hole)] = std::move(held);
 }
 
 template <typename I, typename C, typename P>
@@ -729,64 +883,46 @@ constexpr void sort_heap(R&& r) {
 
 /// The first element that would have to be further up, or end().
 export template <typename R, typename C, typename P>
-    requires random_access_range<R> && relation_on_<C, R, P>
-constexpr auto is_heap_until(R& r, C comp, P proj) {
+    requires random_access_range<R> && borrowed_range<R> && relation_on_<C, R, P>
+constexpr auto is_heap_until(R&& r, C comp, P proj) {
     auto first = r.begin();
     size_t n = size_t(r.end() - first);
     size_t i = 1;
-    while (i < n && !comp(proj(first[(i - 1) / 2]), proj(first[i]))) {
+    while (i < n && !comp(proj(first[ptrdiff_t((i - 1) / 2)]), proj(first[ptrdiff_t(i)]))) {
         ++i;
     }
     return n == 0 ? first : first + ptrdiff_t(i);
 }
 export template <typename R, typename C>
-    requires random_access_range<R> && relation_on_<C, R, identity>
-constexpr auto is_heap_until(R& r, C comp) {
+    requires random_access_range<R> && borrowed_range<R> && relation_on_<C, R, identity>
+constexpr auto is_heap_until(R&& r, C comp) {
     return std::is_heap_until(r, std::move(comp), identity{});
 }
 export template <typename R>
-    requires random_access_range<R> && relation_on_<less, R, identity>
-constexpr auto is_heap_until(R& r) {
+    requires random_access_range<R> && borrowed_range<R> && relation_on_<less, R, identity>
+constexpr auto is_heap_until(R&& r) {
     return std::is_heap_until(r, less{}, identity{});
 }
 
 /// Whether the elements are in the order of a heap.
 export template <typename R, typename C, typename P>
     requires random_access_range<R> && relation_on_<C, R, P>
-constexpr bool is_heap(const R& r, C comp, P proj) {
+constexpr bool is_heap(R&& r, C comp, P proj) {
     return std::is_heap_until(r, std::move(comp), std::move(proj)) == r.end();
 }
 export template <typename R, typename C>
     requires random_access_range<R> && relation_on_<C, R, identity>
-constexpr bool is_heap(const R& r, C comp) {
+constexpr bool is_heap(R&& r, C comp) {
     return std::is_heap(r, std::move(comp), identity{});
 }
 export template <typename R>
     requires random_access_range<R> && relation_on_<less, R, identity>
-constexpr bool is_heap(const R& r) {
+constexpr bool is_heap(R&& r) {
     return std::is_heap(r, less{}, identity{});
 }
 
 // From here on the comparison takes the projection into account: "less"
 // below is comp(proj(a), proj(b)).
-
-/// Insertion sort of [begin, end) where *(begin - 1) is not after any of
-/// them, so the scan needs no bound.
-template <typename I, typename L>
-constexpr void unguarded_insertion_sort_(I begin, I end, L& less) {
-    for (I cur = begin + 1; cur < end; ++cur) {
-        if (!less(*cur, *(cur - 1))) {
-            continue;
-        }
-        auto held = std::move(*cur);
-        I sift = cur;
-        do {
-            *sift = std::move(*(sift - 1));
-            --sift;
-        } while (less(held, *(sift - 1)));
-        *sift = std::move(held);
-    }
-}
 
 /// An insertion sort that gives up once it has moved elements 8 places:
 /// true if [begin, end) is sorted.
@@ -839,7 +975,7 @@ constexpr I partition_right_(I begin, I end, L& less, bool& already) {
     I last = end;
     do {
         ++first;
-    } while (less(*first, pivot));
+    } while (first != end && less(*first, pivot));
     if (first - 1 == begin) {
         while (first < last) {
             --last;
@@ -876,7 +1012,7 @@ constexpr void swap_offsets_(I first, I last, const uint8_t* left, const uint8_t
     if (use_swaps) {
         // As many on both sides: a rotation would leave one in place.
         for (size_t i = 0; i < num; ++i) {
-            std::swap(*(first + left[i]), *(last - right[i]));
+            std::swap(*(first + ptrdiff_t(left[i])), *(last - ptrdiff_t(right[i])));
         }
         return;
     }
@@ -885,14 +1021,14 @@ constexpr void swap_offsets_(I first, I last, const uint8_t* left, const uint8_t
     }
     // One rotation through all of them: two moves per pair instead of
     // three.
-    I l = first + left[0];
-    I r = last - right[0];
+    I l = first + ptrdiff_t(left[0]);
+    I r = last - ptrdiff_t(right[0]);
     auto held = std::move(*l);
     *l = std::move(*r);
     for (size_t i = 1; i < num; ++i) {
-        l = first + left[i];
+        l = first + ptrdiff_t(left[i]);
         *r = std::move(*l);
-        r = last - right[i];
+        r = last - ptrdiff_t(right[i]);
         *l = std::move(*r);
     }
     *r = std::move(held);
@@ -908,7 +1044,7 @@ constexpr I partition_right_branchless_(I begin, I end, L& less, bool& already) 
     I last = end;
     do {
         ++first;
-    } while (less(*first, pivot));
+    } while (first != end && less(*first, pivot));
     if (first - 1 == begin) {
         while (first < last) {
             --last;
@@ -971,12 +1107,12 @@ constexpr I partition_right_branchless_(I begin, I end, L& less, bool& already) 
         while (num_l > 0) {
             --num_l;
             --last;
-            std::swap(*(left_base + left[start_l + num_l]), *last);
+            std::swap(*(left_base + ptrdiff_t(left[start_l + num_l])), *last);
             first = last;
         }
         while (num_r > 0) {
             --num_r;
-            std::swap(*(right_base - right[start_r + num_r]), *first);
+            std::swap(*(right_base - ptrdiff_t(right[start_r + num_r])), *first);
             ++first;
             last = first;
         }
@@ -997,7 +1133,7 @@ constexpr I partition_left_(I begin, I end, L& less) {
     I last = end;
     do {
         --last;
-    } while (less(pivot, *last));
+    } while (last != begin && less(pivot, *last));
     if (last + 1 == end) {
         while (first < last) {
             ++first;
@@ -1030,25 +1166,21 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
     while (true) {
         size_t size = size_t(end - begin);
         if (size < 24) {
-            if (leftmost) {
-                identity same;
-                insertion_sort_(begin, size, less, same);
-            } else {
-                unguarded_insertion_sort_(begin, end, less);
-            }
+            identity same;
+            insertion_sort_(begin, size, less, same);
             return;
         }
 
         // The pivot goes to *begin.
         size_t half = size / 2;
         if (size > 128) {
-            sort3_(begin, begin + half, end - 1, less);
-            sort3_(begin + 1, begin + (half - 1), end - 2, less);
-            sort3_(begin + 2, begin + (half + 1), end - 3, less);
-            sort3_(begin + (half - 1), begin + half, begin + (half + 1), less);
-            std::swap(*begin, *(begin + half));
+            sort3_(begin, begin + ptrdiff_t(half), end - 1, less);
+            sort3_(begin + 1, begin + ptrdiff_t(half - 1), end - 2, less);
+            sort3_(begin + 2, begin + ptrdiff_t(half + 1), end - 3, less);
+            sort3_(begin + ptrdiff_t(half - 1), begin + ptrdiff_t(half), begin + ptrdiff_t(half + 1), less);
+            std::swap(*begin, *(begin + ptrdiff_t(half)));
         } else {
-            sort3_(begin + half, begin, end - 1, less);
+            sort3_(begin + ptrdiff_t(half), begin, end - 1, less);
         }
 
         // Equal to the element before the part, which is not after any of
@@ -1077,23 +1209,23 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
                 return;
             }
             if (l_size >= 24) {
-                std::swap(*begin, *(begin + l_size / 4));
-                std::swap(*(pivot_pos - 1), *(pivot_pos - l_size / 4));
+                std::swap(*begin, *(begin + ptrdiff_t(l_size / 4)));
+                std::swap(*(pivot_pos - 1), *(pivot_pos - ptrdiff_t(l_size / 4)));
                 if (l_size > 128) {
-                    std::swap(*(begin + 1), *(begin + (l_size / 4 + 1)));
-                    std::swap(*(begin + 2), *(begin + (l_size / 4 + 2)));
-                    std::swap(*(pivot_pos - 2), *(pivot_pos - (l_size / 4 + 1)));
-                    std::swap(*(pivot_pos - 3), *(pivot_pos - (l_size / 4 + 2)));
+                    std::swap(*(begin + 1), *(begin + ptrdiff_t(l_size / 4 + 1)));
+                    std::swap(*(begin + 2), *(begin + ptrdiff_t(l_size / 4 + 2)));
+                    std::swap(*(pivot_pos - 2), *(pivot_pos - ptrdiff_t(l_size / 4 + 1)));
+                    std::swap(*(pivot_pos - 3), *(pivot_pos - ptrdiff_t(l_size / 4 + 2)));
                 }
             }
             if (r_size >= 24) {
-                std::swap(*(pivot_pos + 1), *(pivot_pos + (1 + r_size / 4)));
-                std::swap(*(end - 1), *(end - r_size / 4));
+                std::swap(*(pivot_pos + 1), *(pivot_pos + ptrdiff_t(1 + r_size / 4)));
+                std::swap(*(end - 1), *(end - ptrdiff_t(r_size / 4)));
                 if (r_size > 128) {
-                    std::swap(*(pivot_pos + 2), *(pivot_pos + (2 + r_size / 4)));
-                    std::swap(*(pivot_pos + 3), *(pivot_pos + (3 + r_size / 4)));
-                    std::swap(*(end - 2), *(end - (1 + r_size / 4)));
-                    std::swap(*(end - 3), *(end - (2 + r_size / 4)));
+                    std::swap(*(pivot_pos + 2), *(pivot_pos + ptrdiff_t(2 + r_size / 4)));
+                    std::swap(*(pivot_pos + 3), *(pivot_pos + ptrdiff_t(3 + r_size / 4)));
+                    std::swap(*(end - 2), *(end - ptrdiff_t(1 + r_size / 4)));
+                    std::swap(*(end - 3), *(end - ptrdiff_t(2 + r_size / 4)));
                 }
             }
         } else if (already && partial_insertion_sort_(begin, pivot_pos, less) &&
@@ -1115,7 +1247,7 @@ constexpr void sort_(I first, size_t n, C& comp, P& proj) {
     if (n < 2) {
         return;
     }
-    auto before = [&comp, &proj](const T& a, const T& b) -> bool {
+    auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
         return comp(proj(a), proj(b));
     };
     size_t bad_allowed = 0;
@@ -1127,9 +1259,9 @@ constexpr void sort_(I first, size_t n, C& comp, P& proj) {
     // libc++.
     if constexpr (std::is_trivially_copyable_v<T> && std::is_same_v<C, less> &&
                   std::is_same_v<P, identity>) {
-        pdqsort_<true>(first, first + n, before, bad_allowed, true);
+        pdqsort_<true>(first, first + ptrdiff_t(n), before, bad_allowed, true);
     } else {
-        pdqsort_<false>(first, first + n, before, bad_allowed, true);
+        pdqsort_<false>(first, first + ptrdiff_t(n), before, bad_allowed, true);
     }
 }
 
@@ -1206,7 +1338,7 @@ constexpr void merge_assign_(T* a, T* a_end, T* b, T* b_end, I out, L& less) {
     }
 }
 
-/// Sorts [first, first + n), with room for n objects at buffer.
+/// Sorts [first, first + ptrdiff_t(n)), with room for n objects at buffer.
 template <typename I, typename T, typename L>
 constexpr void stable_sort_in_place_(I first, size_t n, T* buffer, L& less) {
     size_t small = std::is_trivially_copyable_v<T> ? 128 : 16;
@@ -1217,14 +1349,14 @@ constexpr void stable_sort_in_place_(I first, size_t n, T* buffer, L& less) {
     }
     size_t half = n / 2;
     stable_sort_into_(first, half, buffer, less);
-    stable_sort_into_(first + half, n - half, buffer + half, less);
+    stable_sort_into_(first + ptrdiff_t(half), n - half, buffer + half, less);
     merge_assign_(buffer, buffer + half, buffer + half, buffer + n, first, less);
     for (size_t i = 0; i < n; ++i) {
         std::destroy_at(buffer + i);
     }
 }
 
-/// Sorts [first, first + n) into out, where there are no objects yet.
+/// Sorts [first, first + ptrdiff_t(n)) into out, where there are no objects yet.
 /// The elements are left moved from.
 template <typename I, typename T, typename L>
 constexpr void stable_sort_into_(I first, size_t n, T* out, L& less) {
@@ -1232,16 +1364,16 @@ constexpr void stable_sort_into_(I first, size_t n, T* out, L& less) {
         // An insertion sort that builds the result in out.
         for (size_t i = 0; i < n; ++i) {
             size_t j = i;
-            if (j > 0 && less(first[i], out[j - 1])) {
+            if (j > 0 && less(first[ptrdiff_t(i)], out[j - 1])) {
                 std::construct_at(out + j, std::move(out[j - 1]));
                 --j;
-                while (j > 0 && less(first[i], out[j - 1])) {
+                while (j > 0 && less(first[ptrdiff_t(i)], out[j - 1])) {
                     out[j] = std::move(out[j - 1]);
                     --j;
                 }
-                out[j] = std::move(first[i]);
+                out[j] = std::move(first[ptrdiff_t(i)]);
             } else {
-                std::construct_at(out + j, std::move(first[i]));
+                std::construct_at(out + j, std::move(first[ptrdiff_t(i)]));
             }
         }
         return;
@@ -1249,14 +1381,14 @@ constexpr void stable_sort_into_(I first, size_t n, T* out, L& less) {
     // Sorted in place, out serving as the buffer, then merged into out.
     size_t half = n / 2;
     stable_sort_in_place_(first, half, out, less);
-    stable_sort_in_place_(first + half, n - half, out + half, less);
-    merge_construct_(first, first + half, first + half, first + n, out, less);
+    stable_sort_in_place_(first + ptrdiff_t(half), n - half, out + half, less);
+    merge_construct_(first, first + ptrdiff_t(half), first + ptrdiff_t(half), first + ptrdiff_t(n), out, less);
 }
 
 template <typename I, typename C, typename P>
 constexpr void stable_sort_(I first, size_t n, C& comp, P& proj) {
     using T = remove_cvref_t<decltype(*first)>;
-    auto before = [&comp, &proj](const T& a, const T& b) -> bool {
+    auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
         return comp(proj(a), proj(b));
     };
     if (n <= 128) {

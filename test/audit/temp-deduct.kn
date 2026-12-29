@@ -1531,7 +1531,7 @@ int32_t main() { std::println("{} {} {}", f(1), f<>(1), f<int32_t>(1)); }
 //--- ov-fail-explains.kn
 import std;
 template<typename T> requires (sizeof(T) == 1) int32_t f(T) { return 1; } template<typename T> int32_t f(T*, T) { return 2; }
-int32_t main() { return f(1); } // expect-error: no overload of 'f' accepts these arguments
+int32_t main() { return f(1); } // expect-error: cannot call 'f': the constraint of 'f' is not satisfied: '(sizeof(T) == 1)' is false
 
 //--- alias-value-param.kn
 import std;

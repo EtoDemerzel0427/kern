@@ -38,9 +38,10 @@ void f() {
     // CHECK: :19:31: note: this template is not a candidate: template parameter 'T' of 'only' cannot be worked out from the arguments
     // CHECK: :20:31: note: this template is not a candidate: 'only' takes 2 arguments, but 1 was given
     only(i, l);
-    // CHECK: :[[@LINE-1]]:5: error: no overload of 'only' accepts these arguments
-    // CHECK: :18:31: note: this template is not a candidate: 'only' takes 1 argument, but 2 were given
-    // CHECK: :20:31: note: this template is not a candidate: template parameter 'T' of 'only' would be 'int32_t' for an earlier argument and 'int64_t' for this one
+    // CHECK: :[[@LINE-1]]:5: error: cannot call 'only': template parameter 'T' of 'only' would be 'int32_t' for an earlier argument and 'int64_t' for this one
+    // CHECK-NEXT: only(i, l);
+    // CHECK-NEXT: {{\^}}
+    // CHECK-NEXT: :20:31: note: this 'only' is the one that takes 2 arguments
     only<int32_t, int32_t>(i);
     // CHECK: :[[@LINE-1]]:5: error: no overload of 'only' accepts these arguments
     // CHECK: :18:31: note: this template is not a candidate: it takes 1 template argument

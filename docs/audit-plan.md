@@ -30,7 +30,7 @@
 | `variant`、`visit`（M9） | [variant]，成员 `visit` 照 P2637 | §4.5 |
 | `unique_ptr` | [unique.ptr] | §11 |
 | `function`、`less`、`greater`、`identity` | [func.wrap.func]、[range.cmp]、[func.identity] | §6.1、§4.5 |
-| 算法 | [algorithms]，`std::ranges` 的版本 | §4.5 |
+| 算法、`range` 这些 concept、`reverse_iterator`、`back_inserter` | [algorithms]，`std::ranges` 的版本；[iterators]、[ranges] 里有的 | §4.5 |
 | 比较的结果类型 | [cmp] | §5.6 |
 | concepts、类型特征 | [concepts]、[type.traits] | §8.7、§4.7 |
 | `initializer_list` | [support.initlist] | §3.2 |
@@ -117,3 +117,4 @@ M9 加的组件做的时候已经和 libc++、libstdc++ 对照过输出，但那
 | 标准库：[mem] 第 20 章里有的（`unique_ptr`）、[utilities] 第 22 章前半（`pair`、`tuple`、`optional`、`variant`、`expected`、`function`、`hash`、`exchange` 这些小函数） | `docs/audit/lib.utility.md` | `test/audit/lib-utility.kn`，C++ 的在 `test/audit/Inputs/lib-utility.cpp` | 2026-12-26 |
 | 标准库：[utilities] 第 22 章后半（`<bit>`、`<charconv>`、`<format>`、`<print>`）、[strings] 第 23 章（`string`、`string_view`） | `docs/audit/lib.text.md` | `test/audit/lib-text.kn`，C++ 的在 `test/audit/Inputs/lib-text.cpp` | 2026-12-28 |
 | 标准库：[containers] 第 24 章里有的（`vector`、`array`、`span`、`unordered_map`、`unordered_set`、`flat_map`、`flat_set` 和 multi 版本、`initializer_list`），加上 `reverse_iterator`；之后补了 `deque`、`queue`、`priority_queue` 和堆的算法 | `docs/audit/lib.containers.md` | `test/audit/lib-containers.kn`、`lib-queues.kn`，C++ 的在 `test/audit/Inputs/` 的同名 `.cpp` | 2026-12-28 |
+| 标准库：[iterators] 第 25 章、[ranges] 第 26 章、[algorithms] 第 27 章里有的 | `docs/audit/lib.algorithms.md` | `test/audit/lib-algorithms.kn`，C++ 的在 `test/audit/Inputs/lib-algorithms.cpp` | 2026-12-28 |

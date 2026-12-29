@@ -394,7 +394,7 @@ int32_t main() {
     d.push_back("a"); // expect-error: cannot pass a value of type 'std::string_view'
     d.erase(1); // expect-error: cannot pass a value of type 'int32_t'
     const std::deque<int32_t> c = {2, 1};
-    std::sort(c); // expect-error: no overload of 'std::sort'
+    std::sort(c); // expect-error: cannot call 'std::sort'
     return 0;
 }
 

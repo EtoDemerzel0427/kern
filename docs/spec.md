@@ -1177,9 +1177,13 @@ auto end = std::remove_if(v, is_bad);
 v.erase(end, v.end());
 ```
 
-- 源码在 `lib/std/algorithm.kn`，用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string` 都是。
+- 源码在 `lib/std/algorithm.kn`，用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string`、`deque`、哈希表、`flat_map` 都是。
+- **对迭代器的要求**：`std::range` 要 `*it`、`++it`、`it != end`，`end()` 可以是另一个类型。`*it` 可以给出一个值，不一定是引用（`flat_map` 给出一对引用）。`reverse` 还要 `--it`。排序、堆、`lower_bound` 这一组要 `std::random_access_range`：`end - begin` 是 `ptrdiff_t`，有 `it[n]`、`it + n`，`n` 是 `ptrdiff_t`，所以照 C++ 的要求写的迭代器能直接用。
 - 有这些：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`find`、`find_if`、`find_if_not`、`contains`、`min_element`、`max_element`、两个值的 `min`/`max`、有序范围上的 `lower_bound`、`upper_bound`、`binary_search`、会改元素的 `fill`、`reverse`、`remove_if`、`sort`、`stable_sort`，以及堆：`make_heap`、`push_heap`、`pop_heap`、`sort_heap`、`is_heap`、`is_heap_until`。
-- **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。
+- **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。所有算法都有这样的约束。
+- 除了 `fold_left`、`fill`、`reverse`，都接受投影。`equal` 可以带比较和两个投影，两边都知道元素个数而且不相等时，一个也不比。
+- **给出迭代器的算法**（`find`、`min_element`、`lower_bound`、`remove_if`、`is_heap_until` 这些）接受有名字的容器，和 `span`、`string_view` 这样只是指着元素的临时对象（concept `std::borrowed_range`）：`std::find(s.substr(1), '=')` 可以。自己写的这种类要说明一下：`template <> constexpr bool std::enable_borrowed_range<View> = true;`。
+- **比较不是一个次序时**（写成 `<=`，或者用 `<` 比较有 NaN 的 `double`），`sort` 以后元素的顺序不定，但一个不少，也不会读写范围外面；C++ 里是 UB，libc++ 会死循环或者越界。前提是对同样两个元素每次回答一样；`sort` 用随机数来比较仍然可能越界，`stable_sort` 和堆的算法连这个也不怕。代价是分区的第一次扫描和插入排序多比较一次位置，随机的数据上量不出来，已经有序的数组慢约 10%（100 万个 `int32_t` 不到 0.1 ms）。
 - `sort` 是 pdqsort（pattern-defeating quicksort，Orson Peters），libc++ 的 `std::sort`、Rust 的 `sort_unstable`、Go 的 `sort.Sort` 都是它：三数取中（大于 128 个元素时九数取中）选枢轴；分区时发现这一段本来就有序，就用一次最多挪 8 步的插入排序收尾，所以有序和几乎有序的输入是 O(n)；枢轴等于这一段前面那个元素时，把所有和它相等的一次分到左边，k 种不同值的输入是 O(n log k)；分得很偏就打乱几个元素，偏了 log2(n) 次就改用堆排序，最坏 O(n log n)。用默认的 `std::less`、元素可平凡拷贝时，分区不在比较结果上分支（BlockQuicksort），随机顺序下不会有一半的分支预测失败，这一条和 libc++ 一样只对默认比较开：自定义的比较可能有副作用或者很贵，按块先比再换不划算。
 - `stable_sort` 是归并排序，缓冲区和范围一样大（`std::allocate`），每层归并每个元素只搬一次，128 个以内的可平凡拷贝元素用插入排序。相等的元素保持原来的顺序。分配不到内存时程序停止；libstdc++ 这时退回 O(n log² n) 的原地归并。
 - `pop_heap` 先让空位一路降到底，每层只比较一次，再把末尾的元素从那里往上移（Floyd）：末尾的元素一般很小，照普通做法每层要比较两次。和 libc++ 一样。
@@ -1187,9 +1191,13 @@ v.erase(end, v.end());
 - 和 C++ 的差别：
   - 名字在 `std::` 里，不在 `std::ranges::`。Kern 没有旧的迭代器对版本，用不着分开。
   - 堆的算法不返回迭代器，C++ 返回 `r.end()`。
-  - `find`、`find_if`、`min_element` 这些返回迭代器的只接受左值容器：`std::find(make(), 3)` 报错，因为返回的迭代器指向一个马上销毁的临时对象。C++ 接受，返回 `std::ranges::dangling`，用的时候才报错。
+  - `std::find(make(), 3)` 报错，因为返回的迭代器指向一个马上销毁的临时 `vector`。C++ 接受，返回 `std::ranges::dangling`，用的时候才报错。
+  - `lower_bound`、`upper_bound` 的比较只需要能按用到的那个方向调用，和 C++ 的 `std::lower_bound(first, last, …)` 一样；`std::ranges::lower_bound` 要求两个方向都行。只能一步一步走的迭代器不能二分，C++ 可以，但每次都要走过去。
+  - `remove_if` 返回新的末尾，C++ 返回从新末尾到旧末尾的 `subrange`。
+  - 没有 `std::next`、`distance`、`begin(v)`、`accumulate`、`plus` 和 `std::ranges::`，报错里说写什么。
+  - `stable_sort` 能在编译期用，C++ 要到 C++26。
   - `count` 返回 `size_t`，C++ 是有符号的 `difference_type`。`fold_left` 返回初值的类型 `T`，C++ 返回 `T` 和 `f` 结果的公共类型。`for_each` 返回 `f`，C++ 返回 `{迭代器, f}`。
-  - 没有 `transform`、`copy`、`unique`、`partition`、`nth_element`、视图和 `|` 管道：输出迭代器和视图需要迭代器 concept 的整套体系，Kern 还没有。
+  - 没有 `transform`、`copy`、`unique`、`partition`、`nth_element`、`is_sorted`、`clamp`、一段范围的 `min`/`max` 等，也没有视图和 `|` 管道。完整的单子在 `docs/audit/lib.algorithms.md`。
 
 ### 4.6 枚举与 union
 
@@ -1912,6 +1920,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
 - 模板都因为别的原因（不是参数个数）被排除、只剩一个普通函数而它也不合适时，不把错误算在它头上：`std::erase_if(v, pred)` 的 `pred` 写错时，说的是 `vector` 那个模板的条件为什么不成立，不是"`vector` 不能传给 `std::string&`"。
 - 没有候选能接受时，每个候选一条 note，说出原因：参数个数不对时说它接受几个（"candidate: 'h(int32_t)': it takes 1 argument"），否则说哪个实参转换不过去（"argument 1 has type 'const char*', which does not convert to 'int32_t'"，运算符说 operand），因为约束不成立而不是候选的模板说是哪个约束。clang 也是每个候选说一个原因。有模板因为约束被排除时，错误不说"没有接受 N 个实参的重载"，因为那些模板可能正好接受 N 个（`test/sema/overloads.kn`、`operators.kn`）。
+- 候选全是模板、而且只有一个接受这么多参数时，要调用的显然是它，错误直接说它为什么不行："cannot call 'std::sort': the constraint of 'sort' is not satisfied: …"，note 指出是哪一个声明。
 - 同一级里再比这几条，都和 C++ 一样（[over.ics.rank]/3.2）：
   - 实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；
   - 两个引用只差 `const` 时，没有 `const` 的优先：`T&` 优先于 `const T&`，`T&&` 优先于 `const T&&`。在对象上调用成员函数也是，非 `const` 对象选非 `const` 的版本。`const` 对象只能调用 `const` 成员函数；

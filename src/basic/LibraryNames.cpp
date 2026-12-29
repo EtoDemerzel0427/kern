@@ -37,6 +37,23 @@ static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
               "cmp_less_equal", "cmp_greater_equal"},
              "; numbers of different types do not compare, so convert one, "
              "after 'std::in_range' if it may not fit")
+      .Cases({"begin", "end", "rbegin", "rend", "size", "empty", "data"},
+             "; it is a member function: 'v.size()'")
+      .Cases({"cbegin", "cend", "crbegin", "crend"},
+             "; write 'std::as_const(v).begin()'")
+      .Case("ssize", "; write 'ptrdiff_t(v.size())'")
+      .Cases({"next", "prev", "advance"},
+             "; write 'it + n' or 'it - n', or '++' for an iterator that "
+             "only goes step by step")
+      .Case("distance", "; subtract them, 'last - first'")
+      .Case("iter_swap", "; write 'std::swap(*a, *b)'")
+      .Case("make_reverse_iterator", "; write 'std::reverse_iterator{it}'")
+      .Cases({"accumulate", "reduce"},
+             "; write 'std::fold_left(v, init, f)', where f adds two up")
+      .Cases({"plus", "minus", "multiplies", "divides", "modulus", "negate",
+              "logical_and", "logical_or", "logical_not", "not_equal_to",
+              "less_equal", "greater_equal"},
+             "; write a lambda")
       .Default("");
 }
 
@@ -82,6 +99,9 @@ std::string kern::insteadOfStdName(llvm::StringRef Name) {
     return "; write 'std::remove_cvref_t'";
   if (!Name.consume_front("is_"))
     return "";
+  if (Name == "sorted" || Name == "sorted_until" || Name == "partitioned" ||
+      Name == "permutation")
+    return ""; // algorithms, not something about a type
   bool IsValue = Name.consume_back("_v");
   llvm::StringRef Concept =
       llvm::StringSwitch<llvm::StringRef>(Name)
@@ -127,4 +147,21 @@ std::string kern::insteadOfStdMember(llvm::StringRef Class,
   if (IsText && Name == "compare")
     return "; write '<=>', '<' or '=='";
   return "";
+}
+
+std::string kern::notImported(llvm::StringRef Path) {
+  if (Path == "std::ranges")
+    return "there is no 'std::ranges': the algorithms that take a whole "
+           "container are in 'std' itself, 'std::sort(v)'";
+  if (Path.starts_with("std::"))
+    return "there is no '" + Path.str() + "' in the library";
+  std::string Dotted;
+  for (llvm::StringRef Rest = Path; !Rest.empty();) {
+    auto [Part, Tail] = Rest.split("::");
+    Dotted += (Dotted.empty() ? "" : ".") + Part.str();
+    Rest = Tail;
+  }
+  return "'" + Path.str() +
+         "' is not a module this file imports; add 'import " + Dotted +
+         ";' at the top of the file";
 }

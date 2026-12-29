@@ -15,6 +15,10 @@ std::string insteadOfStdName(llvm::StringRef Name);
 /// The same for a member of the class std::Class that C++'s has.
 std::string insteadOfStdMember(llvm::StringRef Class, llvm::StringRef Name);
 
+/// The error for the qualifier Path, "a::b", when that is no module the
+/// file imports.
+std::string notImported(llvm::StringRef Path);
+
 } // namespace kern
 
 #endif

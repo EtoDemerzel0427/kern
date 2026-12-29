@@ -2236,13 +2236,7 @@ void Parser::errorNotImported(llvm::StringRef Path, llvm::SMLoc Loc,
       if ((Path == A.Target || Path.starts_with(A.Target.str() + "::")) &&
           !isPartOfModuleName(A.Target))
         return;
-  std::string Dotted = Path.str();
-  for (size_t At; (At = Dotted.find("::")) != std::string::npos;)
-    Dotted.replace(At, 2, ".");
-  error(Loc, "'" + Path +
-                 "' is not a module this file imports; add "
-                 "'import " +
-                 Dotted + ";' at the top of the file");
+  error(Loc, notImported(Path));
 }
 
 bool Parser::parseNamespaceAlias(bool Local) {

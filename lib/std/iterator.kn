@@ -47,9 +47,16 @@ constexpr back_insert_iterator<C> back_inserter(C& c) {
     return back_insert_iterator<C>{c};
 }
 
-/// What "->" of an It gives.
+template <typename It>
+concept has_arrow_ = std::is_pointer_v<It> || requires(const It& at) { at.operator->(); };
+
+/// What "->" of an It gives, if it has one.
 template <typename It>
 struct arrow_ {
+    using result = void*;
+};
+template <typename It> requires has_arrow_<It>
+struct arrow_<It> {
     using result = decltype(declval<const It&>().operator->());
 };
 template <typename T>
@@ -81,7 +88,7 @@ public:
         --at;
         return *at;
     }
-    constexpr typename arrow_<It>::result operator->() const {
+    constexpr typename arrow_<It>::result operator->() const requires has_arrow_<It> {
         It at = behind_;
         --at;
         if constexpr (std::is_pointer_v<It>) {

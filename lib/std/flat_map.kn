@@ -38,7 +38,9 @@ public:
     constexpr arrow_proxy<reference> operator->() const {
         return arrow_proxy<reference>{reference{*key_, *value_}};
     }
-    constexpr reference operator[](ptrdiff_t n) const { return reference{key_[n], value_[n]}; }
+    constexpr reference operator[](std::integral auto n) const {
+        return reference{key_[n], value_[n]};
+    }
     constexpr flat_map_iterator& operator++() {
         ++key_;
         ++value_;
@@ -59,20 +61,20 @@ public:
         --*this;
         return old;
     }
-    constexpr flat_map_iterator& operator+=(ptrdiff_t n) {
+    constexpr flat_map_iterator& operator+=(std::integral auto n) {
         key_ += n;
         value_ += n;
         return *this;
     }
-    constexpr flat_map_iterator& operator-=(ptrdiff_t n) {
+    constexpr flat_map_iterator& operator-=(std::integral auto n) {
         key_ -= n;
         value_ -= n;
         return *this;
     }
-    constexpr flat_map_iterator operator+(ptrdiff_t n) const {
+    constexpr flat_map_iterator operator+(std::integral auto n) const {
         return flat_map_iterator{key_ + n, value_ + n};
     }
-    constexpr flat_map_iterator operator-(ptrdiff_t n) const {
+    constexpr flat_map_iterator operator-(std::integral auto n) const {
         return flat_map_iterator{key_ - n, value_ - n};
     }
     constexpr ptrdiff_t operator-(const flat_map_iterator& other) const {

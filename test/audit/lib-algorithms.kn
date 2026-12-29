@@ -1,0 +1,749 @@
+// Audit of N4950: what lib/std has of the iterators (clause 25), the ranges
+// (26) and the algorithms (27); docs/audit/lib.algorithms.md. The heap
+// algorithms are in lib-queues.kn. The C++ twins are in
+// test/audit/Inputs/lib-algorithms.cpp.
+// RUN: %audit %s
+
+//--- find-family.kn
+// [alg.find], [alg.contains]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {4, 8, 15, 16, 23, 42, 15};
+    std::println("{}", std::find(v, 15) - v.begin());
+    std::println("{}", std::find(v, 1) == v.end());
+    std::println("{}", std::find_if(v, [](int32_t x) { return x % 2 != 0; }) - v.begin());
+    std::println("{}", std::find_if_not(v, [](int32_t x) { return x % 2 == 0; }) - v.begin());
+    std::println("{} {}", std::contains(v, 23), std::contains(v, 24));
+    *std::find(v, 8) = 9;
+    std::println("{}", v);
+    const std::vector<int32_t>& c = v;
+    std::println("{}", *std::find(c, 42));
+    return 0;
+}
+//> 2
+//> true
+//> 2
+//> 2
+//> true false
+//> [4, 9, 15, 16, 23, 42, 15]
+//> 42
+
+//--- projections.kn
+// [algorithms.requirements]: every form can look at a part of the elements.
+import std;
+struct Person {
+    std::string name;
+    int32_t age;
+};
+int32_t main() {
+    std::vector<Person> v = {Person{"Ann", 30}, Person{"Bob", 20}, Person{"Cid", 40}, Person{"Dan", 20}};
+    auto age = [](const Person& p) { return p.age; };
+    auto name = [](const Person& p) -> const std::string& { return p.name; };
+    std::println("{} {}", std::find(v, 40, age)->name, std::find(v, "Dan", name)->age);
+    std::println("{}", std::find_if(v, [](int32_t a) { return a < 30; }, age)->name);
+    std::println("{}", std::find_if_not(v, [](int32_t a) { return a >= 30; }, age)->name);
+    std::println("{} {}", std::contains(v, 40, age), std::contains(v, "Eve", name));
+    std::println("{} {}", std::count(v, 20, age), std::count_if(v, [](int32_t a) { return a > 20; }, age));
+    std::println("{} {}", std::min_element(v, std::less{}, age)->name, std::max_element(v, std::less{}, age)->name);
+    std::println("{} {}", std::all_of(v, [](int32_t a) { return a > 10; }, age), std::any_of(v, [](int32_t a) { return a > 50; }, age));
+    std::println("{}", std::none_of(v, [](int32_t a) { return a > 50; }, age));
+    int32_t sum = 0;
+    std::for_each(v, [&](int32_t a) { sum += a; }, age);
+    std::println("{}", sum);
+    std::stable_sort(v, std::less{}, age);
+    std::println("{} {} {} {}", v[0].name, v[1].name, v[2].name, v[3].name);
+    std::println("{} {}", std::lower_bound(v, 30, std::less{}, age)->name, std::upper_bound(v, 30, std::less{}, age)->name);
+    std::println("{} {}", std::binary_search(v, 40, std::less{}, age), std::binary_search(v, 41, std::less{}, age));
+    std::sort(v, std::greater{}, name);
+    std::println("{} {}", v[0].name, v[3].name);
+    auto end = std::remove_if(v, [](int32_t a) { return a == 20; }, age);
+    std::println("{} {}", end - v.begin(), v[0].name);
+    std::println("{} {}", std::min(v[0], v[1], std::less{}, age).name, std::max(v[0], v[1], std::less{}, age).name);
+    return 0;
+}
+//> Cid 20
+//> Bob
+//> Bob
+//> true false
+//> 2 2
+//> Bob Cid
+//> true false
+//> true
+//> 110
+//> Bob Dan Ann Cid
+//> Ann Cid
+//> true false
+//> Dan Ann
+//> 2 Cid
+//> Ann Cid
+
+//--- equal-forms.kn
+// [alg.equal]
+import std;
+int32_t main() {
+    std::vector<int32_t> a = {1, 2, 3};
+    std::deque<int64_t> b = {1, 2, 3};
+    std::vector<int32_t> c = {1, 2};
+    std::vector<int32_t> d = {-1, 2, -3};
+    std::println("{} {}", std::equal(a, a), std::equal(a, c));
+    std::println("{}", std::equal(a, b, [](int32_t x, int64_t y) { return int64_t(x) == y; }));
+    auto square = [](int32_t x) { return x * x; };
+    std::println("{} {}", std::equal(a, d), std::equal(a, d, std::equal_to{}, square, square));
+    std::println("{}", std::equal(std::string_view{"ab"}, std::string{"ab"}));
+    std::vector<int32_t> none;
+    std::println("{} {}", std::equal(none, none), std::equal(none, a));
+    return 0;
+}
+//> true false
+//> true
+//> false true
+//> true
+//> true false
+
+//--- equal-sizes.kn
+// [alg.equal]/5: nothing is compared when the sizes differ.
+import std;
+int32_t main() {
+    std::vector<int32_t> a = {1, 2, 3};
+    std::vector<int32_t> b = {1, 2};
+    int32_t calls = 0;
+    bool same = std::equal(a, b, [&](int32_t x, int32_t y) { ++calls; return x == y; });
+    std::println("{} {}", same, calls);
+    return 0;
+}
+//> false 0
+
+//--- ties.kn
+// [alg.min.max]: which one of equivalent elements.
+import std;
+struct Item {
+    int32_t key;
+    int32_t at;
+};
+int32_t main() {
+    std::vector<Item> v = {Item{1, 0}, Item{5, 1}, Item{1, 2}, Item{5, 3}};
+    auto key = [](const Item& i) { return i.key; };
+    std::println("{} {}", std::min_element(v, std::less{}, key)->at, std::max_element(v, std::less{}, key)->at);
+    auto by = [](const Item& a, const Item& b) { return a.key < b.key; };
+    std::println("{} {}", std::min(v[0], v[2], by).at, std::max(v[1], v[3], by).at);
+    std::println("{} {}", std::min(v[2], v[0], by).at, std::max(v[3], v[1], by).at);
+    std::println("{} {} {}", std::min(3, 4), std::max(3.5, 2.5), std::max(std::string_view{"a"}, std::string_view{"b"}));
+    std::vector<int32_t> none;
+    std::println("{}", std::min_element(none) == none.end());
+    return 0;
+}
+//> 0 1
+//> 0 1
+//> 2 3
+//> 3 3.5 b
+//> true
+
+//--- quantifiers-empty.kn
+// [alg.all.of], [alg.any.of], [alg.none.of]
+import std;
+int32_t main() {
+    std::vector<int32_t> none;
+    auto no = [](int32_t) { return false; };
+    std::println("{} {} {}", std::all_of(none, no), std::any_of(none, no), std::none_of(none, no));
+    int32_t calls = 0;
+    std::vector<int32_t> v = {1, 2, 3, 4};
+    bool any = std::any_of(v, [&](int32_t x) { ++calls; return x == 2; });
+    std::println("{} {}", any, calls);
+    return 0;
+}
+//> true false true
+//> true 2
+
+//--- fold.kn
+// [alg.fold]: from the left, with what f gives as the next first argument.
+import std;
+int32_t main() {
+    std::vector<std::string> v = {"a", "b", "c"};
+    std::string all = std::fold_left(v, std::string{"<"}, [](std::string a, const std::string& b) { return a + b + ","; });
+    std::println("{}", all);
+    std::vector<int32_t> n = {10, 2, 3};
+    std::println("{}", std::fold_left(n, 100, [](int32_t a, int32_t b) { return a - b; }));
+    return 0;
+}
+//> <a,b,c,
+//> 85
+
+//--- fold-type.kn
+// [alg.fold]: the result has the type f gives.
+import std;
+int32_t main() {
+    std::vector<int32_t> n = {2000000000, 2000000000};
+    auto add = [](int64_t a, int32_t b) { return a + int64_t(b); };
+    std::println("{}", std::fold_left(n, int64_t(0), add));
+    std::fold_left(n, 0, add); // expect-error: 'init = f(std::move(init), *r.begin())' is not valid
+    return 0;
+}
+// differs: §4.5 the type of init, which has to hold the result
+
+//--- for-each-state.kn
+// [alg.foreach]: the function comes back with what it holds.
+import std;
+struct Sum {
+    int32_t total;
+    void operator()(int32_t x) { total += x; }
+};
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::for_each(v, [](int32_t& x) { x *= 10; });
+    Sum s = std::for_each(v, Sum{0});
+    std::println("{} {}", v, s.total);
+    return 0;
+}
+//> [10, 20, 30] 60
+
+//--- made-on-the-spot.kn
+// [iterator.requirements]: '*it' can be a value. A flat map's is a pair of references.
+import std;
+int32_t main() {
+    std::flat_map<int32_t, std::string> m;
+    m[2] = "two";
+    m[1] = "one";
+    m[3] = "three";
+    std::println("{}", std::count_if(m, [](const auto& e) { return e.second.size() == size_t(3); }));
+    std::println("{}", (*std::find_if(m, [](const auto& e) { return e.first > 1; })).second);
+    std::println("{} {}", std::any_of(m, [](const auto& e) { return e.first == 3; }), std::all_of(m, [](const auto& e) { return e.first == 3; }));
+    std::for_each(m, [](auto&& e) { e.second += "!"; });
+    std::println("{}", m);
+    std::println("{}", std::fold_left(m, 0, [](int32_t a, const auto& e) { return a + e.first; }));
+    auto key = [](const auto& e) { return e.first; };
+    std::println("{} {}", std::lower_bound(m, 2, std::less{}, key) - m.begin(), std::contains(m, 3, key));
+    std::println("{}", std::max_element(m, std::less{}, key)->second);
+    return 0;
+}
+//> 2
+//> two
+//> true false
+//> {1: "one!", 2: "two!", 3: "three!"}
+//> 6
+//> 1 true
+//> three!
+
+//--- hash-table.kn
+// [forward.iterators]: elements in no order.
+import std;
+int32_t main() {
+    std::unordered_map<int32_t, int32_t> m;
+    for (int32_t i = 0; i < 100; ++i) {
+        m[i] = i * i;
+    }
+    std::println("{}", std::count_if(m, [](const auto& e) { return e.second % 2 == 0; }));
+    std::println("{}", std::find_if(m, [](const auto& e) { return e.second == 81; })->first);
+    std::println("{}", std::max_element(m, std::less{}, [](const auto& e) { return e.second; })->first);
+    std::println("{}", std::fold_left(m, 0, [](int32_t a, const auto& e) { return a + e.first; }));
+    return 0;
+}
+//> 50
+//> 9
+//> 99
+//> 4950
+
+//--- step-by-step.kn
+// [bidirectional.iterators]: a class of iterators that only goes step by step.
+import std;
+class Step {
+    int32_t* p_;
+
+public:
+    using value_type = int32_t;
+    using difference_type = ptrdiff_t;
+    constexpr Step() : p_{nullptr} {}
+    constexpr Step(int32_t* p) : p_{p} {}
+    constexpr int32_t& operator*() const { return *p_; }
+    constexpr Step& operator++() { ++p_; return *this; }
+    constexpr Step operator++(int32_t) { Step old = *this; ++p_; return old; }
+    constexpr Step& operator--() { --p_; return *this; }
+    constexpr Step operator--(int32_t) { Step old = *this; --p_; return old; }
+    constexpr bool operator==(const Step& o) const { return p_ == o.p_; }
+};
+struct Steps {
+    std::vector<int32_t> v;
+    Step begin() { return Step{v.data()}; }
+    Step end() { return Step{v.data() + v.size()}; }
+};
+int32_t main() {
+    Steps s{std::vector<int32_t>{{3, 1, 4, 1, 5}}};
+    std::println("{} {}", *std::find(s, 4), *std::max_element(s));
+    std::reverse(s);
+    std::println("{}", s.v);
+    auto end = std::remove_if(s, [](int32_t x) { return x == 1; });
+    auto at = s.begin();
+    ++at;
+    ++at;
+    ++at;
+    std::println("{} {}", at == end, s.v[0]);
+    std::fill(s, 7);
+    std::println("{} {}", s.v, std::count(s, 7));
+    Steps one{std::vector<int32_t>{{1}}};
+    std::reverse(one);
+    Steps even{std::vector<int32_t>{{1, 2}}};
+    std::reverse(even);
+    std::println("{} {}", one.v, even.v);
+    return 0;
+}
+//> 4 5
+//> [5, 1, 4, 1, 3]
+//> true 5
+//> [7, 7, 7, 7, 7] 5
+//> [1] [2, 1]
+
+//--- step-by-step-search.kn
+// [alg.lower.bound]: C++ walks along to the middle, over and over.
+import std;
+class Step {
+    int32_t* p_;
+
+public:
+    using value_type = int32_t;
+    using difference_type = ptrdiff_t;
+    constexpr Step() : p_{nullptr} {}
+    constexpr Step(int32_t* p) : p_{p} {}
+    constexpr int32_t& operator*() const { return *p_; }
+    constexpr Step& operator++() { ++p_; return *this; }
+    constexpr Step operator++(int32_t) { Step old = *this; ++p_; return old; }
+    constexpr Step& operator--() { --p_; return *this; }
+    constexpr Step operator--(int32_t) { Step old = *this; --p_; return old; }
+    constexpr bool operator==(const Step& o) const { return p_ == o.p_; }
+};
+struct Steps {
+    std::vector<int32_t> v;
+    Step begin() { return Step{v.data()}; }
+    Step end() { return Step{v.data() + v.size()}; }
+};
+int32_t main() {
+    Steps s{std::vector<int32_t>{{1, 3, 4}}};
+    std::println("{}", *std::lower_bound(s, 2)); // expect-error: 'Steps&' does not satisfy 'random_access_range'
+    return 0;
+}
+// differs: §4.5 a search by halves needs elements that can be reached by number
+
+//--- by-number.kn
+// [random.access.iterators]: a class of iterators that counts with ptrdiff_t, as C++ asks for.
+import std;
+class Jump {
+    int32_t* p_;
+
+public:
+    using value_type = int32_t;
+    using difference_type = ptrdiff_t;
+    constexpr Jump() : p_{nullptr} {}
+    constexpr Jump(int32_t* p) : p_{p} {}
+    constexpr int32_t& operator*() const { return *p_; }
+    constexpr int32_t& operator[](ptrdiff_t n) const { return p_[n]; }
+    constexpr Jump& operator++() { ++p_; return *this; }
+    constexpr Jump operator++(int32_t) { Jump old = *this; ++p_; return old; }
+    constexpr Jump& operator--() { --p_; return *this; }
+    constexpr Jump operator--(int32_t) { Jump old = *this; --p_; return old; }
+    constexpr Jump& operator+=(ptrdiff_t n) { p_ += n; return *this; }
+    constexpr Jump& operator-=(ptrdiff_t n) { p_ -= n; return *this; }
+    constexpr Jump operator+(ptrdiff_t n) const { return Jump{p_ + n}; }
+    constexpr Jump operator-(ptrdiff_t n) const { return Jump{p_ - n}; }
+    friend constexpr Jump operator+(ptrdiff_t n, const Jump& j) { return j + n; }
+    constexpr ptrdiff_t operator-(const Jump& o) const { return p_ - o.p_; }
+    constexpr bool operator==(const Jump& o) const { return p_ == o.p_; }
+    constexpr std::strong_ordering operator<=>(const Jump& o) const { return p_ <=> o.p_; }
+};
+struct Jumps {
+    std::vector<int32_t> v;
+    Jump begin() { return Jump{v.data()}; }
+    Jump end() { return Jump{v.data() + v.size()}; }
+};
+int32_t main() {
+    Jumps s{std::vector<int32_t>{}};
+    for (int32_t i = 0; i < 1000; ++i) {
+        s.v.push_back(i * 7919 % 1009);
+    }
+    std::vector<int32_t> w = s.v;
+    std::vector<int32_t> x = s.v;
+    std::sort(s);
+    std::sort(w);
+    std::println("{} {}", s.v == w, *std::lower_bound(s, 500));
+    s.v = x;
+    std::stable_sort(s, std::greater{});
+    std::reverse(s);
+    std::println("{} {}", s.v == w, std::binary_search(s, 1));
+    s.v = x;
+    std::make_heap(s);
+    std::println("{}", std::is_heap(s));
+    std::pop_heap(s);
+    std::println("{}", s.v.back() == w.back());
+    s.v = x;
+    std::sort(s, [](int32_t a, int32_t b) { return a > b; });
+    std::println("{}", s.v.front() == w.back());
+    std::reverse_iterator<Jump> r{s.end()};
+    std::println("{} {}", *r, r[ptrdiff_t(1)] == s.v[998]);
+    return 0;
+}
+//> true 500
+//> true true
+//> true
+//> true
+//> true
+//> 0 true
+
+//--- sentinel.kn
+// [iterator.concept.sentinel]: the end can be of another type.
+import std;
+struct Stop {};
+class Chars {
+    const char* p_;
+
+public:
+    using value_type = char;
+    using difference_type = ptrdiff_t;
+    constexpr Chars() : p_{nullptr} {}
+    constexpr Chars(const char* p) : p_{p} {}
+    constexpr char operator*() const { return *p_; }
+    constexpr Chars& operator++() { ++p_; return *this; }
+    constexpr Chars operator++(int32_t) { Chars old = *this; ++p_; return old; }
+    constexpr bool operator==(const Chars& o) const { return p_ == o.p_; }
+    constexpr bool operator==(Stop) const { return *p_ == '\0'; }
+};
+struct Text {
+    const char* p;
+    constexpr Chars begin() const { return Chars{p}; }
+    constexpr Stop end() const { return Stop{}; }
+};
+int32_t main() {
+    Text t{c"hello world"};
+    std::println("{} {}", std::count(t, 'o'), std::contains(t, 'w'));
+    std::println("{} {}", *std::find(t, 'e'), *std::max_element(t));
+    std::println("{} {}", std::equal(t, std::string_view{"hello world"}), std::equal(t, std::string_view{"hello"}));
+    std::println("{}", std::all_of(t, [](char c) { return c != 'z'; }));
+    return 0;
+}
+//> 2 true
+//> e w
+//> true false
+//> true
+
+//--- temporaries.kn
+// [range.range], [range.dangling]: an iterator into what a temporary points at stays good.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {5, 6, 7};
+    std::println("{}", *std::find(std::span<int32_t>{v.data(), v.size()}, 6));
+    std::string_view s = "key=value";
+    std::println("{}", *(std::find(s.substr(1), '=') + 1));
+    std::println("{}", *std::max_element(s.substr(4)));
+    std::println("{}", *std::lower_bound(std::span<int32_t>{v.data(), v.size()}, 7));
+    std::sort(std::span<int32_t>{v.data(), v.size()}, std::greater{});
+    std::println("{} {}", v, std::count(std::vector<int32_t>{{1, 1}}, 1));
+    return 0;
+}
+//> 6
+//> v
+//> v
+//> 7
+//> [7, 6, 5] 2
+
+//--- temporaries-own.kn
+// [range.range]/6: a class says so itself.
+import std;
+struct View {
+    int32_t* p;
+    int32_t n;
+    int32_t* begin() const { return p; }
+    int32_t* end() const { return p + n; }
+};
+template <>
+constexpr bool std::enable_borrowed_range<View> = true;
+int32_t main() {
+    std::vector<int32_t> v = {5, 6, 7};
+    std::println("{}", *std::find(View{v.data(), 3}, 6));
+    return 0;
+}
+//> 6
+
+//--- temporaries-gone.kn
+// [range.dangling]: C++ takes it and gives std::ranges::dangling.
+import std;
+int32_t main() {
+    auto it = std::find(std::vector<int32_t>{{1, 2}}, 2); // expect-error: 'std::vector<int32_t>' does not satisfy 'borrowed_range'
+    return 0;
+}
+// differs: §4.5 an error where the iterator is asked for, not where it is used
+
+//--- bounds.kn
+// [alg.lower.bound], [alg.upper.bound], [alg.binary.search]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 3, 3, 3, 5, 9};
+    for (int32_t x = 0; x <= 10; ++x) {
+        std::print("{}{}{},", std::lower_bound(v, x) - v.begin(), std::upper_bound(v, x) - v.begin(), std::binary_search(v, x));
+    }
+    std::println("");
+    std::vector<std::string> w = {"b", "d", "f"};
+    std::println("{} {}", *std::lower_bound(w, "c"), std::binary_search(w, "f"));
+    std::vector<int32_t> down = {9, 5, 1};
+    std::println("{}", std::lower_bound(down, 5, std::greater{}) - down.begin());
+    std::vector<int32_t> none;
+    std::println("{}", std::upper_bound(none, 1) == none.end());
+    return 0;
+}
+//> 00false,01true,11false,14true,44false,45true,55false,55false,55false,56true,66false,
+//> d true
+//> 1
+//> true
+
+//--- bounds-one-way.kn
+// [alg.lower.bound]: std::ranges asks for a comparison that takes the two in any order.
+import std;
+struct Entry {
+    int32_t key;
+};
+int32_t main() {
+    std::vector<Entry> v = {Entry{1}, Entry{4}, Entry{6}};
+    std::println("{}", std::lower_bound(v, 3, [](const Entry& e, int32_t k) { return e.key < k; })->key);
+    std::println("{}", std::upper_bound(v, 4, [](int32_t k, const Entry& e) { return k < e.key; })->key);
+    return 0;
+}
+//> 4
+//> 6
+// differs: §4.5 one way is enough, as for C++'s std::lower_bound(first, last, ...)
+
+//--- sort-orders.kn
+// [alg.sort]
+import std;
+int32_t main() {
+    std::vector<int32_t> v;
+    uint32_t s = uint32_t(1);
+    for (int32_t i = 0; i < 3000; ++i) {
+        s = s * uint32_t(1103515245) + uint32_t(12345);
+        v.push_back(int32_t(s >> uint32_t(20)) % 500);
+    }
+    std::vector<int32_t> w = v;
+    std::sort(v);
+    std::println("{} {} {}", v[0], v[1500], v[2999]);
+    std::sort(w, std::greater{});
+    std::reverse(w);
+    std::println("{}", v == w);
+    std::array<double, 4> d = {2.5, -1.0, 0.0, 1e300};
+    std::sort(d);
+    std::println("{}", d);
+    std::string t = "sorted";
+    std::sort(t);
+    std::println("{}", t);
+    std::vector<int32_t> none;
+    std::sort(none);
+    std::println("{}", none);
+    return 0;
+}
+//> 0 249 499
+//> true
+//> [-1, 0, 2.5, 1e+300]
+//> deorst
+//> []
+
+//--- sort-moves-only.kn
+// [alg.sort]: elements that cannot be copied.
+import std;
+int32_t main() {
+    std::vector<std::unique_ptr<int32_t>> v;
+    for (int32_t i = 0; i < 200; ++i) {
+        v.push_back(std::make_unique<int32_t>(i * 77 % 199));
+    }
+    auto by = [](const auto& a, const auto& b) { return *a < *b; };
+    std::sort(v, by);
+    std::println("{} {} {}", *v[0], *v[1], *v[199]);
+    std::stable_sort(v, [](const auto& a, const auto& b) { return *a > *b; });
+    std::println("{} {}", *v[0], *v[199]);
+    std::reverse(v);
+    std::remove_if(v, [](const auto& p) { return *p % 2 == 0; });
+    std::println("{}", *v[0]);
+    return 0;
+}
+//> 0 0 198
+//> 198 0
+//> 1
+
+//--- sort-by-reference.kn
+// [indirectcallable]: a comparison or projection that takes the elements by 'T&'.
+import std;
+int32_t main() {
+    std::vector<int32_t> v;
+    for (int32_t i = 0; i < 200; ++i) {
+        v.push_back(i * 77 % 199);
+    }
+    std::sort(v, [](int32_t& a, int32_t& b) { return a < b; });
+    std::println("{} {}", v[0], v[199]);
+    std::sort(v, std::greater{}, [](int32_t& a) -> int32_t& { return a; });
+    std::println("{} {}", v[0], v[199]);
+    std::println("{}", *std::lower_bound(v, 100, std::greater{}, [](int32_t& a) -> int32_t& { return a; }));
+    return 0;
+}
+//> 0 198
+//> 198 0
+//> 100
+
+//--- sort-no-order.kn
+// [alg.sorting]/3: '<=' is no order, and undefined in C++. In Kern the elements stay
+// what they were, in some order.
+import std;
+int32_t main() {
+    std::vector<int32_t> v;
+    std::vector<double> d;
+    for (int32_t i = 0; i < 1000; ++i) {
+        v.push_back(i % 3);
+        d.push_back(i % 5 == 0 ? std::numeric_limits<double>::quiet_NaN() : double(i % 7));
+    }
+    std::span<int32_t> middle{v.data() + 100, size_t(800)};
+    std::sort(middle, [](int32_t a, int32_t b) { return a <= b; });
+    std::println("{} {} {}", std::count(v, 0), std::count(v, 1), std::count(v, 2));
+    std::sort(middle, [](int32_t, int32_t) { return true; });
+    std::println("{} {} {}", std::count(v, 0), std::count(v, 1), std::count(v, 2));
+    std::sort(d);
+    std::println("{} {}", std::count(d, 1.0), std::count_if(d, [](double x) { return x != x; }));
+    return 0;
+}
+//> 334 333 333
+//> 334 333 333
+//> 114 200
+// kern-only: undefined behavior in C++
+
+//--- remove.kn
+// [alg.remove]: the order of the others stays.
+import std;
+int32_t main() {
+    std::vector<std::string> v = {"a", "bb", "c", "dd", "e"};
+    auto end = std::remove_if(v, [](const std::string& s) { return s.size() == size_t(2); });
+    v.erase(end, v.end());
+    std::println("{}", v);
+    std::println("{}", std::remove_if(v, [](const std::string&) { return false; }) == v.end());
+    return 0;
+}
+//> ["a", "c", "e"]
+//> true
+
+//--- at-compile-time.kn
+// [algorithms.requirements]: constexpr.
+import std;
+constexpr int32_t work() {
+    std::array<int32_t, 6> a = {5, 2, 6, 1, 3, 4};
+    std::sort(a);
+    std::reverse(a);
+    std::sort(a, std::less{}, [](int32_t x) { return x * 5 % 7; });
+    int32_t n = a[0] * 1000 + a[5] * 100;
+    n += int32_t(std::count_if(a, [](int32_t x) { return x > 2; })) * 10;
+    std::fill(a, 1);
+    return n + std::fold_left(a, 0, [](int32_t x, int32_t y) { return x + y; });
+}
+int32_t main() {
+    constexpr int32_t n = work();
+    std::println("{}", n);
+    return 0;
+}
+//> 3446
+
+//--- reverse-iterators.kn
+// [reverse.iterators]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3, 4};
+    std::reverse_iterator r{v.end()};
+    std::println("{} {} {}", *r, r[2], *(r + 1));
+    ++r;
+    r++;
+    std::println("{} {} {}", *r, *r.base(), v.rend() - r);
+    --r;
+    r += 2;
+    r -= 1;
+    std::println("{} {} {}", *r, r < v.rend(), r == v.rbegin() + 2);
+    std::vector<int32_t>::const_reverse_iterator c = v.rbegin();
+    std::println("{}", *c);
+    std::vector<std::string> w = {"a", "bcd"};
+    std::println("{}", w.rbegin()->size());
+    return 0;
+}
+//> 4 2 3
+//> 2 3 2
+//> 2 true true
+//> 4
+//> 3
+
+//--- back-inserter.kn
+// [back.insert.iterator]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1};
+    auto out = std::back_inserter(v);
+    *out++ = 2;
+    *out = 3;
+    ++out;
+    *out = 4;
+    std::println("{}", v);
+    std::deque<std::unique_ptr<int32_t>> d;
+    *std::back_inserter(d) = std::make_unique<int32_t>(5);
+    std::println("{}", *d[0]);
+    std::string s;
+    std::format_to(std::back_inserter(s), "{}-{}", 1, 2);
+    std::println("{}", s);
+    return 0;
+}
+//> [1, 2, 3, 4]
+//> 5
+//> 1-2
+
+//--- function-objects.kn
+// [range.cmp], [func.identity]
+import std;
+int32_t main() {
+    std::println("{} {} {}", std::less{}(1, 2), std::greater{}(1, 2), std::equal_to{}(2, 2));
+    std::println("{}", std::less{}(std::string{"a"}, std::string_view{"b"}));
+    int32_t x = 5;
+    std::identity{}(x) = 6;
+    std::println("{}", x);
+    return 0;
+}
+//> true false true
+//> true
+//> 6
+
+//--- errors.kn
+// [algorithms.requirements]: what is wrong is said at the call.
+import std;
+struct Plain {
+    int32_t v;
+};
+struct NoIterators {
+    int32_t begin() { return 1; }
+    int32_t end() { return 2; }
+};
+int32_t main() {
+    std::vector<Plain> v = {Plain{1}};
+    const std::vector<int32_t> c = {2, 1};
+    NoIterators n;
+    std::find(v, Plain{1}); // expect-error: 'proj(*r.begin()) == value' is not valid
+    std::count(v, 3); // expect-error: 'proj(*r.begin()) == value' is not valid
+    std::contains(v, Plain{1}); // expect-error: 'proj(*r.begin()) == value' is not valid
+    std::equal(v, v); // expect-error: 'a == b' is not valid
+    std::min(v[0], v[0]); // expect-error: 'a < b' is not valid
+    std::max_element(v); // expect-error: 'a < b' is not valid
+    std::lower_bound(v, Plain{1}); // expect-error: 'a < b' is not valid
+    std::binary_search(v, Plain{1}); // expect-error: 'a < b' is not valid
+    std::sort(v); // expect-error: 'a < b' is not valid
+    std::fill(v, 3); // expect-error: '*r.begin() = value' is not valid
+    std::reverse(c); // expect-error: cannot assign to a const object
+    std::for_each(v, [](int32_t) {}); // expect-error: 'f(*r.begin())' is not valid
+    std::count(n, 1); // expect-error: 'NoIterators&' does not satisfy 'range'
+    std::count(5, 1); // expect-error: 'int32_t' does not satisfy 'range'
+    return 0;
+}
+
+//--- other-names.kn
+// Names C++ has and Kern does not, and what to write.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1};
+    auto a = std::next(v.begin()); // expect-error: write 'it + n'
+    auto b = std::distance(v.begin(), v.end()); // expect-error: subtract them
+    auto c = std::begin(v); // expect-error: it is a member function
+    auto d = std::accumulate(v, 0); // expect-error: write 'std::fold_left(v, init, f)'
+    std::ranges::sort(v); // expect-error: there is no 'std::ranges': the algorithms that take a whole container are in 'std' itself
+    return 0;
+}
+// differs: §4.5 on purpose
