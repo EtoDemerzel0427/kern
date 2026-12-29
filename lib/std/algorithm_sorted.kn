@@ -1,0 +1,358 @@
+// The algorithms for two sorted ranges, and equal_range. "Sorted" is by
+// the comparison given, which is less{} unless told otherwise; a range that
+// is not sorted gives some answer, and nothing outside of it is touched.
+//
+// An element that is there m times in one range and n times in the other
+// is there max(m, n) times in the union, min(m, n) times in the
+// intersection, m - n times, or not at all, in the difference and as
+// often as the two numbers differ in the symmetric difference: as in C++.
+
+/// The elements equivalent to value, from the first up to the second of the
+/// two places.
+export template <typename R, typename T, typename C, typename P>
+    requires random_access_range<R> && borrowed_range<R> && before_value_<C, R, T, P> &&
+        after_value_<C, R, T, P>
+constexpr auto equal_range(R&& r, const T& value, C comp, P proj) {
+    auto low = std::lower_bound(r, value, comp, proj);
+    auto high = std::upper_bound(r, value, comp, proj);
+    return pair<decltype(low), decltype(low)>{low, high};
+}
+export template <typename R, typename T, typename C>
+    requires random_access_range<R> && borrowed_range<R> &&
+        before_value_<C, R, T, identity> && after_value_<C, R, T, identity>
+constexpr auto equal_range(R&& r, const T& value, C comp) {
+    return std::equal_range(r, value, std::move(comp), identity{});
+}
+export template <typename R, typename T>
+    requires random_access_range<R> && borrowed_range<R> &&
+        before_value_<less, R, T, identity> && after_value_<less, R, T, identity>
+constexpr auto equal_range(R&& r, const T& value) {
+    return std::equal_range(r, value, less{}, identity{});
+}
+
+/// Elements of A and of B can go to O.
+template <typename O, typename A, typename B>
+concept takes_both_ = destination<O, decltype(*declval<A&>().begin())> &&
+    destination<O, decltype(*declval<B&>().begin())>;
+
+/// The elements of both, sorted. Of equivalent ones those of a come first.
+export template <typename A, typename B, typename O, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && takes_both_<O, A, B> && orders_both_<C, A, B, PA, PB>
+constexpr auto merge(A&& a, B&& b, O&& out, C comp, PA proj_a, PB proj_b,
+                     source_location at = source_location::current()) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    auto to = out_(out, c"std::merge", at);
+    while (i != a_end && j != b_end) {
+        if (comp(proj_b(*j), proj_a(*i))) {
+            to.put(*j);
+            ++j;
+        } else {
+            to.put(*i);
+            ++i;
+        }
+    }
+    for (; i != a_end; ++i) {
+        to.put(*i);
+    }
+    for (; j != b_end; ++j) {
+        to.put(*j);
+    }
+    return to.at;
+}
+export template <typename A, typename B, typename O, typename C>
+    requires range<A> && range<B> && takes_both_<O, A, B> &&
+        orders_both_<C, A, B, identity, identity>
+constexpr auto merge(A&& a, B&& b, O&& out, C comp,
+                     source_location at = source_location::current()) {
+    return std::merge(a, b, out, std::move(comp), identity{}, identity{}, at);
+}
+export template <typename A, typename B, typename O>
+    requires range<A> && range<B> && takes_both_<O, A, B> &&
+        orders_both_<less, A, B, identity, identity>
+constexpr auto merge(A&& a, B&& b, O&& out,
+                     source_location at = source_location::current()) {
+    return std::merge(a, b, out, less{}, identity{}, identity{}, at);
+}
+
+/// Every element of either, one that is in both only once.
+export template <typename A, typename B, typename O, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && takes_both_<O, A, B> && orders_both_<C, A, B, PA, PB>
+constexpr auto set_union(A&& a, B&& b, O&& out, C comp, PA proj_a, PB proj_b,
+                         source_location at = source_location::current()) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    auto to = out_(out, c"std::set_union", at);
+    while (i != a_end && j != b_end) {
+        if (comp(proj_b(*j), proj_a(*i))) {
+            to.put(*j);
+            ++j;
+        } else {
+            if (!comp(proj_a(*i), proj_b(*j))) {
+                ++j;
+            }
+            to.put(*i);
+            ++i;
+        }
+    }
+    for (; i != a_end; ++i) {
+        to.put(*i);
+    }
+    for (; j != b_end; ++j) {
+        to.put(*j);
+    }
+    return to.at;
+}
+export template <typename A, typename B, typename O, typename C>
+    requires range<A> && range<B> && takes_both_<O, A, B> &&
+        orders_both_<C, A, B, identity, identity>
+constexpr auto set_union(A&& a, B&& b, O&& out, C comp,
+                         source_location at = source_location::current()) {
+    return std::set_union(a, b, out, std::move(comp), identity{}, identity{}, at);
+}
+export template <typename A, typename B, typename O>
+    requires range<A> && range<B> && takes_both_<O, A, B> &&
+        orders_both_<less, A, B, identity, identity>
+constexpr auto set_union(A&& a, B&& b, O&& out,
+                         source_location at = source_location::current()) {
+    return std::set_union(a, b, out, less{}, identity{}, identity{}, at);
+}
+
+/// The elements of a that are in b as well.
+export template <typename A, typename B, typename O, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && destination<O, decltype(*declval<A&>().begin())> &&
+        orders_both_<C, A, B, PA, PB>
+constexpr auto set_intersection(A&& a, B&& b, O&& out, C comp, PA proj_a, PB proj_b,
+                                source_location at = source_location::current()) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    auto to = out_(out, c"std::set_intersection", at);
+    while (i != a_end && j != b_end) {
+        if (comp(proj_a(*i), proj_b(*j))) {
+            ++i;
+        } else {
+            if (!comp(proj_b(*j), proj_a(*i))) {
+                to.put(*i);
+                ++i;
+            }
+            ++j;
+        }
+    }
+    return to.at;
+}
+export template <typename A, typename B, typename O, typename C>
+    requires range<A> && range<B> && destination<O, decltype(*declval<A&>().begin())> &&
+        orders_both_<C, A, B, identity, identity>
+constexpr auto set_intersection(A&& a, B&& b, O&& out, C comp,
+                                source_location at = source_location::current()) {
+    return std::set_intersection(a, b, out, std::move(comp), identity{}, identity{}, at);
+}
+export template <typename A, typename B, typename O>
+    requires range<A> && range<B> && destination<O, decltype(*declval<A&>().begin())> &&
+        orders_both_<less, A, B, identity, identity>
+constexpr auto set_intersection(A&& a, B&& b, O&& out,
+                                source_location at = source_location::current()) {
+    return std::set_intersection(a, b, out, less{}, identity{}, identity{}, at);
+}
+
+/// The elements of a that are not in b.
+export template <typename A, typename B, typename O, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && destination<O, decltype(*declval<A&>().begin())> &&
+        orders_both_<C, A, B, PA, PB>
+constexpr auto set_difference(A&& a, B&& b, O&& out, C comp, PA proj_a, PB proj_b,
+                              source_location at = source_location::current()) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    auto to = out_(out, c"std::set_difference", at);
+    while (i != a_end && j != b_end) {
+        if (comp(proj_a(*i), proj_b(*j))) {
+            to.put(*i);
+            ++i;
+        } else {
+            if (!comp(proj_b(*j), proj_a(*i))) {
+                ++i;
+            }
+            ++j;
+        }
+    }
+    for (; i != a_end; ++i) {
+        to.put(*i);
+    }
+    return to.at;
+}
+export template <typename A, typename B, typename O, typename C>
+    requires range<A> && range<B> && destination<O, decltype(*declval<A&>().begin())> &&
+        orders_both_<C, A, B, identity, identity>
+constexpr auto set_difference(A&& a, B&& b, O&& out, C comp,
+                              source_location at = source_location::current()) {
+    return std::set_difference(a, b, out, std::move(comp), identity{}, identity{}, at);
+}
+export template <typename A, typename B, typename O>
+    requires range<A> && range<B> && destination<O, decltype(*declval<A&>().begin())> &&
+        orders_both_<less, A, B, identity, identity>
+constexpr auto set_difference(A&& a, B&& b, O&& out,
+                              source_location at = source_location::current()) {
+    return std::set_difference(a, b, out, less{}, identity{}, identity{}, at);
+}
+
+/// The elements that are in one of the two and not in the other.
+export template <typename A, typename B, typename O, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && takes_both_<O, A, B> && orders_both_<C, A, B, PA, PB>
+constexpr auto set_symmetric_difference(A&& a, B&& b, O&& out, C comp, PA proj_a, PB proj_b,
+                                        source_location at = source_location::current()) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    auto to = out_(out, c"std::set_symmetric_difference", at);
+    while (i != a_end && j != b_end) {
+        if (comp(proj_a(*i), proj_b(*j))) {
+            to.put(*i);
+            ++i;
+        } else if (comp(proj_b(*j), proj_a(*i))) {
+            to.put(*j);
+            ++j;
+        } else {
+            ++i;
+            ++j;
+        }
+    }
+    for (; i != a_end; ++i) {
+        to.put(*i);
+    }
+    for (; j != b_end; ++j) {
+        to.put(*j);
+    }
+    return to.at;
+}
+export template <typename A, typename B, typename O, typename C>
+    requires range<A> && range<B> && takes_both_<O, A, B> &&
+        orders_both_<C, A, B, identity, identity>
+constexpr auto set_symmetric_difference(A&& a, B&& b, O&& out, C comp,
+                                        source_location at = source_location::current()) {
+    return std::set_symmetric_difference(a, b, out, std::move(comp), identity{}, identity{}, at);
+}
+export template <typename A, typename B, typename O>
+    requires range<A> && range<B> && takes_both_<O, A, B> &&
+        orders_both_<less, A, B, identity, identity>
+constexpr auto set_symmetric_difference(A&& a, B&& b, O&& out,
+                                        source_location at = source_location::current()) {
+    return std::set_symmetric_difference(a, b, out, less{}, identity{}, identity{}, at);
+}
+
+/// Whether every element of b is in a, as often as it is in b.
+export template <typename A, typename B, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && orders_both_<C, A, B, PA, PB>
+constexpr bool includes(A&& a, B&& b, C comp, PA proj_a, PB proj_b) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    while (j != b_end) {
+        if (!(i != a_end) || comp(proj_b(*j), proj_a(*i))) {
+            return false;
+        }
+        if (!comp(proj_a(*i), proj_b(*j))) {
+            ++j;
+        }
+        ++i;
+    }
+    return true;
+}
+export template <typename A, typename B, typename C>
+    requires range<A> && range<B> && orders_both_<C, A, B, identity, identity>
+constexpr bool includes(A&& a, B&& b, C comp) {
+    return std::includes(a, b, std::move(comp), identity{}, identity{});
+}
+export template <typename A, typename B>
+    requires range<A> && range<B> && orders_both_<less, A, B, identity, identity>
+constexpr bool includes(A&& a, B&& b) {
+    return std::includes(a, b, less{}, identity{}, identity{});
+}
+
+/// Sorts a range that is sorted up to middle and from there on, in O(n).
+/// Equivalent elements keep their order. It takes memory for the shorter of
+/// the two parts.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void inplace_merge(R&& r, place_in_range_<R> middle, C comp, P proj,
+                             source_location at = source_location::current()) {
+    auto first = r.begin();
+    using T = remove_cvref_t<decltype(*first)>;
+    size_t n = size_t(r.end() - first);
+    size_t left = place_in_(first, middle, n, c"std::inplace_merge", at);
+    size_t right = n - left;
+    if (left == 0 || right == 0) {
+        return;
+    }
+    size_t room = left < right ? left : right;
+    T* aside = std::allocate<T>(room);
+    auto source = left <= right ? first : middle;
+    for (size_t i = 0; i < room; ++i) {
+        std::construct_at(aside + i, std::move(source[ptrdiff_t(i)]));
+    }
+    size_t out = 0;
+    if (left <= right) {
+        // From the front: the hole is as large as what is left aside.
+        size_t i = 0;
+        size_t j = left;
+        while (i < left && j < n) {
+            if (comp(proj(first[ptrdiff_t(j)]), proj(aside[i]))) {
+                first[ptrdiff_t(out)] = std::move(first[ptrdiff_t(j)]);
+                ++j;
+            } else {
+                first[ptrdiff_t(out)] = std::move(aside[i]);
+                ++i;
+            }
+            ++out;
+        }
+        for (; i < left; ++i) {
+            first[ptrdiff_t(out)] = std::move(aside[i]);
+            ++out;
+        }
+    } else {
+        // From the back.
+        size_t i = left;
+        size_t j = right;
+        out = n;
+        while (i > 0 && j > 0) {
+            --out;
+            if (comp(proj(aside[j - 1]), proj(first[ptrdiff_t(i - 1)]))) {
+                --i;
+                first[ptrdiff_t(out)] = std::move(first[ptrdiff_t(i)]);
+            } else {
+                --j;
+                first[ptrdiff_t(out)] = std::move(aside[j]);
+            }
+        }
+        while (j > 0) {
+            --out;
+            --j;
+            first[ptrdiff_t(out)] = std::move(aside[j]);
+        }
+    }
+    for (size_t i = 0; i < room; ++i) {
+        std::destroy_at(aside + i);
+    }
+    std::deallocate(aside, room);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void inplace_merge(R&& r, place_in_range_<R> middle, C comp,
+                             source_location at = source_location::current()) {
+    std::inplace_merge(r, middle, std::move(comp), identity{}, at);
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void inplace_merge(R&& r, place_in_range_<R> middle,
+                             source_location at = source_location::current()) {
+    std::inplace_merge(r, middle, less{}, identity{}, at);
+}

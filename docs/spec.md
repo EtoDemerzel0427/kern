@@ -1177,17 +1177,42 @@ auto end = std::remove_if(v, is_bad);
 v.erase(end, v.end());
 ```
 
-- 源码在 `lib/std/algorithm.kn`，用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string`、`deque`、哈希表、`flat_map` 都是。
+- 源码在 `lib/std/algorithm.kn`（概念、问元素的、查找、二分、排序、堆）、`algorithm_search.kn`（更多查找和比较、`min`/`max`）、`algorithm_write.kn`（写到别处的、改动和搬动元素的）、`algorithm_sorted.kn`（两段有序的）。用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string`、`deque`、哈希表、`flat_map` 都是。
 - **对迭代器的要求**：`std::range` 要 `*it`、`++it`、`it != end`，`end()` 可以是另一个类型。`*it` 可以给出一个值，不一定是引用（`flat_map` 给出一对引用）。`reverse` 还要 `--it`。排序、堆、`lower_bound` 这一组要 `std::random_access_range`：`end - begin` 是 `ptrdiff_t`，有 `it[n]`、`it + n`，`n` 是 `ptrdiff_t`，所以照 C++ 的要求写的迭代器能直接用。
-- 有这些：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`find`、`find_if`、`find_if_not`、`contains`、`min_element`、`max_element`、两个值的 `min`/`max`、有序范围上的 `lower_bound`、`upper_bound`、`binary_search`、会改元素的 `fill`、`reverse`、`remove_if`、`sort`、`stable_sort`，以及堆：`make_heap`、`push_heap`、`pop_heap`、`sort_heap`、`is_heap`、`is_heap_until`。
+- 有这些：
+  - 问元素的：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`contains`、`is_sorted`、`is_sorted_until`、`is_partitioned`、`lexicographical_compare`、`starts_with`、`ends_with`、`contains_subrange`、`mismatch`。
+  - 找位置的：`find`、`find_if`、`find_if_not`、`find_last`、`find_last_if`、`find_first_of`、`adjacent_find`、`search`、`min_element`、`max_element`、`minmax_element`；有序范围上的 `lower_bound`、`upper_bound`、`equal_range`、`binary_search`、`partition_point`。
+  - 给出值的：`min`、`max`（两个值，或者一段范围）、`minmax`（一段范围）、`clamp`。
+  - 写到别处的：`copy`、`copy_if`、`transform`（一段或者两段）、`merge`、`set_union`、`set_intersection`、`set_difference`、`set_symmetric_difference`；`includes` 问一段有序的是不是另一段的一部分。
+  - 改元素的：`fill`、`generate`、`iota`、`replace`、`replace_if`、`swap_ranges`、`remove`、`remove_if`、`unique`、`reverse`、`rotate`、`partition`、`stable_partition`、`next_permutation`、`prev_permutation`、`sort`、`stable_sort`、`partial_sort`、`nth_element`、`inplace_merge`，以及堆：`make_heap`、`push_heap`、`pop_heap`、`sort_heap`、`is_heap`、`is_heap_until`。
+- **结果写到哪里**（concept `std::destination`）有两种写法：
+  - 输出迭代器，和 C++ 一样：`std::copy(v, std::back_inserter(w))`、`std::copy(v, w.begin() + 3)`。`back_inserter`、`front_inserter`、`inserter` 都有。`w.begin()` 是裸指针，写出界不检查。
+  - 一段范围，从头替换它的元素：`std::copy(v, w)`、`std::transform(v, v, f)`。**装不下时程序停止**，报出调用的位置："std::copy: more results than the 2 elements they go over"。C++ 没有这种写法，只能写 `w.begin()`，而它不知道 `w` 到哪里为止。两边都知道元素个数时只在开头比一次，不影响向量化；个数事先不知道的（`copy_if`、集合运算）每写一个比一次。
+  - 返回最后一个结果后面的位置，C++ 返回 `{in, out}`。
+- **一段范围的 `min`、`max`、`minmax`** 给出值。范围是空的时候程序停止，C++ 里是 UB；要自己处理空的情况就用 `min_element`。`clamp` 的下界大于上界时也停止。`nth_element`、`partial_sort`、`rotate`、`inplace_merge` 的位置不在范围里时停止。
 - **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。所有算法都有这样的约束。
-- 除了 `fold_left`、`fill`、`reverse`，都接受投影。`equal` 可以带比较和两个投影，两边都知道元素个数而且不相等时，一个也不比。
+- 除了 `fold_left`、`copy` 和不看元素的值的那些（`fill`、`generate`、`iota`、`reverse`、`rotate`、`swap_ranges`），都接受投影，看两段的接受两个。`equal` 可以带比较和两个投影，两边都知道元素个数而且不相等时，一个也不比。
 - **给出迭代器的算法**（`find`、`min_element`、`lower_bound`、`remove_if`、`is_heap_until` 这些）接受有名字的容器，和 `span`、`string_view` 这样只是指着元素的临时对象（concept `std::borrowed_range`）：`std::find(s.substr(1), '=')` 可以。自己写的这种类要说明一下：`template <> constexpr bool std::enable_borrowed_range<View> = true;`。
 - **比较不是一个次序时**（写成 `<=`，或者用 `<` 比较有 NaN 的 `double`），`sort` 以后元素的顺序不定，但一个不少，也不会读写范围外面；C++ 里是 UB，libc++ 会死循环或者越界。前提是对同样两个元素每次回答一样；`sort` 用随机数来比较仍然可能越界，`stable_sort` 和堆的算法连这个也不怕。代价是分区的第一次扫描和插入排序多比较一次位置，随机的数据上量不出来，已经有序的数组慢约 10%（100 万个 `int32_t` 不到 0.1 ms）。
 - `sort` 是 pdqsort（pattern-defeating quicksort，Orson Peters），libc++ 的 `std::sort`、Rust 的 `sort_unstable`、Go 的 `sort.Sort` 都是它：三数取中（大于 128 个元素时九数取中）选枢轴；分区时发现这一段本来就有序，就用一次最多挪 8 步的插入排序收尾，所以有序和几乎有序的输入是 O(n)；枢轴等于这一段前面那个元素时，把所有和它相等的一次分到左边，k 种不同值的输入是 O(n log k)；分得很偏就打乱几个元素，偏了 log2(n) 次就改用堆排序，最坏 O(n log n)。用默认的 `std::less`、元素可平凡拷贝时，分区不在比较结果上分支（BlockQuicksort），随机顺序下不会有一半的分支预测失败，这一条和 libc++ 一样只对默认比较开：自定义的比较可能有副作用或者很贵，按块先比再换不划算。
 - `stable_sort` 是归并排序，缓冲区和范围一样大（`std::allocate`），每层归并每个元素只搬一次，128 个以内的可平凡拷贝元素用插入排序。相等的元素保持原来的顺序。分配不到内存时程序停止；libstdc++ 这时退回 O(n log² n) 的原地归并。
 - `pop_heap` 先让空位一路降到底，每层只比较一次，再把末尾的元素从那里往上移（Floyd）：末尾的元素一般很小，照普通做法每层要比较两次。和 libc++ 一样。
+- `nth_element` 用 `sort` 的分区，每次只进一边，相等的元素一次分开，分得太偏时改用堆，最坏 O(n log n)；C++ 标准只要求平均 O(n)。`partial_sort` 要的个数不到总数的 1/32 时用堆，否则先 `nth_element` 再排前面那段。`partition` 对 16 字节以内的可平凡拷贝元素不在答案上分支。`rotate` 不分配内存；`stable_partition` 和 `inplace_merge` 要一块缓冲。
 - 量过（Apple M2 Pro，`-O2`，500 万个随机 `int32_t`）：`std::sort` 约 120 ms，libc++ 约 110 ms；元素是 8 字节的结构、自定义比较时两边都在 270–300 ms。`stable_sort` 排 `int32_t` 约 240 ms，libc++ 约 115 ms：libc++ 对默认比较的整数改用基数排序，Kern 没有做；结构加自定义比较时两边一样（约 270 ms）。原来的内省排序（libstdc++ 的做法）排 `int32_t` 要 300 ms，和照抄到 C++ 里的同一份代码一样快，慢在算法不在编译器，所以换成了 pdqsort。
+- 新加的这些和 libc++ 比（`-O2`，100 万个随机 `int32_t`，毫秒，取 15 次里最快的）：
+
+    | | Kern | libc++ |
+    |---|---|---|
+    | `nth_element`，中位数 | 1.8 | 5.4 |
+    | `partial_sort`，前 10 个 / 前 10 万个 | 0.29 / 3.4 | 0.29 / 14.1 |
+    | `partition`，`int32_t` / 20 万个 `string` | 0.41 / 0.92 | 0.59 / 0.80 |
+    | `rotate`，三分之一处 | 0.39 | 0.56 |
+    | `copy` / 到 `back_inserter` | 0.05 / 0.06 | 0.06 / 0.41 |
+    | `transform`，一段 / 两段 | 0.06 / 0.09 | 0.06 / 0.10 |
+    | `merge` / `set_union` / `set_intersection` | 5.5 / 3.9 / 4.2 | 6.1 / 3.8 / 6.0 |
+    | `max` / `minmax` | 0.04 / 0.04 | 0.04 / 0.04 |
+
+    `copy_if`、`unique`、`remove_if`、`stable_partition`、`replace` 相差 3% 以内，`is_sorted` 慢 15%，给 `string` 分组慢约 15%，这两个的原因没有查。
 - 和 C++ 的差别：
   - 名字在 `std::` 里，不在 `std::ranges::`。Kern 没有旧的迭代器对版本，用不着分开。
   - 堆的算法不返回迭代器，C++ 返回 `r.end()`。
@@ -1197,7 +1222,10 @@ v.erase(end, v.end());
   - 没有 `std::next`、`distance`、`begin(v)`、`accumulate`、`plus` 和 `std::ranges::`，报错里说写什么。
   - `stable_sort` 能在编译期用，C++ 要到 C++26。
   - `count` 返回 `size_t`，C++ 是有符号的 `difference_type`。`fold_left` 返回初值的类型 `T`，C++ 返回 `T` 和 `f` 结果的公共类型。`for_each` 返回 `f`，C++ 返回 `{迭代器, f}`。
-  - 没有 `transform`、`copy`、`unique`、`partition`、`nth_element`、`is_sorted`、`clamp`、一段范围的 `min`/`max` 等，也没有视图和 `|` 管道。完整的单子在 `docs/audit/lib.algorithms.md`。
+  - `unique`、`remove`、`partition`、`stable_partition`、`rotate`、`search`、`find_last` 给出一个位置，C++ 给出 `subrange`；`equal_range`、`mismatch` 给出 `pair`；`next_permutation` 给出 `bool`。`generate`、`replace`、`iota`、`swap_ranges`、`nth_element`、`partial_sort` 不返回东西。
+  - `unique`、`remove`、`remove_if` 的结果不用时有警告（`[[nodiscard]]`）：它们不会让容器变短，`v.erase(std::unique(v), v.end())` 才会。
+  - `partition_point`、`rotate`、`stable_partition` 要能用下标访问的范围，C++ 只要能一步一步走。
+  - 没有搬动元素的 `std::move(v, out)`，报错里说写循环。没有要随机数的 `shuffle`、`sample`，没有 `partial_sum` 这些，没有视图和 `|` 管道。完整的单子在 `docs/audit/lib.algorithms.md`。
 
 ### 4.6 枚举与 union
 
@@ -1920,7 +1948,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
   最佳候选的判定和 C++ 一样：每个参数都不比其他候选差，并且至少有一个参数更好。找不到就报歧义错误。
 - 模板都因为别的原因（不是参数个数）被排除、只剩一个普通函数而它也不合适时，不把错误算在它头上：`std::erase_if(v, pred)` 的 `pred` 写错时，说的是 `vector` 那个模板的条件为什么不成立，不是"`vector` 不能传给 `std::string&`"。
 - 没有候选能接受时，每个候选一条 note，说出原因：参数个数不对时说它接受几个（"candidate: 'h(int32_t)': it takes 1 argument"），否则说哪个实参转换不过去（"argument 1 has type 'const char*', which does not convert to 'int32_t'"，运算符说 operand），因为约束不成立而不是候选的模板说是哪个约束。clang 也是每个候选说一个原因。有模板因为约束被排除时，错误不说"没有接受 N 个实参的重载"，因为那些模板可能正好接受 N 个（`test/sema/overloads.kn`、`operators.kn`）。
-- 候选全是模板、而且只有一个接受这么多参数时，要调用的显然是它，错误直接说它为什么不行："cannot call 'std::sort': the constraint of 'sort' is not satisfied: …"，note 指出是哪一个声明。
+- 候选全是模板时，如果接受这么多参数的里面有一个比别的都接近，要调用的多半是它，错误直接说它为什么不行："cannot call 'std::sort': the constraint of 'sort' is not satisfied: …"，note 指出是哪一个声明。只有一个接受这么多参数时就是它。有几个时按走到哪一步排：参数根本不是它要的那种东西（只看一个类型的 concept 不满足，"'int32_t' does not satisfy 'range'"）最远，推不出模板实参其次，约束里几个类型合不到一起最近。所以 `std::min(1, 2.0)` 说的是 T 有两种可能，不会说 `int32_t` 不是范围。并列时还是列出所有候选。末尾那个 `source_location at = source_location::current()` 不算一个参数：多传一个参数不会被当成它。
 - 同一级里再比这几条，都和 C++ 一样（[over.ics.rank]/3.2）：
   - 实参是右值时，`T&&` 优先于 `const T&`（移动就是这样胜过拷贝的）；
   - 两个引用只差 `const` 时，没有 `const` 的优先：`T&` 优先于 `const T&`，`T&&` 优先于 `const T&&`。在对象上调用成员函数也是，非 `const` 对象选非 `const` 的版本。`const` 对象只能调用 `const` 成员函数；

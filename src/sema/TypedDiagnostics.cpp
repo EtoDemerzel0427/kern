@@ -173,7 +173,7 @@ void TypedChecker::CallReport::say() {
       return notExported();
     if (C.Scope && C.TemplatesOnly && C.Templates.empty())
       return noTemplate();
-    if (!IsOperator && !C.Made && C.NumMeant == 1)
+    if (!IsOperator && !C.Made && C.NumClosest == 1)
       return oneTemplate();
     IsOperator ? noOperator() : nothingFits();
     return noteOthers();
@@ -255,14 +255,17 @@ void TypedChecker::CallReport::noTemplate() {
     S.note(M->getNameLoc(), "'" + C.Name + "' is declared here");
 }
 
-/// All are templates, and only one takes this many arguments: that is the
-/// one that was meant, so what is wrong with it is what is wrong.
+/// All are templates, and one takes this many arguments and got further
+/// than any other that does: that is the one that was meant, so what is
+/// wrong with it is what is wrong.
 void TypedChecker::CallReport::oneTemplate() {
-  const auto &[Meant, Why] = C.Refused[C.LastMeant];
+  const auto &[Meant, Why] = C.Refused[C.LastClosest];
   S.error(At.Loc, "cannot call " + Name + ": " + Why, At.Range);
   S.note(Meant->getNameLoc(),
-         "this " + Name + " is the one that takes " +
-             counted(Args.size() - C.HasObject, "argument"));
+         C.NumMeant == 1
+             ? "this " + Name + " is the one that takes " +
+                   counted(Args.size() - C.HasObject, "argument")
+             : "of the declarations of " + Name + ", this one comes closest");
 }
 
 void TypedChecker::CallReport::constraint() {

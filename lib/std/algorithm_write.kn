@@ -1,0 +1,615 @@
+// The algorithms that write somewhere else, and those that change, move
+// around or take out the elements of a range (algorithm.kn has sort and
+// the others before these).
+//
+// Where the results go is an output iterator, as in C++,
+//
+//     std::transform(v, std::back_inserter(names), name_of);
+//     std::copy(v, w.begin() + 3);
+//
+// or a range, whose elements they replace from the first one on:
+//
+//     std::transform(v, v, twice);
+//     std::copy(v, w);
+//
+// C++ has only the first form, where "w.begin()" says nothing of where w
+// ends. Given the range itself, results that do not fit stop the program.
+// The answer is the place after the last result.
+
+/// What the results are written through: the first place of a range, or
+/// the iterator given.
+template <typename O>
+struct written_through_ {
+    using type = remove_cvref_t<O>;
+};
+template <typename O> requires range<O>
+struct written_through_<O> {
+    using type = decltype(declval<O&>().begin());
+};
+
+/// Where results of type T can go. A range has to be there after the call.
+export template <typename O, typename T>
+concept destination = (!range<O> || borrowed_range<O>) &&
+    requires(typename written_through_<O>::type& out, T&& result) {
+        *out = std::forward<T>(result);
+        ++out;
+    };
+
+/// Writes on and on: the caller has seen to it that there is room.
+template <typename It>
+struct free_out_ {
+    It at;
+    template <typename T>
+    constexpr void put(T&& value) {
+        *at = std::forward<T>(value);
+        ++at;
+    }
+};
+
+/// Writes over elements until there are none left.
+template <typename It, typename End>
+struct bounded_out_ {
+    It at;
+    End end;
+    It first;
+    const char* function;
+    source_location where;
+    template <typename T>
+    constexpr void put(T&& value) {
+        if (!(at != end)) {
+            size_t room = 0;
+            for (; first != at; ++first) {
+                ++room;
+            }
+            fail_room_(function, room, where);
+        }
+        *at = std::forward<T>(value);
+        ++at;
+    }
+};
+
+// "std::copy_if: more results than the 3 elements they go over"
+[[noreturn]] constexpr void fail_room_(const char* function, size_t room,
+                                       source_location where) {
+    message text{};
+    size_t n = append(text, 0, function);
+    n = append(text, n, c": more results than the ");
+    n = append_number(text, n, room);
+    n = append(text, n, room == 1 ? c" element they go over\n" : c" elements they go over\n");
+    fail(text.data(), n, where);
+}
+
+/// A writer for out; function is the name for the message.
+template <typename O>
+constexpr auto out_(O& out, const char* function, source_location where) {
+    if constexpr (range<O>) {
+        return bounded_out_<decltype(out.begin()), decltype(out.end())>{
+            out.begin(), out.end(), out.begin(), function, where};
+    } else {
+        return free_out_<remove_cvref_t<O>>{out};
+    }
+}
+
+/// A writer for count results. If out knows how many it has room for, that
+/// is looked at once and not for every result.
+template <typename O>
+constexpr auto out_for_count_(O& out, size_t count, const char* function,
+                              source_location where) {
+    if constexpr (counted_range_<O>) {
+        size_t room = length_of_range_(out);
+        if (count > room) {
+            fail_room_(function, room, where);
+        }
+        return free_out_<decltype(out.begin())>{out.begin()};
+    } else {
+        return out_(out, function, where);
+    }
+}
+/// The same for as many as r has elements.
+template <typename O, typename R>
+constexpr auto out_for_(O& out, R& r, const char* function, source_location where) {
+    if constexpr (counted_range_<R>) {
+        return out_for_count_(out, length_of_range_(r), function, where);
+    } else {
+        return out_(out, function, where);
+    }
+}
+
+//===--- Writing somewhere else ----------------------------------------===//
+
+/// An iterator that appends to a C.
+template <typename O>
+constexpr bool appends_ = false;
+template <typename C>
+constexpr bool appends_<back_insert_iterator<C>> = true;
+
+/// Elements that are bytes and nothing more, one after the other, and the
+/// place for them as well.
+template <typename From, typename To>
+constexpr bool goes_as_bytes_ = false;
+template <typename T>
+constexpr bool goes_as_bytes_<T*, T*> = std::is_trivially_copyable_v<T>;
+template <typename T>
+constexpr bool goes_as_bytes_<const T*, T*> = std::is_trivially_copyable_v<T>;
+
+/// Copies the elements. The two places may overlap if the results start in
+/// front of the elements, as in C++.
+export template <typename R, typename O>
+    requires range<R> && destination<O, decltype(*declval<R&>().begin())>
+constexpr auto copy(R&& r, O&& out, source_location at = source_location::current()) {
+    if constexpr (appends_<remove_cvref_t<O>> &&
+                  requires { out.container().append_range(r); }) {
+        // It makes room for all of them at once.
+        out.container().append_range(r);
+        return remove_cvref_t<O>(out);
+    } else {
+        auto to = out_for_(out, r, c"std::copy", at);
+        if constexpr (counted_range_<R> &&
+                      goes_as_bytes_<decltype(r.begin()), decltype(to.at)>) {
+            if !consteval {
+                size_t n = length_of_range_(r);
+                if (n != 0) {
+                    memmove(to.at, r.begin(), n * sizeof(*to.at));
+                }
+                return to.at + n;
+            }
+        }
+        for (auto&& x : r) {
+            to.put(std::forward<decltype(x)>(x));
+        }
+        return to.at;
+    }
+}
+
+/// Copies the elements pred holds for.
+export template <typename R, typename O, typename F, typename P>
+    requires range<R> && destination<O, decltype(*declval<R&>().begin())> &&
+        predicate_on_<F, R, P>
+constexpr auto copy_if(R&& r, O&& out, F pred, P proj,
+                       source_location at = source_location::current()) {
+    auto to = out_(out, c"std::copy_if", at);
+    for (auto&& x : r) {
+        if (pred(proj(x))) {
+            to.put(std::forward<decltype(x)>(x));
+        }
+    }
+    return to.at;
+}
+export template <typename R, typename O, typename F>
+    requires range<R> && destination<O, decltype(*declval<R&>().begin())> &&
+        predicate_on_<F, R, identity>
+constexpr auto copy_if(R&& r, O&& out, F pred,
+                       source_location at = source_location::current()) {
+    return std::copy_if(r, out, std::move(pred), identity{}, at);
+}
+
+/// What F makes of an element of R, seen through P, can go to O.
+template <typename F, typename R, typename O, typename P>
+concept makes_ = requires(F& f, P& proj, R& r) {
+    { f(proj(*r.begin())) } -> destination_for_<O>;
+};
+/// The same of an element of each of two.
+template <typename F, typename A, typename B, typename O, typename PA, typename PB>
+concept makes_of_two_ = requires(F& f, PA& proj_a, PB& proj_b, A& a, B& b) {
+    { f(proj_a(*a.begin()), proj_b(*b.begin())) } -> destination_for_<O>;
+};
+template <typename T, typename O>
+concept destination_for_ = destination<O, T>;
+
+/// Writes f(x) for each element x. The results may replace the elements
+/// themselves: "std::transform(v, v, f)".
+export template <typename R, typename O, typename F, typename P>
+    requires range<R> && makes_<F, R, O, P>
+constexpr auto transform(R&& r, O&& out, F f, P proj,
+                         source_location at = source_location::current()) {
+    auto to = out_for_(out, r, c"std::transform", at);
+    for (auto&& x : r) {
+        to.put(f(proj(x)));
+    }
+    return to.at;
+}
+export template <typename R, typename O, typename F>
+    requires range<R> && makes_<F, R, O, identity>
+constexpr auto transform(R&& r, O&& out, F f,
+                         source_location at = source_location::current()) {
+    return std::transform(r, out, std::move(f), identity{}, at);
+}
+
+/// Writes f(x, y) for the elements x of a and y of b at the same place, as
+/// many as the shorter one has.
+export template <typename A, typename B, typename O, typename F, typename PA, typename PB>
+    requires range<A> && range<B> && makes_of_two_<F, A, B, O, PA, PB>
+constexpr auto transform(A&& a, B&& b, O&& out, F f, PA proj_a, PB proj_b,
+                         source_location at = source_location::current()) {
+    auto i = a.begin();
+    auto j = b.begin();
+    if constexpr (counted_range_<A> && counted_range_<B>) {
+        // One count to go by.
+        size_t n = length_of_range_(a);
+        size_t m = length_of_range_(b);
+        n = m < n ? m : n;
+        auto to = out_for_count_(out, n, c"std::transform", at);
+        for (size_t k = 0; k < n; ++k) {
+            to.put(f(proj_a(*i), proj_b(*j)));
+            ++i;
+            ++j;
+        }
+        return to.at;
+    } else {
+        auto to = out_(out, c"std::transform", at);
+        auto a_end = a.end();
+        auto b_end = b.end();
+        for (; i != a_end && j != b_end; ++i) {
+            to.put(f(proj_a(*i), proj_b(*j)));
+            ++j;
+        }
+        return to.at;
+    }
+}
+export template <typename A, typename B, typename O, typename F>
+    requires range<A> && range<B> && makes_of_two_<F, A, B, O, identity, identity>
+constexpr auto transform(A&& a, B&& b, O&& out, F f,
+                         source_location at = source_location::current()) {
+    return std::transform(a, b, out, std::move(f), identity{}, identity{}, at);
+}
+
+//===--- New values ----------------------------------------------------===//
+
+/// Puts value in place of the elements pred holds for.
+export template <typename R, typename F, typename T, typename P>
+    requires range<R> && predicate_on_<F, R, P> &&
+        requires(R& r, const T& value) { *r.begin() = value; }
+constexpr void replace_if(R&& r, F pred, const T& value, P proj) {
+    for (auto&& x : r) {
+        if (pred(proj(x))) {
+            x = value;
+        }
+    }
+}
+export template <typename R, typename F, typename T>
+    requires range<R> && predicate_on_<F, R, identity> &&
+        requires(R& r, const T& value) { *r.begin() = value; }
+constexpr void replace_if(R&& r, F pred, const T& value) {
+    std::replace_if(r, std::move(pred), value, identity{});
+}
+
+/// Puts value in place of the elements equal to old. Neither may be an
+/// element of r.
+export template <typename R, typename T, typename U, typename P>
+    requires range<R> && holds_equal_<R, T, P> &&
+        requires(R& r, const U& value) { *r.begin() = value; }
+constexpr void replace(R&& r, const T& old, const U& value, P proj) {
+    for (auto&& x : r) {
+        if (proj(x) == old) {
+            x = value;
+        }
+    }
+}
+export template <typename R, typename T, typename U>
+    requires range<R> && holds_equal_<R, T, identity> &&
+        requires(R& r, const U& value) { *r.begin() = value; }
+constexpr void replace(R&& r, const T& old, const U& value) {
+    std::replace(r, old, value, identity{});
+}
+
+/// Gives each element what the next call of f does.
+export template <typename R, typename F>
+    requires range<R> && requires(R& r, F& f) { *r.begin() = f(); }
+constexpr void generate(R&& r, F f) {
+    for (auto&& x : r) {
+        x = f();
+    }
+}
+
+/// Gives the elements the values value, ++value and so on: C++23's
+/// std::ranges::iota.
+export template <typename R, typename T>
+    requires range<R> && requires(R& r, T& value) {
+        *r.begin() = std::as_const(value);
+        ++value;
+    }
+constexpr void iota(R&& r, T value) {
+    for (auto&& x : r) {
+        x = std::as_const(value);
+        ++value;
+    }
+}
+
+/// Exchanges the elements at the same place, as many as the shorter one
+/// has.
+export template <typename A, typename B>
+    requires range<A> && range<B> &&
+        requires(A& a, B& b) { std::swap(*a.begin(), *b.begin()); }
+constexpr void swap_ranges(A&& a, B&& b) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    for (; i != a_end && j != b_end; ++i) {
+        std::swap(*i, *j);
+        ++j;
+    }
+}
+
+//===--- Taking out ----------------------------------------------------===//
+
+/// remove_if for the elements equal to value, which may not be one of
+/// them: "v.erase(std::remove(v, 3), v.end())", or "std::erase(v, 3)".
+export template <typename R, typename T, typename P>
+    requires movable_within_<R> && borrowed_range<R> && holds_equal_<R, T, P>
+[[nodiscard]] constexpr auto remove(R&& r, const T& value, P proj) {
+    return std::remove_if(
+        r, [&](auto&& x) -> bool { return proj(x) == value; }, identity{});
+}
+export template <typename R, typename T>
+    requires movable_within_<R> && borrowed_range<R> && holds_equal_<R, T, identity>
+[[nodiscard]] constexpr auto remove(R&& r, const T& value) {
+    return std::remove(r, value, identity{});
+}
+
+/// Of elements next to each other that same(first, other) holds for only
+/// the first stays. The answer is the new end, behind which the elements
+/// are whatever was moved out of them: "v.erase(std::unique(v), v.end())".
+export template <typename R, typename F, typename P>
+    requires movable_within_<R> && borrowed_range<R> && relation_on_<F, R, P>
+[[nodiscard]] constexpr auto unique(R&& r, F same, P proj) {
+    auto end = r.end();
+    auto last = std::adjacent_find(r, same, proj);
+    if (!(last != end)) {
+        return last;
+    }
+    // last is the one that stays, and the one after it is like it.
+    auto it = last;
+    ++it;
+    for (++it; it != end; ++it) {
+        if (!same(proj(*last), proj(*it))) {
+            ++last;
+            *last = std::move(*it);
+        }
+    }
+    ++last;
+    return last;
+}
+export template <typename R, typename F>
+    requires movable_within_<R> && borrowed_range<R> && relation_on_<F, R, identity>
+[[nodiscard]] constexpr auto unique(R&& r, F same) {
+    return std::unique(r, std::move(same), identity{});
+}
+export template <typename R>
+    requires movable_within_<R> && borrowed_range<R> && relation_on_<equal_to, R, identity>
+[[nodiscard]] constexpr auto unique(R&& r) {
+    return std::unique(r, equal_to{}, identity{});
+}
+
+//===--- Moving around -------------------------------------------------===//
+
+/// Puts the elements pred holds for in front of the others, both in no
+/// particular order. The answer is where the others start.
+export template <typename R, typename F, typename P>
+    requires movable_within_<R> && borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto partition(R&& r, F pred, P proj) {
+    auto end = r.end();
+    auto out = std::find_if_not(r, pred, proj);
+    if (!(out != end)) {
+        return out;
+    }
+    using T = remove_cvref_t<decltype(*out)>;
+    auto it = out;
+    ++it;
+    if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= 16) {
+        // Every element changes places with the first of the others, and
+        // whether it is one of them itself decides only how far that moves:
+        // no branch on the answer, which is often anyone's guess.
+        for (; it != end; ++it) {
+            bool front = pred(proj(*it));
+            T held = *it;
+            *it = *out;
+            *out = held;
+            if (front) {
+                ++out;
+            }
+        }
+    } else if constexpr (goes_back_<R> && std::is_same_v<decltype(out), decltype(end)>) {
+        // Only those on the wrong side move: the first one there in front
+        // changes places with the last one there behind.
+        while (true) {
+            do {
+                if (!(out != end)) {
+                    return out;
+                }
+                --end;
+            } while (out != end && !pred(proj(*end)));
+            if (!(out != end)) {
+                return out;
+            }
+            std::swap(*out, *end);
+            do {
+                ++out;
+            } while (out != end && pred(proj(*out)));
+        }
+    } else {
+        for (; it != end; ++it) {
+            if (pred(proj(*it))) {
+                std::swap(*out, *it);
+                ++out;
+            }
+        }
+    }
+    return out;
+}
+export template <typename R, typename F>
+    requires movable_within_<R> && borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto partition(R&& r, F pred) {
+    return std::partition(r, std::move(pred), identity{});
+}
+
+/// Like partition, and both keep their order. It takes memory for the
+/// elements pred does not hold for.
+export template <typename R, typename F, typename P>
+    requires permutable_<R> && borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto stable_partition(R&& r, F pred, P proj) {
+    auto end = r.end();
+    auto out = std::find_if_not(r, pred, proj);
+    if (!(out != end)) {
+        return out;
+    }
+    using T = remove_cvref_t<decltype(*out)>;
+    size_t room = size_t(end - out);
+    T* others = std::allocate<T>(room);
+    std::construct_at(others, std::move(*out));
+    size_t n = 1;
+    auto it = out;
+    for (++it; it != end; ++it) {
+        if (pred(proj(*it))) {
+            *out = std::move(*it);
+            ++out;
+        } else {
+            std::construct_at(others + n, std::move(*it));
+            ++n;
+        }
+    }
+    it = out;
+    for (size_t i = 0; i < n; ++i) {
+        *it = std::move(others[i]);
+        std::destroy_at(others + i);
+        ++it;
+    }
+    std::deallocate(others, room);
+    return out;
+}
+export template <typename R, typename F>
+    requires permutable_<R> && borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto stable_partition(R&& r, F pred) {
+    return std::stable_partition(r, std::move(pred), identity{});
+}
+
+/// Stops the program unless place is one of the n + 1 places of first.
+template <typename I>
+constexpr size_t place_in_(I first, I place, size_t n, const char* function,
+                           source_location at) {
+    ptrdiff_t index = place - first;
+    if (index < 0 || size_t(index) > n) {
+        fail_range_(function, c"the place given is not in the range", at);
+    }
+    return size_t(index);
+}
+
+/// An iterator into R.
+template <typename R>
+using place_in_range_ = decltype(declval<R&>().begin());
+
+/// Makes middle the first element: the ones in front of it go to the end,
+/// and all of them stay in a row. The answer is where the one goes that was
+/// the first.
+export template <typename R>
+    requires permutable_<R> && borrowed_range<R>
+constexpr auto rotate(R&& r, place_in_range_<R> middle,
+                      source_location at = source_location::current()) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    size_t left = place_in_(first, middle, n, c"std::rotate", at);
+    size_t right = n - left;
+    auto result = first + ptrdiff_t(right);
+    if (left == 0 || right == 0) {
+        return result;
+    }
+    // One element goes to the other end and the rest move up by one.
+    if (left == 1) {
+        auto held = std::move(first[ptrdiff_t(0)]);
+        for (size_t i = 1; i < n; ++i) {
+            first[ptrdiff_t(i - 1)] = std::move(first[ptrdiff_t(i)]);
+        }
+        first[ptrdiff_t(n - 1)] = std::move(held);
+        return result;
+    }
+    if (right == 1) {
+        auto held = std::move(first[ptrdiff_t(n - 1)]);
+        for (size_t i = n - 1; i > 0; --i) {
+            first[ptrdiff_t(i)] = std::move(first[ptrdiff_t(i - 1)]);
+        }
+        first[ptrdiff_t(0)] = std::move(held);
+        return result;
+    }
+    // Gries and Mills: swap the shorter block with as much at the far end
+    // of the longer one. It is then where it belongs, and what is left is
+    // the same problem, smaller.
+    while (left != right) {
+        if (left > right) {
+            swap_blocks_(middle - ptrdiff_t(left), middle, right);
+            left -= right;
+        } else {
+            swap_blocks_(middle - ptrdiff_t(left), middle + ptrdiff_t(right - left), left);
+            right -= left;
+        }
+    }
+    swap_blocks_(middle - ptrdiff_t(left), middle, left);
+    return result;
+}
+
+/// Exchanges n elements at a with n at b.
+template <typename I>
+constexpr void swap_blocks_(I a, I b, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        std::swap(a[ptrdiff_t(i)], b[ptrdiff_t(i)]);
+    }
+}
+
+/// Puts the elements into the order that comes next as a dictionary has
+/// it. After the last one, the largest first, comes the sorted one, and
+/// the answer is false.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr bool next_permutation(R&& r, C comp, P proj) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    // The end that already is the largest first.
+    size_t tail = n == 0 ? 0 : n - 1;
+    while (tail > 0 && !comp(proj(first[ptrdiff_t(tail - 1)]), proj(first[ptrdiff_t(tail)]))) {
+        --tail;
+    }
+    bool more = tail > 0;
+    if (more) {
+        size_t next = n - 1;
+        while (next > tail && !comp(proj(first[ptrdiff_t(tail - 1)]), proj(first[ptrdiff_t(next)]))) {
+            --next;
+        }
+        std::swap(first[ptrdiff_t(tail - 1)], first[ptrdiff_t(next)]);
+    }
+    for (size_t i = tail; i < n; ++i) {
+        size_t other = n - 1 - (i - tail);
+        if (i >= other) {
+            break;
+        }
+        std::swap(first[ptrdiff_t(i)], first[ptrdiff_t(other)]);
+    }
+    return more;
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr bool next_permutation(R&& r, C comp) {
+    return std::next_permutation(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr bool next_permutation(R&& r) {
+    return std::next_permutation(r, less{}, identity{});
+}
+
+/// The order that comes before; before the sorted one comes the one with
+/// the largest first, and the answer is false.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr bool prev_permutation(R&& r, C comp, P proj) {
+    return std::next_permutation(
+        r, [&](auto&& a, auto&& b) -> bool { return comp(proj(b), proj(a)); }, identity{});
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr bool prev_permutation(R&& r, C comp) {
+    return std::prev_permutation(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr bool prev_permutation(R&& r) {
+    return std::prev_permutation(r, less{}, identity{});
+}

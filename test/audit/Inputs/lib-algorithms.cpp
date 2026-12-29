@@ -795,7 +795,7 @@ int main() {
     std::ranges::stable_sort(v, [](const auto& a, const auto& b) { return *a > *b; });
     std::println("{} {}", *v[0], *v[199]);
     std::ranges::reverse(v);
-    std::ranges::remove_if(v, [](const auto& p) { return *p % 2 == 0; });
+    void(std::ranges::remove_if(v, [](const auto& p) { return *p % 2 == 0; }));
     std::println("{}", *v[0]);
     return 0;
 }

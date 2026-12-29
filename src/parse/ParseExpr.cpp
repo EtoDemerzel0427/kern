@@ -1470,10 +1470,15 @@ Expr *Parser::parsePrimary() {
       Expr *Operand = parseExpression();
       if (!Operand)
         return nullptr;
+      if (cur().is(tok::comma)) {
+        errorAtCur("'std::move' takes one argument; to move the elements of "
+                   "a container somewhere else, write a loop: 'for (auto& x "
+                   ": v) w.push_back(std::move(x));'");
+        return nullptr;
+      }
       if (!expect(tok::r_paren, "to close 'std::move('"))
         return nullptr;
-      return Ctx.create<MoveExpr>(Operand,
-                                  rangeFrom(Start));
+      return Ctx.create<MoveExpr>(Operand, rangeFrom(Start));
     }
     // "geom::area(s)" and "geom::Point{1, 2}": a name from another
     // module.

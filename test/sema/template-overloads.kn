@@ -46,3 +46,23 @@ void f() {
     // CHECK: :[[@LINE-1]]:5: error: no overload of 'only' accepts these arguments
     // CHECK: :18:31: note: this template is not a candidate: it takes 1 template argument
 }
+
+// Which one was meant when more than one takes this many arguments: not one
+// an argument is no such thing for, "'int32_t' does not satisfy 'pointed'",
+// and rather one whose constraint fails than one whose arguments cannot be
+// worked out.
+template <typename T> concept pointed = requires(T t) { *t; };
+template <typename T, typename U> concept added = requires(T t, U u) { t + u; };
+template <typename T> int32_t near(T a, T b) { return 1; }
+template <typename T, typename U> requires pointed<T> && added<T, U> int32_t near(T a, U b) { return 2; }
+
+void g() {
+    int32_t i = 0;
+    int64_t l = 0;
+    near(i, l);
+    // CHECK: :[[@LINE-1]]:5: error: cannot call 'near': template parameter 'T' of 'near' would be 'int32_t' for an earlier argument and 'int64_t' for this one
+    // CHECK: :[[@LINE-8]]:31: note: of the declarations of 'near', this one comes closest
+    near(&i, &l);
+    // CHECK: :[[@LINE-1]]:5: error: cannot call 'near': the constraint of 'near' is not satisfied: 'added<int32_t*, int64_t*>' does not hold
+    // CHECK: :[[@LINE-10]]:78: note: of the declarations of 'near', this one comes closest
+}

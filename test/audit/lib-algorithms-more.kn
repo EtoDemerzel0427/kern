@@ -1,0 +1,891 @@
+// Audit of N4950, clause 27 [algorithms], continued from lib-algorithms.kn:
+// the algorithms that write somewhere else, move elements around, look for
+// a range in another or work on two sorted ones, and the inserters;
+// docs/audit/lib.algorithms.md. The C++ twins are in
+// test/audit/Inputs/lib-algorithms-more.cpp and need -Itest/audit/Inputs.
+// RUN: %audit %s
+
+//--- copy-append.kn
+// [alg.copy], [back.insert.iterator]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int64_t> w = {9};
+    auto out = std::copy(v, std::back_inserter(w));
+    *out = 4;
+    std::println("{}", w);
+    std::string s = "ab";
+    std::copy(std::string_view{"cd"}, std::back_inserter(s));
+    std::copy(std::deque<char>{{'e', 'f'}}, std::back_inserter(s));
+    std::println("{}", s);
+    std::vector<std::string> names = {"x", "y"};
+    std::deque<std::string> more;
+    std::copy(names, std::back_inserter(more));
+    std::copy(names, std::front_inserter(more));
+    std::println("{} {}", more, names);
+    std::copy_if(v, std::back_inserter(w), [](int32_t x) { return x != 2; });
+    std::println("{}", w);
+    return 0;
+}
+//> [9, 1, 2, 3, 4]
+//> abcdef
+//> ["y", "x", "x", "y"] ["x", "y"]
+//> [9, 1, 2, 3, 4, 1, 3]
+
+//--- copy-over.kn
+// [alg.copy]: the results replace what is there.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> w = {9, 9, 9, 9, 9};
+    auto end = std::copy(v, w.begin() + 1);
+    std::println("{} {}", w, end - w.begin());
+    *std::copy(v, w) = 7;
+    std::println("{}", w);
+    std::array<double, 3> d = {0.5, 1.5, 2.5};
+    std::vector<double> e = {0.0, 0.0, 0.0};
+    std::copy(d, e);
+    std::println("{}", e);
+    std::vector<int32_t> none;
+    std::println("{}", std::copy(none, none) == none.end());
+    end = std::copy_if(v, w, [](int32_t x) { return x >= 2; });
+    std::println("{} {}", w, end - w.begin());
+    std::vector<std::string> a = {"a", "b"};
+    std::vector<std::string> b = {"c", "d"};
+    std::copy(a, b);
+    std::println("{} {}", a, b);
+    std::copy(std::span<int32_t>{w.data() + 1, size_t(4)}, w);
+    std::println("{}", w);
+    return 0;
+}
+//> [9, 1, 2, 3, 9] 4
+//> [1, 2, 3, 7, 9]
+//> [0.5, 1.5, 2.5]
+//> true
+//> [2, 3, 3, 7, 9] 2
+//> ["a", "b"] ["a", "b"]
+//> [3, 3, 7, 9, 9]
+
+//--- transform.kn
+// [alg.transform]
+import std;
+struct Person {
+    std::string name;
+    int32_t age;
+};
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<std::string> s;
+    std::transform(v, std::back_inserter(s), [](int32_t x) { return std::to_string(x * 10); });
+    std::println("{}", s);
+    std::transform(v, v, [](int32_t x) { return x + 1; });
+    std::println("{}", v);
+    std::vector<Person> p = {Person{"Ann", 30}, Person{"Bob", 20}};
+    auto age = [](const Person& q) { return q.age; };
+    auto end = std::transform(p, v, [](int32_t a) { return -a; }, age);
+    std::println("{} {}", v, end - v.begin());
+    std::vector<int32_t> a = {1, 2, 3, 4};
+    std::deque<int32_t> b = {10, 20, 30};
+    std::vector<int32_t> sums;
+    std::transform(a, b, std::back_inserter(sums), [](int32_t x, int32_t y) { return x + y; });
+    std::println("{}", sums);
+    end = std::transform(a, a, a, [](int32_t x, int32_t y) { return x * y; });
+    std::println("{} {}", a, end == a.end());
+    auto twice = [](int32_t x) { return 2 * x; };
+    std::transform(b, a, b, [](int32_t x, int32_t y) { return x - y; }, twice, std::identity{});
+    std::println("{}", b);
+    return 0;
+}
+//> ["10", "20", "30"]
+//> [2, 3, 4]
+//> [-30, -20, 4] 2
+//> [11, 22, 33]
+//> [1, 4, 9, 16] true
+//> [19, 36, 51]
+
+//--- transform-unknown-length.kn
+// [alg.transform]: a range that does not know how many elements it has.
+import std;
+struct Stop {};
+class Chars {
+    const char* p_;
+
+public:
+    using value_type = char;
+    using difference_type = ptrdiff_t;
+    constexpr Chars() : p_{nullptr} {}
+    constexpr Chars(const char* p) : p_{p} {}
+    constexpr char operator*() const { return *p_; }
+    constexpr Chars& operator++() { ++p_; return *this; }
+    constexpr Chars operator++(int32_t) { Chars old = *this; ++p_; return old; }
+    constexpr bool operator==(const Chars& o) const { return p_ == o.p_; }
+    constexpr bool operator==(Stop) const { return *p_ == '\0'; }
+};
+struct Text {
+    const char* p;
+    constexpr Chars begin() const { return Chars{p}; }
+    constexpr Stop end() const { return Stop{}; }
+};
+int32_t main() {
+    Text t{c"hello"};
+    std::string s;
+    std::transform(t, std::back_inserter(s), [](char c) { return c == 'l' ? 'L' : c; });
+    std::println("{}", s);
+    std::array<char, 6> a = {'-', '-', '-', '-', '-', '-'};
+    std::copy(t, a);
+    std::println("{}", a);
+    std::transform(t, std::string_view{"xyz"}, a, [](char x, char y) { return x < y ? x : y; });
+    std::println("{} {}", a, std::ends_with(t, std::string_view{"llo"}));
+    return 0;
+}
+//> heLLo
+//> ['h', 'e', 'l', 'l', 'o', '-']
+//> ['h', 'e', 'l', 'l', 'o', '-'] true
+
+//--- inserters.kn
+// [front.insert.iterator], [insert.iterator]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {3, 1, 2, 3};
+    std::deque<int32_t> d;
+    std::copy(v, std::front_inserter(d));
+    std::println("{}", d);
+    std::vector<int32_t> w = {7, 8};
+    std::copy(v, std::inserter(w, w.begin() + 1));
+    std::println("{}", w);
+    std::flat_set<int32_t> s;
+    std::copy(v, std::inserter(s, s.end()));
+    std::println("{}", s);
+    std::unordered_set<int32_t> u;
+    std::copy(v, std::inserter(u, u.end()));
+    std::println("{}", u.size());
+    std::flat_map<int32_t, std::string> m;
+    std::transform(v, std::inserter(m, m.end()), [](int32_t x) { return std::pair<int32_t, std::string>{x, std::to_string(x)}; });
+    std::println("{}", m);
+    std::deque<std::unique_ptr<int32_t>> p;
+    *std::front_inserter(p) = std::make_unique<int32_t>(1);
+    auto at = std::inserter(p, p.end());
+    *at++ = std::make_unique<int32_t>(2);
+    *at++ = std::make_unique<int32_t>(3);
+    std::println("{} {} {}", *p[0], *p[1], *p[2]);
+    std::string t = "ad";
+    std::copy(std::string_view{"bc"}, std::inserter(t, t.begin() + 1));
+    std::println("{}", t);
+    return 0;
+}
+//> [3, 2, 1, 3]
+//> [7, 3, 1, 2, 3, 8]
+//> {1, 2, 3}
+//> 3
+//> {1: "1", 2: "2", 3: "3"}
+//> 1 2 3
+//> abcd
+
+//--- replace.kn
+// [alg.replace], [alg.generate], [numeric.ops.iota], [alg.swap]
+import std;
+struct Person {
+    std::string name;
+    int32_t age;
+};
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 1, 3};
+    std::replace(v, 1, 9);
+    std::println("{}", v);
+    std::replace_if(v, [](int32_t x) { return x < 9; }, 0);
+    std::println("{}", v);
+    std::vector<Person> p = {Person{"Ann", 30}, Person{"Bob", 20}};
+    auto age = [](const Person& q) { return q.age; };
+    std::replace(p, 20, Person{"Cid", 21}, age);
+    std::replace_if(p, [](int32_t a) { return a > 25; }, Person{"Dan", 1}, age);
+    std::println("{} {}", p[0].name, p[1].name);
+    int32_t n = 0;
+    std::generate(v, [&] { return n += 5; });
+    std::println("{}", v);
+    std::iota(v, 3);
+    std::println("{}", v);
+    std::vector<int32_t> w = {0, 0};
+    std::swap_ranges(v, w);
+    std::println("{} {}", v, w);
+    return 0;
+}
+//> [9, 2, 9, 3]
+//> [9, 0, 9, 0]
+//> Dan Cid
+//> [5, 10, 15, 20]
+//> [3, 4, 5, 6]
+//> [0, 0, 5, 6] [3, 4]
+
+//--- remove-unique.kn
+// [alg.remove], [alg.unique]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 1, 2, 3, 3, 3, 1, 4, 4};
+    v.erase(std::unique(v), v.end());
+    std::println("{}", v);
+    v.erase(std::remove(v, 1), v.end());
+    std::println("{}", v);
+    std::vector<std::string> s = {"a", "A", "b", "B", "b", "c"};
+    auto fold = [](const std::string& x) { return x[0] < 'a' ? int32_t(x[0]) + 32 : int32_t(x[0]); };
+    s.erase(std::unique(s, std::equal_to{}, fold), s.end());
+    std::println("{}", s);
+    s.erase(std::remove(s, 98, fold), s.end());
+    std::println("{}", s);
+    std::vector<int32_t> near = {1, 2, 3, 10, 11, 20};
+    near.erase(std::unique(near, [](int32_t a, int32_t b) { return b - a < 5; }), near.end());
+    std::println("{}", near);
+    std::vector<int32_t> none;
+    std::println("{}", std::unique(none) == none.end());
+    std::vector<std::unique_ptr<int32_t>> p;
+    for (int32_t i = 0; i < 6; ++i) {
+        p.push_back(std::make_unique<int32_t>(i / 2));
+    }
+    auto end = std::unique(p, [](const auto& a, const auto& b) { return *a == *b; });
+    std::println("{} {}", end - p.begin(), *p[2]);
+    return 0;
+}
+//> [1, 2, 3, 1, 4]
+//> [2, 3, 4]
+//> ["a", "b", "c"]
+//> ["a", "c"]
+//> [1, 10, 20]
+//> true
+//> 3 2
+
+//--- partition.kn
+// [alg.partitions]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {5, 2, 8, 1, 9, 4};
+    auto small = [](int32_t x) { return x < 5; };
+    auto mid = std::partition(v, small);
+    std::println("{} {}", mid - v.begin(), std::is_partitioned(v, small));
+    std::println("{}", std::partition_point(v, small) - v.begin());
+    std::sort(v);
+    std::println("{}", v);
+    std::vector<std::string> s = {"dd", "a", "ccc", "b", "ee"};
+    auto one = [](size_t n) { return n == size_t(1); };
+    auto size = [](const std::string& x) { return x.size(); };
+    auto at = std::stable_partition(s, one, size);
+    std::println("{} {} {}", s, at - s.begin(), std::is_partitioned(s, one, size));
+    std::println("{}", std::partition(s, one, size) - s.begin());
+    std::vector<int32_t> none;
+    std::println("{} {}", std::partition(none, small) == none.end(), std::is_partitioned(none, small));
+    std::println("{} {}", std::stable_partition(v, [](int32_t) { return true; }) == v.end(), std::stable_partition(v, [](int32_t) { return false; }) == v.begin());
+    std::println("{}", v);
+    return 0;
+}
+//> 3 true
+//> 3
+//> [1, 2, 4, 5, 8, 9]
+//> ["a", "b", "dd", "ccc", "ee"] 2 true
+//> 2
+//> true true
+//> true true
+//> [1, 2, 4, 5, 8, 9]
+
+//--- rotate.kn
+// [alg.rotate]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3, 4, 5, 6, 7};
+    for (int32_t i = 0; i <= 7; ++i) {
+        auto at = std::rotate(v, v.begin() + i);
+        std::println("{} {}", v, at - v.begin());
+    }
+    std::deque<std::string> d = {"a", "b", "c", "d", "e"};
+    std::rotate(d, d.begin() + 2);
+    std::println("{}", d);
+    return 0;
+}
+//> [1, 2, 3, 4, 5, 6, 7] 7
+//> [2, 3, 4, 5, 6, 7, 1] 6
+//> [4, 5, 6, 7, 1, 2, 3] 5
+//> [7, 1, 2, 3, 4, 5, 6] 4
+//> [4, 5, 6, 7, 1, 2, 3] 3
+//> [2, 3, 4, 5, 6, 7, 1] 2
+//> [1, 2, 3, 4, 5, 6, 7] 1
+//> [1, 2, 3, 4, 5, 6, 7] 0
+//> ["c", "d", "e", "a", "b"]
+
+//--- permutations.kn
+// [alg.permutation.generators]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 2, 3};
+    int32_t n = 0;
+    do {
+        std::print("{}{}{}{} ", v[0], v[1], v[2], v[3]);
+        ++n;
+    } while (std::next_permutation(v));
+    std::println("{} {}", n, v);
+    std::println("{} {}", std::prev_permutation(v), v);
+    std::println("{} {}", std::prev_permutation(v), v);
+    std::println("{} {}", std::next_permutation(v, std::greater{}), v);
+    std::vector<int32_t> none;
+    std::vector<int32_t> one = {1};
+    std::println("{} {}", std::next_permutation(none), std::next_permutation(one));
+    return 0;
+}
+//> 1223 1232 1322 2123 2132 2213 2231 2312 2321 3122 3212 3221 12 [1, 2, 2, 3]
+//> false [3, 2, 2, 1]
+//> true [3, 2, 1, 2]
+//> true [3, 1, 2, 2]
+//> false false
+
+//--- min-max.kn
+// [alg.min.max]: of a whole range.
+import std;
+struct Person {
+    std::string name;
+    int32_t age;
+};
+int32_t main() {
+    std::vector<int32_t> v = {3, 1, 4, 1, 5};
+    std::println("{} {}", std::min(v), std::max(v));
+    std::println("{} {}", std::min(v, std::greater{}), std::max(v, std::greater{}));
+    auto [low, high] = std::minmax(v);
+    std::println("{} {}", low, high);
+    std::vector<Person> p = {Person{"Ann", 30}, Person{"Bob", 20}, Person{"Cid", 30}, Person{"Dan", 20}};
+    auto age = [](const Person& q) { return q.age; };
+    std::println("{} {}", std::min(p, std::less{}, age).name, std::max(p, std::less{}, age).name);
+    auto both = std::minmax_element(p, std::less{}, age);
+    std::println("{} {}", both.min->name, both.max->name);
+    std::println("{} {}", std::minmax(p, std::less{}, age).min.name, std::minmax(p, std::less{}, age).max.name);
+    std::println("{}", std::max(std::array<int32_t, 3>{2, 7, 5}));
+    std::println("{} {} {}", std::clamp(5, 1, 3), std::clamp(0, 1, 3), std::clamp(2, 1, 3));
+    std::println("{}", std::clamp(p[0], p[1], p[3], std::less{}, age).name);
+    std::vector<int32_t> none;
+    auto ends = std::minmax_element(none);
+    std::println("{}", ends.min == none.end() && ends.max == none.end());
+    return 0;
+}
+//> 1 5
+//> 5 1
+//> 1 5
+//> Bob Ann
+//> Bob Cid
+//> Bob Cid
+//> 7
+//> 3 1 2
+//> Dan
+//> true
+
+//--- sorted-questions.kn
+// [is.sorted], [alg.adjacent.find]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 2, 5, 4, 4};
+    std::println("{} {}", std::is_sorted(v), std::is_sorted_until(v) - v.begin());
+    std::println("{} {}", std::adjacent_find(v) - v.begin(), std::adjacent_find(v, std::greater{}) - v.begin());
+    std::sort(v, std::greater{});
+    std::println("{} {}", std::is_sorted(v, std::greater{}), std::is_sorted(v, std::less{}, [](int32_t x) { return -x; }));
+    std::vector<int32_t> none;
+    std::println("{} {}", std::is_sorted(none), std::adjacent_find(none) == none.end());
+    std::println("{}", std::adjacent_find(std::string_view{"abccd"}) - std::string_view{"abccd"}.begin() == 2);
+    return 0;
+}
+//> false 4
+//> 1 3
+//> true true
+//> true true
+//> true
+
+//--- search.kn
+// [alg.search], [alg.find.last], [alg.find.first.of]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 1, 2, 3, 1, 2, 3};
+    std::vector<int32_t> w = {1, 2, 3};
+    std::println("{} {}", std::search(v, w) - v.begin(), std::contains_subrange(v, w));
+    std::vector<int32_t> x = {2, 2};
+    std::println("{} {}", std::search(v, x) == v.end(), std::contains_subrange(v, x));
+    std::vector<int32_t> none;
+    std::println("{} {} {}", std::search(v, none) == v.begin(), std::search(none, w) == none.end(), std::contains_subrange(none, none));
+    std::println("{}", std::search(w, v) == w.end());
+    std::println("{} {}", std::find_last(v, 1) - v.begin(), std::find_last(v, 7) == v.end());
+    std::println("{}", std::find_last_if(v, [](int32_t a) { return a < 3; }) - v.begin());
+    std::println("{}", std::find_first_of(v, std::array<int32_t, 2>{3, 4}) - v.begin());
+    std::println("{}", std::search(v, w, [](int32_t a, int32_t b) { return a == -b; }, std::identity{}, [](int32_t b) { return -b; }) - v.begin());
+    return 0;
+}
+//> 2 true
+//> true false
+//> true true true
+//> true
+//> 5 true
+//> 6
+//> 4
+//> 2
+
+//--- side-by-side.kn
+// [mismatch], [alg.starts.with], [alg.ends.with], [alg.lex.comparison]
+import std;
+int32_t main() {
+    std::vector<int32_t> a = {1, 2, 3, 4};
+    std::vector<int32_t> b = {1, 2, 5};
+    auto [i, j] = std::mismatch(a, b);
+    std::println("{} {}", *i, *j);
+    std::vector<int32_t> c = {1, 2};
+    std::println("{}", std::mismatch(a, c).second == c.end());
+    std::println("{} {} {}", std::starts_with(a, c), std::starts_with(c, a), std::starts_with(a, b));
+    std::vector<int32_t> d = {3, 4};
+    std::println("{} {} {}", std::ends_with(a, d), std::ends_with(d, a), std::ends_with(a, c));
+    std::println("{} {} {}", std::lexicographical_compare(a, b), std::lexicographical_compare(b, a), std::lexicographical_compare(c, a));
+    std::println("{} {}", std::lexicographical_compare(a, c), std::lexicographical_compare(a, a));
+    std::println("{}", std::lexicographical_compare(a, b, std::greater{}));
+    std::println("{}", std::starts_with(std::string_view{"Hello"}, std::string_view{"HE"}, std::equal_to{}, [](char x) { return x == 'e' ? 'E' : x; }, std::identity{}));
+    return 0;
+}
+//> 3 5
+//> true
+//> true false false
+//> true false false
+//> true false true
+//> false false
+//> false
+//> true
+
+//--- sorted-sets.kn
+// [alg.set.operations], [alg.merge]
+import std;
+int32_t main() {
+    std::vector<int32_t> a = {1, 2, 2, 2, 4, 6};
+    std::vector<int32_t> b = {2, 2, 3, 6, 6, 7};
+    std::vector<int32_t> r;
+    std::merge(a, b, std::back_inserter(r));
+    std::println("{}", r);
+    r.clear();
+    std::set_union(a, b, std::back_inserter(r));
+    std::println("{}", r);
+    r.clear();
+    std::set_intersection(a, b, std::back_inserter(r));
+    std::println("{}", r);
+    r.clear();
+    std::set_difference(a, b, std::back_inserter(r));
+    std::println("{}", r);
+    r.clear();
+    std::set_symmetric_difference(a, b, std::back_inserter(r));
+    std::println("{}", r);
+    std::println("{} {}", std::includes(a, std::array<int32_t, 2>{2, 2}), std::includes(a, b));
+    auto [low, high] = std::equal_range(a, 2);
+    std::println("{} {}", low - a.begin(), high - a.begin());
+    std::vector<int32_t> place = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    auto end = std::merge(a, b, place);
+    std::println("{} {}", place, end - place.begin());
+    std::flat_set<int32_t> s = {1, 2, 3};
+    std::flat_set<int32_t> t = {2, 3, 4};
+    std::flat_set<int32_t> u;
+    std::set_intersection(s, t, std::inserter(u, u.end()));
+    std::println("{}", u);
+    return 0;
+}
+//> [1, 2, 2, 2, 2, 2, 3, 4, 6, 6, 6, 7]
+//> [1, 2, 2, 2, 3, 4, 6, 6, 7]
+//> [2, 2, 6]
+//> [1, 2, 4]
+//> [1, 2, 3, 4, 6, 7]
+//> true false
+//> 1 4
+//> [1, 2, 2, 2, 2, 2, 3, 4, 6, 6, 6, 7, 0] 12
+//> {2, 3}
+
+//--- sets-stable.kn
+// [alg.merge]/6, [set.union]/6: which of two equivalent elements, and other types.
+import std;
+struct Item {
+    int32_t key;
+    char from;
+};
+int32_t main() {
+    std::vector<Item> a = {Item{1, 'a'}, Item{2, 'a'}, Item{2, 'A'}};
+    std::vector<Item> b = {Item{1, 'b'}, Item{2, 'b'}, Item{3, 'b'}};
+    auto key = [](const Item& i) { return i.key; };
+    auto show = [](const std::vector<Item>& v) {
+        for (const Item& i : v) {
+            std::print("{}{},", i.key, i.from);
+        }
+        std::println("");
+    };
+    std::vector<Item> r;
+    std::merge(a, b, std::back_inserter(r), std::less{}, key, key);
+    show(r);
+    r.clear();
+    std::set_union(a, b, std::back_inserter(r), std::less{}, key, key);
+    show(r);
+    r.clear();
+    std::set_intersection(a, b, std::back_inserter(r), std::less{}, key, key);
+    show(r);
+    r.clear();
+    std::set_difference(b, a, std::back_inserter(r), std::less{}, key, key);
+    show(r);
+    std::vector<Item> both = {Item{1, 'a'}, Item{3, 'a'}, Item{5, 'a'}, Item{1, 'b'}, Item{3, 'b'}};
+    std::inplace_merge(both, both.begin() + 3, std::less{}, key);
+    show(both);
+    std::vector<Item> more = {Item{3, 'a'}, Item{1, 'b'}, Item{3, 'b'}, Item{4, 'b'}};
+    std::inplace_merge(more, more.begin() + 1, std::less{}, key);
+    show(more);
+    return 0;
+}
+//> 1a,1b,2a,2A,2b,3b,
+//> 1a,2a,2A,3b,
+//> 1a,2a,
+//> 3b,
+//> 1a,1b,3a,3b,5a,
+//> 1b,3a,3b,4b,
+
+//--- nth-element.kn
+// [alg.nth.element], [partial.sort]
+import std;
+int32_t main() {
+    std::vector<int32_t> v;
+    for (int32_t i = 0; i < 1000; ++i) {
+        v.push_back(i * 7919 % 1009);
+    }
+    std::vector<int32_t> sorted = v;
+    std::sort(sorted);
+    bool ok = true;
+    for (int32_t at = 0; at < 1000; at += 37) {
+        std::vector<int32_t> w = v;
+        auto nth = w.begin() + at;
+        std::nth_element(w, nth);
+        ok = ok && *nth == sorted[size_t(at)];
+        for (auto it = w.begin(); it != w.end(); ++it) {
+            ok = ok && (it < nth ? *it <= *nth : *it >= *nth);
+        }
+        std::sort(w);
+        ok = ok && w == sorted;
+        w = v;
+        std::partial_sort(w, w.begin() + at);
+        ok = ok && std::equal(std::span<int32_t>{w.data(), size_t(at)}, std::span<int32_t>{sorted.data(), size_t(at)});
+        std::sort(w);
+        ok = ok && w == sorted;
+    }
+    std::println("{}", ok);
+    std::vector<std::string> s = {"pear", "fig", "banana", "kiwi"};
+    auto size = [](const std::string& x) { return x.size(); };
+    std::partial_sort(s, s.begin() + 1, std::greater{}, size);
+    std::println("{}", s[0]);
+    std::nth_element(s, s.begin(), std::less{}, size);
+    std::println("{}", s[0]);
+    std::nth_element(s, s.end());
+    std::partial_sort(s, s.begin());
+    std::partial_sort(s, s.end());
+    std::println("{}", s);
+    return 0;
+}
+//> true
+//> banana
+//> fig
+//> ["banana", "fig", "kiwi", "pear"]
+
+//--- moves-only.kn
+// [algorithm.syn]: elements that cannot be copied.
+import std;
+int32_t main() {
+    std::vector<std::unique_ptr<int32_t>> v;
+    for (int32_t i = 0; i < 100; ++i) {
+        v.push_back(std::make_unique<int32_t>(i * 77 % 101));
+    }
+    auto by = [](const auto& a, const auto& b) { return *a < *b; };
+    auto show = [&] { std::println("{} {} {}", *v[0], *v[49], *v[99]); };
+    std::nth_element(v, v.begin() + 49, by);
+    std::println("{}", *v[49]);
+    std::partial_sort(v, v.begin() + 2, by);
+    std::println("{} {}", *v[0], *v[1]);
+    std::partial_sort(v, v.begin() + 60, by);
+    std::println("{} {}", *v[49], *v[59]);
+    std::sort(v, by);
+    std::rotate(v, v.begin() + 30);
+    show();
+    std::inplace_merge(v, v.begin() + 70, by);
+    show();
+    auto even = [](const auto& p) { return *p % 2 == 0; };
+    std::stable_partition(v, even);
+    show();
+    std::partition(v, [](const auto& p) { return *p >= 0; });
+    std::next_permutation(v, by);
+    show();
+    return 0;
+}
+//> 50
+//> 0 1
+//> 50 60
+//> 31 80 30
+//> 0 50 100
+//> 0 100 99
+//> 0 100 97
+
+//--- random.kn
+// Many random ranges, against the C++ library.
+import std;
+struct Random {
+    uint32_t s;
+    int32_t next(int32_t n) {
+        s = s * uint32_t(1103515245) + uint32_t(12345);
+        return int32_t(s >> uint32_t(16)) % n;
+    }
+    std::vector<int32_t> make(int32_t most) {
+        std::vector<int32_t> v;
+        int32_t n = next(most);
+        int32_t values = next(most) + 1;
+        for (int32_t i = 0; i < n; ++i) {
+            v.push_back(next(values));
+        }
+        return v;
+    }
+};
+struct Sum {
+    uint64_t h;
+    void add(int64_t x) { h = (h ^ uint64_t(x)) * uint64_t(1099511628211); }
+    void add_all(const std::vector<int32_t>& v) {
+        for (int32_t x : v) {
+            add(int64_t(x));
+        }
+        add(-1);
+    }
+};
+int32_t main() {
+    Random r{uint32_t(42)};
+    Sum sum{uint64_t(0)};
+    bool ok = true;
+    for (int32_t round = 0; round < 1500; ++round) {
+        std::vector<int32_t> a = r.make(round % 10 == 0 ? 400 : 12);
+        std::vector<int32_t> b = r.make(12);
+        std::vector<int32_t> out;
+        sum.add(int64_t(std::search(a, b) - a.begin()));
+        sum.add(int64_t(std::find_first_of(a, b) - a.begin()));
+        sum.add(int64_t(std::adjacent_find(a) - a.begin()));
+        sum.add(int64_t(std::is_sorted_until(a) - a.begin()));
+        sum.add(int64_t(std::find_last(a, 1) - a.begin()));
+        sum.add(int64_t(std::lexicographical_compare(a, b) ? 1 : 0));
+        sum.add(int64_t(std::starts_with(a, b) ? 1 : 0));
+        sum.add(int64_t(std::ends_with(a, b) ? 1 : 0));
+        auto ends = std::minmax_element(a);
+        sum.add(int64_t(ends.min - a.begin()));
+        sum.add(int64_t(ends.max - a.begin()));
+        std::vector<int32_t> c = a;
+        int32_t at = r.next(int32_t(a.size()) + 1);
+        sum.add(int64_t(std::rotate(c, c.begin() + at) - c.begin()));
+        sum.add_all(c);
+        std::next_permutation(c);
+        sum.add_all(c);
+        std::prev_permutation(c);
+        std::prev_permutation(c);
+        sum.add_all(c);
+        auto odd = [](int32_t x) { return x % 2 != 0; };
+        sum.add(int64_t(std::stable_partition(c, odd) - c.begin()));
+        sum.add_all(c);
+        c = a;
+        auto mid = std::partition(c, odd);
+        sum.add(int64_t(mid - c.begin()));
+        ok = ok && std::is_partitioned(c, odd) && std::partition_point(c, odd) == mid;
+        c.erase(std::unique(c), c.end());
+        std::vector<int32_t> sorted = a;
+        std::sort(sorted);
+        std::sort(b);
+        c = a;
+        std::nth_element(c, c.begin() + at);
+        ok = ok && (at == int32_t(a.size()) || c[size_t(at)] == sorted[size_t(at)]);
+        std::partial_sort(c, c.begin() + at);
+        ok = ok && std::equal(std::span<int32_t>{c.data(), size_t(at)}, std::span<int32_t>{sorted.data(), size_t(at)});
+        std::sort(c);
+        ok = ok && c == sorted;
+        std::merge(sorted, b, std::back_inserter(out));
+        std::set_union(sorted, b, std::back_inserter(out));
+        std::set_intersection(sorted, b, std::back_inserter(out));
+        std::set_difference(sorted, b, std::back_inserter(out));
+        std::set_symmetric_difference(sorted, b, std::back_inserter(out));
+        sum.add_all(out);
+        sum.add(int64_t(std::includes(sorted, b) ? 1 : 0));
+        c = a;
+        std::sort(std::span<int32_t>{c.data(), size_t(at)});
+        std::sort(std::span<int32_t>{c.data() + at, c.size() - size_t(at)});
+        std::inplace_merge(c, c.begin() + at);
+        ok = ok && c == sorted;
+        c.erase(std::unique(c), c.end());
+        sum.add_all(c);
+        c.erase(std::remove(c, 2), c.end());
+        sum.add_all(c);
+    }
+    std::println("{} {}", ok, sum.h);
+    return 0;
+}
+//> true 14695374499554573022
+
+//--- at-compile-time.kn
+// [algorithm.syn]: constexpr.
+import std;
+constexpr int32_t work() {
+    std::array<int32_t, 6> a = {5, 2, 6, 1, 3, 4};
+    std::array<int32_t, 6> b = {0, 0, 0, 0, 0, 0};
+    std::copy(a, b);
+    std::transform(b, b, [](int32_t x) { return x * 2; });
+    std::nth_element(a, a.begin() + 2);
+    int32_t n = a[2] * 100000;
+    std::partial_sort(b, b.begin() + 3);
+    n += b[1] * 10000;
+    std::rotate(b, b.begin() + 2);
+    std::partition(b, [](int32_t x) { return x > 6; });
+    n += std::max(a) * 1000 + std::clamp(7, 1, 3) * 100;
+    std::sort(b);
+    std::vector<int32_t> c;
+    std::set_union(a, b, std::back_inserter(c));
+    std::sort(c);
+    c.erase(std::unique(c), c.end());
+    return n + int32_t(c.size());
+}
+int32_t main() {
+    constexpr int32_t n = work();
+    std::println("{}", n);
+    return 0;
+}
+//> 346309
+
+//--- no-room.kn
+// [alg.copy]: a range as the place knows where it ends.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> w = {0, 0};
+    std::copy(v, w);
+    return 0;
+}
+// exit-code: -6
+// kern-only: writing past the end is undefined behavior in C++
+
+//--- no-room-filtered.kn
+// [alg.copy]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> w = {0, 0};
+    std::copy_if(v, w, [](int32_t x) { return x > 1; });
+    std::copy_if(v, w, [](int32_t x) { return x > 0; });
+    return 0;
+}
+// exit-code: -6
+// kern-only: writing past the end is undefined behavior in C++
+
+//--- no-room-transform.kn
+// [alg.transform]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> w = {0, 0};
+    std::transform(v, v, w, [](int32_t x, int32_t y) { return x + y; });
+    return 0;
+}
+// exit-code: -6
+// kern-only: writing past the end is undefined behavior in C++
+
+//--- no-room-merge.kn
+// [alg.merge]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> w = {0, 0, 0, 0, 0};
+    std::merge(v, v, w);
+    return 0;
+}
+// exit-code: -6
+// kern-only: writing past the end is undefined behavior in C++
+
+//--- min-of-none.kn
+// [alg.min.max]/8
+import std;
+int32_t main() {
+    std::vector<int32_t> none;
+    std::println("{}", std::min(none));
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- clamp-crossed.kn
+// [alg.clamp]/2
+import std;
+int32_t main() {
+    std::println("{}", std::clamp(2, 3, 1));
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- nth-elsewhere.kn
+// [alg.nth.element]: a place in another vector.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {3, 1, 2};
+    std::nth_element(v, v.end() + 1);
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- errors.kn
+// [algorithms.requirements]: what is wrong is said at the call.
+import std;
+struct Plain {
+    int32_t v;
+};
+int32_t main() {
+    std::vector<Plain> p = {Plain{1}};
+    std::vector<int32_t> v = {2, 1};
+    const std::vector<int32_t> c = {2, 1};
+    std::vector<std::string> s;
+    std::copy(v, s); // expect-error: '*out = std::forward<T>(result)' is not valid
+    std::copy(v, std::back_inserter(s)); // expect-error: '*out = std::forward<T>(result)' is not valid
+    std::copy(v, c); // expect-error: cannot assign to a const object
+    std::copy(v, std::vector<int32_t>{{1, 2}}); // expect-error: neither side of '!range<O> || borrowed_range<O>' holds
+    std::transform(v, v, [](int32_t x) { return std::to_string(x); }); // expect-error: '*out = std::forward<T>(result)' is not valid
+    std::transform(v, v, [](const std::string& x) { return x; }); // expect-error: cannot pass a value of type 'int32_t' to a parameter of type 'std::string'
+    std::unique(p); // expect-error: 'a == b' is not valid
+    std::is_sorted(p); // expect-error: 'a < b' is not valid
+    std::min(p); // expect-error: 'a < b' is not valid
+    std::min(p[0], p[0]); // expect-error: 'a < b' is not valid
+    std::max(p, std::less{}); // expect-error: 'a < b' is not valid
+    std::clamp(3, 1, 2, 5); // expect-error: 'comp' is not a function
+    std::nth_element(p, p.begin()); // expect-error: 'a < b' is not valid
+    std::partial_sort(v, v.begin(), 3); // expect-error: 'f' is not a function
+    std::nth_element(v, c.begin()); // expect-error: cannot pass a value of type 'const int32_t*'
+    std::rotate(c, c.begin()); // expect-error: cannot assign to a const object
+    std::set_union(v, v, s); // expect-error: '*out = std::forward<T>(result)' is not valid
+    std::front_inserter(v); // expect-error: 'vector' has no member function 'push_front'
+    std::generate(v, [] { return 1.5; }); // expect-error: cannot assign a value of type 'double'
+    return 0;
+}
+
+//--- wrong-types.kn
+// [alg.min.max]: two types have no smaller one.
+import std;
+int32_t main() {
+    std::min(1, 2.0); // expect-error: template parameter 'T' of 'min' would be 'int32_t' for an earlier argument and 'double'
+    std::max(size_t(1), 2.5); // expect-error: template parameter 'T' of 'max' would be 'size_t' for an earlier argument and 'double'
+    return 0;
+}
+
+//--- other-names.kn
+// Names C++ has and Kern does not, and what to write.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1};
+    std::copy_n(v.begin(), 1, v.begin()); // expect-error: the algorithms take a range
+    std::partial_sum(v, v); // expect-error: write a loop
+    std::is_permutation(v, v); // expect-error: sort both and compare them
+    std::shuffle(v, 1); // expect-error: there are no random numbers in the library yet
+    std::remove_copy(v, v, 1); // expect-error: write 'std::copy_if' with the opposite condition
+    return 0;
+}
+// kern-only: they exist in C++
+
+//--- move-elements.kn
+// [alg.move]
+import std;
+int32_t main() {
+    std::vector<std::string> v = {"a"};
+    std::vector<std::string> w;
+    std::move(v, std::back_inserter(w)); // expect-error: write a loop: 'for (auto& x : v) w.push_back(std::move(x));'
+    return 0;
+}
+// kern-only: it exists in C++

@@ -2623,10 +2623,13 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
       return Fail(Call.NameLoc, Call.NameRange, Why);
     if (checkTemplateConstraint(T, Args, &Why))
       return true;
-    return Fail(Call.Loc, Call.Range,
-                "the constraint of '" + T->getName().str() +
-                    "' is not satisfied: " + Why,
-                /*NoteDecl=*/true);
+    Fail(Call.Loc, Call.Range,
+         "the constraint of '" + T->getName().str() +
+             "' is not satisfied: " + Why,
+         /*NoteDecl=*/true);
+    Failure.Reached =
+        RefusedAlone ? DeductionFailure::Kind : DeductionFailure::Constraint;
+    return false;
   };
   if (Complete && !Quiet)
     return Constrained();
@@ -2664,7 +2667,7 @@ bool Sema::findCallTemplateArgs(const TemplateDecl *T, const TemplateCall &Call,
              (Needed == 1 ? "" : "s") + ", but " + llvm::utostr(NumArgs) +
              (NumArgs == 1 ? " was" : " were") + " given",
          /*NoteDecl=*/true);
-    Failure.WrongCount = true;
+    Failure.Reached = DeductionFailure::Count;
     return false;
   }
   if (Complete && !Interior)
@@ -4220,13 +4223,17 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
         return true;
       if (isSatisfied(B->getRHS(), nullptr))
         return true;
+      RefusedAlone = false;
       if (Why)
         *Why = "neither side of '" + sourceText(B->getRange()) + "' holds";
       return false;
     }
   }
-  if (auto *R = dyn_cast<RequiresExpr>(Inner))
-    return checkRequirements(R, Why);
+  if (auto *R = dyn_cast<RequiresExpr>(Inner)) {
+    bool Holds = checkRequirements(R, Why);
+    RefusedAlone = false;
+    return Holds;
+  }
   // "(formattable<Args> && ...)": one element at a time, so that the
   // reason names the element that fails and what it fails, as clang does,
   // not only that the whole fold is false. Short-circuits like the fold.
@@ -4304,11 +4311,15 @@ bool Sema::isSatisfied(Expr *E, std::string *Why) {
                  Quiet.First;
         return false;
       }
-      return isConceptSatisfied(C, Args, Why);
+      bool Holds = isConceptSatisfied(C, Args, Why);
+      RefusedAlone = !Holds && Args.size() == 1;
+      return Holds;
     }
   }
 
-  return isTrue(E, Why);
+  bool Holds = isTrue(E, Why);
+  RefusedAlone = false;
+  return Holds;
 }
 
 bool Sema::isTrue(Expr *E, std::string *Why) {

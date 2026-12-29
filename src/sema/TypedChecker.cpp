@@ -859,6 +859,28 @@ hir::Expr *TypedChecker::toBool(const Operand &From) {
 // Calls
 //===----------------------------------------------------------------------===//
 
+/// Whether the last of these arguments would be passed for the place the
+/// call is at, "source_location at = source_location::current()", and is
+/// not one: a call with one argument too many.
+static bool passesPlace(const TemplateDecl *T, llvm::ArrayRef<Operand> Args) {
+  llvm::ArrayRef<ParamDecl *> Params =
+      cast<FunctionDecl>(T->getPattern())->getParams();
+  if (Args.empty() || Args.size() != Params.size() ||
+      !Params.back()->getDefaultArg())
+    return false;
+  // The parameters of a template have no types yet, only what is written.
+  const auto *Written = dyn_cast<NamedTypeRepr>(Params.back()->getTypeRepr());
+  if (!Written || Written->getName() != "source_location" ||
+      !(Written->getQualifier() == "std" ||
+        (Written->getQualifier().empty() &&
+         T->getModule()->getNamespace() == "std")))
+    return false;
+  QualType Type = Args.back().type();
+  return !Type || !Type.getNonReferenceType()->isRecord() ||
+         Type.getNonReferenceType()->getRecordDecl()->getQualifiedName() !=
+             "std::source_location";
+}
+
 bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
   if (C.Templates.empty() && C.ReversedTemplates.empty())
     return true;
@@ -892,6 +914,15 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
     Call.NameRange = At.NameRange;
     Call.Args = llvm::ArrayRef<Operand>(Args).drop_front(OnObject);
     Call.MarkerParams = C.Markers;
+    if (!Only && passesPlace(T, Call.Args)) {
+      size_t Given = Call.Args.size();
+      C.Refused.push_back({T, "'" + T->getName().str() + "' takes " +
+                                  std::to_string(Given - 1) +
+                                  (Given == 2 ? " argument" : " arguments") +
+                                  ", but " + std::to_string(Given) +
+                                  (Given == 1 ? " was" : " were") + " given"});
+      continue;
+    }
     llvm::SmallVector<TemplateArg, 2> Deduced;
     Sema::DeductionFailure Failure;
     if (!S.findCallTemplateArgs(T, Call, /*Quiet=*/!Only, Deduced, Failure)) {
@@ -907,9 +938,16 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
           S.note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
         return false;
       }
-      if (!Failure.WrongCount) {
+      if (Failure.Reached != Sema::DeductionFailure::Count) {
         ++C.NumMeant;
-        C.LastMeant = C.Refused.size();
+        if (Failure.Reached > C.Closest) {
+          C.Closest = Failure.Reached;
+          C.NumClosest = 0;
+        }
+        if (Failure.Reached == C.Closest) {
+          ++C.NumClosest;
+          C.LastClosest = C.Refused.size();
+        }
       }
       C.Refused.push_back({T, std::move(Failure.Message)});
       continue;

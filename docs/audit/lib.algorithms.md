@@ -10,6 +10,12 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 结果：31 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
 
+2026-12-29 补了常用算法和 `front_inserter`、`inserter`，例子在 `test/audit/lib-algorithms-more.kn`，31 个，Kern 和 clang 23 一致，或者标明了原因。其中 `random` 用 1500 组随机数据比较两边的结果。C++ 的写法要传 `w.begin()`、返回 `subrange`，对照时由 `test/audit/Inputs/whole-ranges.h` 换算，所以要多一个 `-I`：
+
+```bash
+python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23 -Itest/audit/Inputs" test/audit/lib-algorithms-more.kn
+```
+
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
 ## 审计中改的
@@ -49,11 +55,17 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - `output_iterator` 只要求 `*it = v`、`++it`、`*it++ = v`，不要求 `difference_type`。
 - 没有 `iterator_traits` 和迭代器的分类标签：要求直接写成能做什么。所以只能走一遍的迭代器和能重复走的区分不开，把前一种传给 `max_element` 不报错，结果不对。标准库里没有这种迭代器。
 
+- **结果可以直接写进一段范围**，`std::copy(v, w)`，装不下时停止（copy-over、no-room 四个）。C++ 只收 `w.begin()`，写出界是 UB。输出迭代器的写法也有，和 C++ 一样。
+- 写到别处的算法返回写完的位置；`unique`、`remove`、`partition`、`rotate`、`search`、`find_last` 给出一个位置，不是 `subrange`。
+- C++ 里是 UB 的这几种，程序停止并报出位置：空范围的 `min`/`max`/`minmax`、`clamp` 的下界大于上界、给 `nth_element` 这些的位置不在范围里（min-of-none、clamp-crossed、nth-elsewhere）。
+- `inserter` 也能用于 `unordered_set`，位置不起作用，和 C++ 一样。
+
 ## 比 C++ 弱的地方
 
-- 没有的算法很多，见下面。最常用的几个是 `transform`、`copy`、`unique`、`partition`、`nth_element`、`is_sorted`、`replace`、`rotate`、`clamp`、一段范围的 `min`/`max`、`adjacent_find`、`search`、`equal_range`、`set_union` 这一族、`iota`、`shuffle`（没有随机数）。
+- 没有的算法：`shuffle`、`sample`（库里没有随机数）、`move(v, out)`、`copy_backward`、`shift_left`/`shift_right`、`is_permutation`、`fold_right` 和 `fold_left_first`、`partial_sum`、`inclusive_scan` 这些前缀和、`gcd`/`lcm`/`midpoint`，以及带 `_copy`、`_n` 的版本。写了会报错，多数说明怎么写。
 - 没有视图和 `|`。
-- 没有 `front_inserter`、`inserter`。
+- `search` 逐个位置试，最坏是两边长度的乘积，没有 `boyer_moore_searcher`。
+- 裸指针当目标时（`std::copy(v, w.begin())`）写出界不检查。
 - `stable_sort` 排整数比 libc++ 慢一倍多，libc++ 用基数排序。
 - 传临时 `vector` 的报错说的是"不满足 `borrowed_range`"，没有直接说它是临时的。
 - `sort` 的比较对同样两个元素前后回答不一样时（用随机数打乱），仍然可能越界。
@@ -68,7 +80,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [iterator.primitives]、[iterator.range] | `next`、`distance`、`begin(v)` | 不做，报错说写什么 | other-names |
 | [reverse.iterators] | `reverse_iterator` | 同 | reverse-iterators、by-number |
 | [back.insert.iterator] | `back_inserter` | 同 | back-inserter |
-| [front.insert.iterator]、[insert.iterator] | | 无 | |
+| [front.insert.iterator]、[insert.iterator] | `front_inserter`、`inserter` | 同 | inserters |
 | [move.iterators]、[iterators.common]、[iterators.counted] | | 无 | |
 | [stream.iterators] | | 不适用，没有流 | |
 | [range.range]、[range.dangling] | `range`、`borrowed_range` | 同，`dangling` 是错误 | temporaries、temporaries-own、temporaries-gone |
@@ -87,7 +99,18 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [alg.reverse] | `reverse` | 同，没有返回值 | step-by-step |
 | [alg.sort]、[stable.sort] | `sort`、`stable_sort` | 同，没有返回值；比较不是次序时有保证 | sort-orders、sort-moves-only、sort-no-order |
 | [alg.lower.bound]、[alg.upper.bound]、[alg.binary.search] | | 异，要随机访问；比较一个方向就行 | bounds、bounds-one-way、step-by-step-search |
-| [alg.min.max] | 两个值的 `min`、`max`，`min_element`、`max_element` | 同，没有列表和范围的 `min`、`max` | ties |
+| [alg.min.max] | 两个值的 `min`、`max`，`min_element`、`max_element` | 同，没有列表的 `min`、`max` | ties |
 | [alg.heap.operations] | 堆 | 同，不返回迭代器 | by-number、`lib-queues.kn` |
-| 第 27 章其他的算法 | | 无 | |
+| [alg.copy]、[alg.transform] | `copy`、`copy_if`、`transform` | 异，也收一段范围 | copy-append、copy-over、transform、transform-unknown-length |
+| [alg.replace]、[alg.generate]、[numeric.ops.iota]、[alg.swap] | | 同，没有返回值 | replace |
+| [alg.unique]、[alg.remove] 的 `remove` | | 异，给出新的末尾 | remove-unique |
+| [alg.partitions] | | 异，给出后一半的开头 | partition |
+| [alg.rotate]、[alg.permutation.generators] | | 同 | rotate、permutations |
+| [alg.nth.element]、[partial.sort]、[is.sorted] | | 同 | nth-element、sorted-questions、moves-only |
+| [alg.min.max] 的范围、[alg.clamp] | `min`、`max`、`minmax`、`minmax_element`、`clamp` | 异，空的时候停止 | min-max、min-of-none、clamp-crossed |
+| [alg.search]、[alg.find.last]、[alg.find.first.of]、[alg.adjacent.find] | | 同 | search |
+| [mismatch]、[alg.starts.with]、[alg.ends.with]、[alg.lex.comparison] | | 同 | side-by-side |
+| [alg.merge]、[alg.set.operations]、[equal.range] | | 同 | sorted-sets、sets-stable |
+| 全部 | 随机数据、编译期 | 同 | random、at-compile-time |
+| [alg.move]、[alg.random.sample]、[alg.random.shuffle]、[alg.shift]、[alg.is.permutation]、[numeric.ops] 其他的 | | 无 | move-elements、other-names |
 | [range.cmp]、[func.identity] | `less`、`greater`、`equal_to`、`identity` | 同，其他的写 lambda | function-objects |

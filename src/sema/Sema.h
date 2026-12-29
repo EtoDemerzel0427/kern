@@ -275,6 +275,9 @@ private:
   llvm::SmallVector<OpenConstraint, 4> OpenConstraints;
   /// One of them was asked about again, until the outermost is done.
   bool ConstraintLedToItself = false;
+  /// Whether the constraint that failed last asked for a concept of one
+  /// type alone, "range<R>".
+  bool RefusedAlone = false;
   /// The classes whose special members are being worked out, up to where
   /// the requires clauses on them have been checked, and the one among them
   /// that was asked about in the middle of that. Such a question has no
@@ -1685,8 +1688,19 @@ private:
     bool NoteDecl = false;
     /// An error was reported already.
     bool Reported = false;
-    /// It takes more or fewer arguments, whatever they are.
-    bool WrongCount = false;
+    /// How far it got. The further, the more likely it is what was meant.
+    enum Stage : uint8_t {
+      /// It takes more or fewer arguments, whatever they are.
+      Count,
+      /// One of the arguments is no such thing as it takes: "'int32_t' does
+      /// not satisfy 'range'".
+      Kind,
+      /// Its template arguments cannot be worked out from these.
+      Deduction,
+      /// They do not go together as its constraint says.
+      Constraint,
+    };
+    Stage Reached = Deduction;
   };
   /// The template arguments of "f(a, b)" or "f<T>(a, b)": what is written,
   /// and the rest from the types of the arguments, which have been

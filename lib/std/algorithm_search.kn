@@ -1,0 +1,605 @@
+// More questions about the elements of a range, in the style of
+// algorithm.kn: whether they are sorted, where one range is in another,
+// which range comes first, the smallest and the largest value.
+//
+// What gives back a place gives one iterator, where C++'s std::ranges
+// often gives a subrange: "search" and "find_last" the place where it
+// starts, "mismatch" the two places as a pair.
+
+/// C compares an element of A, seen through PA, with one of B, seen
+/// through PB, whichever of them comes first.
+template <typename C, typename A, typename B, typename PA, typename PB>
+concept orders_both_ = pairs_up_<C, A, B, PA, PB> && pairs_up_<C, B, A, PB, PA>;
+
+//===--- Neighbors -----------------------------------------------------===//
+
+/// The first element for which pred(it, the next one) holds, or end().
+export template <typename R, typename F, typename P>
+    requires borrowed_range<R> && relation_on_<F, R, P>
+constexpr auto adjacent_find(R&& r, F pred, P proj) {
+    auto it = r.begin();
+    auto end = r.end();
+    if (!(it != end)) {
+        return it;
+    }
+    auto next = it;
+    for (++next; next != end; ++next) {
+        if (pred(proj(*it), proj(*next))) {
+            return it;
+        }
+        it = next;
+    }
+    return next;
+}
+export template <typename R, typename F>
+    requires borrowed_range<R> && relation_on_<F, R, identity>
+constexpr auto adjacent_find(R&& r, F pred) {
+    return std::adjacent_find(r, std::move(pred), identity{});
+}
+/// The first of two equal elements next to each other.
+export template <typename R>
+    requires borrowed_range<R> && relation_on_<equal_to, R, identity>
+constexpr auto adjacent_find(R&& r) {
+    return std::adjacent_find(r, equal_to{}, identity{});
+}
+
+/// The first element that is before the one in front of it, or end().
+export template <typename R, typename C, typename P>
+    requires borrowed_range<R> && relation_on_<C, R, P>
+constexpr auto is_sorted_until(R&& r, C comp, P proj) {
+    auto it = r.begin();
+    auto end = r.end();
+    if (!(it != end)) {
+        return it;
+    }
+    auto before = it;
+    for (++it; it != end; ++it) {
+        if (comp(proj(*it), proj(*before))) {
+            break;
+        }
+        before = it;
+    }
+    return it;
+}
+export template <typename R, typename C>
+    requires borrowed_range<R> && relation_on_<C, R, identity>
+constexpr auto is_sorted_until(R&& r, C comp) {
+    return std::is_sorted_until(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires borrowed_range<R> && relation_on_<less, R, identity>
+constexpr auto is_sorted_until(R&& r) {
+    return std::is_sorted_until(r, less{}, identity{});
+}
+
+/// Whether no element is before the one in front of it.
+export template <typename R, typename C, typename P>
+    requires range<R> && relation_on_<C, R, P>
+constexpr bool is_sorted(R&& r, C comp, P proj) {
+    auto end = r.end();
+    return !(std::is_sorted_until(r, std::move(comp), std::move(proj)) != end);
+}
+export template <typename R, typename C>
+    requires range<R> && relation_on_<C, R, identity>
+constexpr bool is_sorted(R&& r, C comp) {
+    return std::is_sorted(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires range<R> && relation_on_<less, R, identity>
+constexpr bool is_sorted(R&& r) {
+    return std::is_sorted(r, less{}, identity{});
+}
+
+//===--- Finding -------------------------------------------------------===//
+
+/// The last element pred holds for, or end().
+export template <typename R, typename F, typename P>
+    requires borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto find_last_if(R&& r, F pred, P proj) {
+    auto first = r.begin();
+    auto end = r.end();
+    if constexpr (goes_back_<R> && std::is_same_v<decltype(first), decltype(end)>) {
+        for (auto it = end; it != first;) {
+            --it;
+            if (pred(proj(*it))) {
+                return it;
+            }
+        }
+        return end;
+    } else {
+        auto found = first;
+        bool any = false;
+        for (; first != end; ++first) {
+            if (pred(proj(*first))) {
+                found = first;
+                any = true;
+            }
+        }
+        return any ? found : first;
+    }
+}
+export template <typename R, typename F>
+    requires borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto find_last_if(R&& r, F pred) {
+    return std::find_last_if(r, std::move(pred), identity{});
+}
+
+/// The last element equal to value, or end().
+export template <typename R, typename T, typename P>
+    requires borrowed_range<R> && holds_equal_<R, T, P>
+constexpr auto find_last(R&& r, const T& value, P proj) {
+    return std::find_last_if(
+        r, [&](auto&& x) -> bool { return proj(x) == value; }, identity{});
+}
+export template <typename R, typename T>
+    requires borrowed_range<R> && holds_equal_<R, T, identity>
+constexpr auto find_last(R&& r, const T& value) {
+    return std::find_last(r, value, identity{});
+}
+
+/// The first element of r that is equal to one of those of any, or end().
+export template <typename R, typename S, typename F, typename PR, typename PS>
+    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+constexpr auto find_first_of(R&& r, S&& any, F pred, PR proj_r, PS proj_any) {
+    auto it = r.begin();
+    auto end = r.end();
+    for (; it != end; ++it) {
+        for (auto&& x : any) {
+            if (pred(proj_r(*it), proj_any(x))) {
+                return it;
+            }
+        }
+    }
+    return it;
+}
+export template <typename R, typename S, typename F>
+    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+constexpr auto find_first_of(R&& r, S&& any, F pred) {
+    return std::find_first_of(r, any, std::move(pred), identity{}, identity{});
+}
+export template <typename R, typename S>
+    requires borrowed_range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+constexpr auto find_first_of(R&& r, S&& any) {
+    return std::find_first_of(r, any, equal_to{}, identity{}, identity{});
+}
+
+/// Where the elements of what are in r, one after the other: the first
+/// such place, or end(). An empty one is at the beginning. It tries every
+/// place, so up to size times size comparisons; to look for text in a
+/// string, "s.find(text)" is faster.
+export template <typename R, typename S, typename F, typename PR, typename PS>
+    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+constexpr auto search(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
+    auto start = r.begin();
+    auto end = r.end();
+    auto what_end = what.end();
+    for (;; ++start) {
+        auto it = start;
+        auto w = what.begin();
+        while (true) {
+            if (!(w != what_end)) {
+                return start;
+            }
+            if (!(it != end)) {
+                return it;
+            }
+            if (!pred(proj_r(*it), proj_what(*w))) {
+                break;
+            }
+            ++it;
+            ++w;
+        }
+    }
+}
+export template <typename R, typename S, typename F>
+    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+constexpr auto search(R&& r, S&& what, F pred) {
+    return std::search(r, what, std::move(pred), identity{}, identity{});
+}
+export template <typename R, typename S>
+    requires borrowed_range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+constexpr auto search(R&& r, S&& what) {
+    return std::search(r, what, equal_to{}, identity{}, identity{});
+}
+
+/// Whether search finds something.
+export template <typename R, typename S, typename F, typename PR, typename PS>
+    requires range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+constexpr bool contains_subrange(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
+    if (!(what.begin() != what.end())) {
+        return true;
+    }
+    auto end = r.end();
+    return std::search(r, what, std::move(pred), std::move(proj_r), std::move(proj_what)) != end;
+}
+export template <typename R, typename S, typename F>
+    requires range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+constexpr bool contains_subrange(R&& r, S&& what, F pred) {
+    return std::contains_subrange(r, what, std::move(pred), identity{}, identity{});
+}
+export template <typename R, typename S>
+    requires range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+constexpr bool contains_subrange(R&& r, S&& what) {
+    return std::contains_subrange(r, what, equal_to{}, identity{}, identity{});
+}
+
+//===--- Two ranges side by side ---------------------------------------===//
+
+/// The first places where the two differ, one of them end() if that range
+/// is the beginning of the other: "auto [i, j] = std::mismatch(a, b);".
+export template <typename A, typename B, typename F, typename PA, typename PB>
+    requires borrowed_range<A> && borrowed_range<B> && pairs_up_<F, A, B, PA, PB>
+constexpr auto mismatch(A&& a, B&& b, F pred, PA proj_a, PB proj_b) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    while (i != a_end && j != b_end && pred(proj_a(*i), proj_b(*j))) {
+        ++i;
+        ++j;
+    }
+    return pair<decltype(i), decltype(j)>{i, j};
+}
+export template <typename A, typename B, typename F>
+    requires borrowed_range<A> && borrowed_range<B> && pairs_up_<F, A, B, identity, identity>
+constexpr auto mismatch(A&& a, B&& b, F pred) {
+    return std::mismatch(a, b, std::move(pred), identity{}, identity{});
+}
+export template <typename A, typename B>
+    requires borrowed_range<A> && borrowed_range<B> &&
+        pairs_up_<equal_to, A, B, identity, identity>
+constexpr auto mismatch(A&& a, B&& b) {
+    return std::mismatch(a, b, equal_to{}, identity{}, identity{});
+}
+
+/// Whether r begins with the elements of what.
+export template <typename R, typename S, typename F, typename PR, typename PS>
+    requires range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+constexpr bool starts_with(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
+    if constexpr (counted_range_<R> && counted_range_<S>) {
+        if (length_of_range_(what) > length_of_range_(r)) {
+            return false;
+        }
+    }
+    auto end = what.end();
+    return !(std::mismatch(r, what, std::move(pred), std::move(proj_r), std::move(proj_what)).second != end);
+}
+export template <typename R, typename S, typename F>
+    requires range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+constexpr bool starts_with(R&& r, S&& what, F pred) {
+    return std::starts_with(r, what, std::move(pred), identity{}, identity{});
+}
+export template <typename R, typename S>
+    requires range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+constexpr bool starts_with(R&& r, S&& what) {
+    return std::starts_with(r, what, equal_to{}, identity{}, identity{});
+}
+
+/// How many elements r has, counting them if it does not know.
+template <typename R>
+constexpr size_t count_elements_(R& r) {
+    if constexpr (counted_range_<R>) {
+        return length_of_range_(r);
+    } else {
+        size_t n = 0;
+        auto end = r.end();
+        for (auto it = r.begin(); it != end; ++it) {
+            ++n;
+        }
+        return n;
+    }
+}
+
+/// Whether r ends with the elements of what.
+export template <typename R, typename S, typename F, typename PR, typename PS>
+    requires range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+constexpr bool ends_with(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
+    size_t n = count_elements_(r);
+    size_t m = count_elements_(what);
+    if (m > n) {
+        return false;
+    }
+    auto it = r.begin();
+    if constexpr (random_access_range<R>) {
+        it = it + ptrdiff_t(n - m);
+    } else {
+        for (size_t i = m; i < n; ++i) {
+            ++it;
+        }
+    }
+    for (auto&& x : what) {
+        if (!pred(proj_r(*it), proj_what(x))) {
+            return false;
+        }
+        ++it;
+    }
+    return true;
+}
+export template <typename R, typename S, typename F>
+    requires range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+constexpr bool ends_with(R&& r, S&& what, F pred) {
+    return std::ends_with(r, what, std::move(pred), identity{}, identity{});
+}
+export template <typename R, typename S>
+    requires range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+constexpr bool ends_with(R&& r, S&& what) {
+    return std::ends_with(r, what, equal_to{}, identity{}, identity{});
+}
+
+/// Whether a comes before b as words do in a dictionary: at the first
+/// place where they differ, or because a is the beginning of b.
+export template <typename A, typename B, typename C, typename PA, typename PB>
+    requires range<A> && range<B> && orders_both_<C, A, B, PA, PB>
+constexpr bool lexicographical_compare(A&& a, B&& b, C comp, PA proj_a, PB proj_b) {
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    for (; i != a_end && j != b_end; ++i) {
+        if (comp(proj_a(*i), proj_b(*j))) {
+            return true;
+        }
+        if (comp(proj_b(*j), proj_a(*i))) {
+            return false;
+        }
+        ++j;
+    }
+    return !(i != a_end) && j != b_end;
+}
+export template <typename A, typename B, typename C>
+    requires range<A> && range<B> && orders_both_<C, A, B, identity, identity>
+constexpr bool lexicographical_compare(A&& a, B&& b, C comp) {
+    return std::lexicographical_compare(a, b, std::move(comp), identity{}, identity{});
+}
+export template <typename A, typename B>
+    requires range<A> && range<B> && orders_both_<less, A, B, identity, identity>
+constexpr bool lexicographical_compare(A&& a, B&& b) {
+    return std::lexicographical_compare(a, b, less{}, identity{}, identity{});
+}
+
+//===--- Two groups ----------------------------------------------------===//
+
+/// Whether the elements pred holds for are all in front of the others.
+export template <typename R, typename F, typename P>
+    requires range<R> && predicate_on_<F, R, P>
+constexpr bool is_partitioned(R&& r, F pred, P proj) {
+    bool behind = false;
+    for (auto&& x : r) {
+        if (!pred(proj(x))) {
+            behind = true;
+        } else if (behind) {
+            return false;
+        }
+    }
+    return true;
+}
+export template <typename R, typename F>
+    requires range<R> && predicate_on_<F, R, identity>
+constexpr bool is_partitioned(R&& r, F pred) {
+    return std::is_partitioned(r, std::move(pred), identity{});
+}
+
+/// The first element pred does not hold for, where those it holds for are
+/// all in front: found by halving.
+export template <typename R, typename F, typename P>
+    requires random_access_range<R> && borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto partition_point(R&& r, F pred, P proj) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    // What pred costs is not known, so it is not taken for a quick one.
+    return first + ptrdiff_t(halve<void>(
+                       first, n, [&](auto&& e) -> bool { return pred(proj(e)); }));
+}
+export template <typename R, typename F>
+    requires random_access_range<R> && borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto partition_point(R&& r, F pred) {
+    return std::partition_point(r, std::move(pred), identity{});
+}
+
+//===--- The smallest and the largest ----------------------------------===//
+
+/// "std::min: the range is empty"
+[[noreturn]] constexpr void fail_range_(const char* function, const char* what,
+                                        source_location where) {
+    message text{};
+    size_t n = append(text, 0, function);
+    n = append(text, n, c": ");
+    n = append(text, n, what);
+    n = append(text, n, c"\n");
+    fail(text.data(), n, where);
+}
+
+/// The elements of R can be copied out of it.
+template <typename R>
+concept copied_from_ = range<R> && requires(R& r) {
+    { *r.begin() } -> std::convertible_to<remove_cvref_t<decltype(*r.begin())>>;
+};
+
+/// Cheaper to copy than to remember where it is: LLVM compares many at a
+/// time then.
+template <typename T>
+constexpr bool is_small_value_ = std::is_trivially_copyable_v<T> && sizeof(T) <= 16;
+
+/// The value of the smallest element, the first one of several. An empty
+/// range has none and stops the program; "std::min_element" does not.
+export template <typename R, typename C, typename P>
+    requires copied_from_<R> && relation_on_<C, R, P>
+constexpr auto min(R&& r, C comp, P proj, source_location at = source_location::current()) {
+    if (!(r.begin() != r.end())) {
+        fail_range_(c"std::min", c"the range is empty", at);
+    }
+    using T = remove_cvref_t<decltype(*r.begin())>;
+    if constexpr (is_small_value_<T>) {
+        T best = *r.begin();
+        for (auto&& x : r) {
+            if (comp(proj(x), proj(best))) {
+                best = x;
+            }
+        }
+        return best;
+    } else {
+        return T(*std::min_element(r, std::move(comp), std::move(proj)));
+    }
+}
+export template <typename R, typename C>
+    requires copied_from_<R> && relation_on_<C, R, identity>
+constexpr auto min(R&& r, C comp, source_location at = source_location::current()) {
+    return std::min(r, std::move(comp), identity{}, at);
+}
+export template <typename R>
+    requires copied_from_<R> && relation_on_<less, R, identity>
+constexpr auto min(R&& r, source_location at = source_location::current()) {
+    return std::min(r, less{}, identity{}, at);
+}
+
+/// The same with the largest.
+export template <typename R, typename C, typename P>
+    requires copied_from_<R> && relation_on_<C, R, P>
+constexpr auto max(R&& r, C comp, P proj, source_location at = source_location::current()) {
+    if (!(r.begin() != r.end())) {
+        fail_range_(c"std::max", c"the range is empty", at);
+    }
+    using T = remove_cvref_t<decltype(*r.begin())>;
+    if constexpr (is_small_value_<T>) {
+        T best = *r.begin();
+        for (auto&& x : r) {
+            if (comp(proj(best), proj(x))) {
+                best = x;
+            }
+        }
+        return best;
+    } else {
+        return T(*std::max_element(r, std::move(comp), std::move(proj)));
+    }
+}
+export template <typename R, typename C>
+    requires copied_from_<R> && relation_on_<C, R, identity>
+constexpr auto max(R&& r, C comp, source_location at = source_location::current()) {
+    return std::max(r, std::move(comp), identity{}, at);
+}
+export template <typename R>
+    requires copied_from_<R> && relation_on_<less, R, identity>
+constexpr auto max(R&& r, source_location at = source_location::current()) {
+    return std::max(r, less{}, identity{}, at);
+}
+
+/// What minmax and minmax_element give: "auto [low, high] = ...".
+export template <typename T>
+struct min_max_result {
+    T min;
+    T max;
+};
+
+/// The first of the smallest elements and the last of the largest, in one
+/// go with three comparisons for two elements. Both are end() if there are
+/// none.
+export template <typename R, typename C, typename P>
+    requires borrowed_range<R> && relation_on_<C, R, P>
+constexpr auto minmax_element(R&& r, C comp, P proj) {
+    auto it = r.begin();
+    auto end = r.end();
+    auto low = it;
+    auto high = it;
+    if (it != end) {
+        ++it;
+    }
+    while (it != end) {
+        auto a = it;
+        ++it;
+        if (!(it != end)) {
+            if (comp(proj(*a), proj(*low))) {
+                low = a;
+            } else if (!comp(proj(*a), proj(*high))) {
+                high = a;
+            }
+            break;
+        }
+        // The smaller one can only be the smallest, the other the largest.
+        if (comp(proj(*it), proj(*a))) {
+            if (comp(proj(*it), proj(*low))) {
+                low = it;
+            }
+            if (!comp(proj(*a), proj(*high))) {
+                high = a;
+            }
+        } else {
+            if (comp(proj(*a), proj(*low))) {
+                low = a;
+            }
+            if (!comp(proj(*it), proj(*high))) {
+                high = it;
+            }
+        }
+        ++it;
+    }
+    return min_max_result<decltype(low)>{low, high};
+}
+export template <typename R, typename C>
+    requires borrowed_range<R> && relation_on_<C, R, identity>
+constexpr auto minmax_element(R&& r, C comp) {
+    return std::minmax_element(r, std::move(comp), identity{});
+}
+export template <typename R>
+    requires borrowed_range<R> && relation_on_<less, R, identity>
+constexpr auto minmax_element(R&& r) {
+    return std::minmax_element(r, less{}, identity{});
+}
+
+/// The values of the two. An empty range stops the program.
+export template <typename R, typename C, typename P>
+    requires copied_from_<R> && relation_on_<C, R, P>
+constexpr auto minmax(R&& r, C comp, P proj, source_location at = source_location::current()) {
+    if (!(r.begin() != r.end())) {
+        fail_range_(c"std::minmax", c"the range is empty", at);
+    }
+    using T = remove_cvref_t<decltype(*r.begin())>;
+    if constexpr (compares_fast<T>) {
+        T low = *r.begin();
+        T high = low;
+        for (auto&& x : r) {
+            low = comp(proj(x), proj(low)) ? T(x) : low;
+            high = comp(proj(x), proj(high)) ? high : T(x);
+        }
+        return min_max_result<T>{low, high};
+    } else {
+        auto places = std::minmax_element(r, std::move(comp), std::move(proj));
+        return min_max_result<T>{*places.min, *places.max};
+    }
+}
+export template <typename R, typename C>
+    requires copied_from_<R> && relation_on_<C, R, identity>
+constexpr auto minmax(R&& r, C comp, source_location at = source_location::current()) {
+    return std::minmax(r, std::move(comp), identity{}, at);
+}
+export template <typename R>
+    requires copied_from_<R> && relation_on_<less, R, identity>
+constexpr auto minmax(R&& r, source_location at = source_location::current()) {
+    return std::minmax(r, less{}, identity{}, at);
+}
+
+/// What C says of two Ts seen through P.
+template <typename C, typename T, typename P>
+concept orders_seen_ = requires(const T& a, C& comp, P& proj) {
+    { comp(proj(a), proj(a)) } -> std::convertible_to<bool>;
+};
+
+/// value, or the end of low to high it is beyond. A low that is after high
+/// stops the program.
+export template <typename T, typename C, typename P> requires orders_seen_<C, T, P>
+constexpr const T& clamp(const T& value, const T& low, const T& high, C comp, P proj,
+                         source_location at = source_location::current()) {
+    if (comp(proj(high), proj(low))) {
+        fail_range_(c"std::clamp", c"the lower end is above the upper one", at);
+    }
+    return comp(proj(value), proj(low)) ? low : comp(proj(high), proj(value)) ? high : value;
+}
+export template <typename T, typename C> requires orders_seen_<C, T, identity>
+constexpr const T& clamp(const T& value, const T& low, const T& high, C comp,
+                         source_location at = source_location::current()) {
+    return std::clamp(value, low, high, std::move(comp), identity{}, at);
+}
+export template <typename T> requires orders_seen_<less, T, identity>
+constexpr const T& clamp(const T& value, const T& low, const T& high,
+                         source_location at = source_location::current()) {
+    return std::clamp(value, low, high, less{}, identity{}, at);
+}

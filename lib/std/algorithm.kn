@@ -637,7 +637,7 @@ constexpr void reverse(R&& r) {
 /// then is whatever was moved out of them. "std::erase_if" uses it.
 export template <typename R, typename F, typename P>
     requires movable_within_<R> && borrowed_range<R> && predicate_on_<F, R, P>
-constexpr auto remove_if(R&& r, F pred, P proj) {
+[[nodiscard]] constexpr auto remove_if(R&& r, F pred, P proj) {
     auto out = std::find_if(r, pred, proj);
     auto end = r.end();
     if (!(out != end)) {
@@ -654,7 +654,7 @@ constexpr auto remove_if(R&& r, F pred, P proj) {
 }
 export template <typename R, typename F>
     requires movable_within_<R> && borrowed_range<R> && predicate_on_<F, R, identity>
-constexpr auto remove_if(R&& r, F pred) {
+[[nodiscard]] constexpr auto remove_if(R&& r, F pred) {
     return std::remove_if(r, std::move(pred), identity{});
 }
 
@@ -1161,6 +1161,51 @@ constexpr I partition_left_(I begin, I end, L& less) {
     return pivot_pos;
 }
 
+/// Puts the median of three elements at begin, or for many the median of
+/// three such medians.
+template <typename I, typename L>
+constexpr void choose_pivot_(I begin, I end, L& less) {
+    size_t size = size_t(end - begin);
+    size_t half = size / 2;
+    if (size > 128) {
+        sort3_(begin, begin + ptrdiff_t(half), end - 1, less);
+        sort3_(begin + 1, begin + ptrdiff_t(half - 1), end - 2, less);
+        sort3_(begin + 2, begin + ptrdiff_t(half + 1), end - 3, less);
+        sort3_(begin + ptrdiff_t(half - 1), begin + ptrdiff_t(half), begin + ptrdiff_t(half + 1), less);
+        std::swap(*begin, *(begin + ptrdiff_t(half)));
+    } else {
+        sort3_(begin + ptrdiff_t(half), begin, end - 1, less);
+    }
+}
+
+/// Swaps a few elements on each side of a pivot that split its part badly,
+/// so that whatever pattern led to that is gone.
+template <typename I>
+constexpr void break_pattern_(I begin, I pivot_pos, I end) {
+    size_t l_size = size_t(pivot_pos - begin);
+    size_t r_size = size_t(end - (pivot_pos + 1));
+    if (l_size >= 24) {
+        std::swap(*begin, *(begin + ptrdiff_t(l_size / 4)));
+        std::swap(*(pivot_pos - 1), *(pivot_pos - ptrdiff_t(l_size / 4)));
+        if (l_size > 128) {
+            std::swap(*(begin + 1), *(begin + ptrdiff_t(l_size / 4 + 1)));
+            std::swap(*(begin + 2), *(begin + ptrdiff_t(l_size / 4 + 2)));
+            std::swap(*(pivot_pos - 2), *(pivot_pos - ptrdiff_t(l_size / 4 + 1)));
+            std::swap(*(pivot_pos - 3), *(pivot_pos - ptrdiff_t(l_size / 4 + 2)));
+        }
+    }
+    if (r_size >= 24) {
+        std::swap(*(pivot_pos + 1), *(pivot_pos + ptrdiff_t(1 + r_size / 4)));
+        std::swap(*(end - 1), *(end - ptrdiff_t(r_size / 4)));
+        if (r_size > 128) {
+            std::swap(*(pivot_pos + 2), *(pivot_pos + ptrdiff_t(2 + r_size / 4)));
+            std::swap(*(pivot_pos + 3), *(pivot_pos + ptrdiff_t(3 + r_size / 4)));
+            std::swap(*(end - 2), *(end - ptrdiff_t(1 + r_size / 4)));
+            std::swap(*(end - 3), *(end - ptrdiff_t(2 + r_size / 4)));
+        }
+    }
+}
+
 template <bool Branchless, typename I, typename L>
 constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmost) {
     while (true) {
@@ -1171,17 +1216,7 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
             return;
         }
 
-        // The pivot goes to *begin.
-        size_t half = size / 2;
-        if (size > 128) {
-            sort3_(begin, begin + ptrdiff_t(half), end - 1, less);
-            sort3_(begin + 1, begin + ptrdiff_t(half - 1), end - 2, less);
-            sort3_(begin + 2, begin + ptrdiff_t(half + 1), end - 3, less);
-            sort3_(begin + ptrdiff_t(half - 1), begin + ptrdiff_t(half), begin + ptrdiff_t(half + 1), less);
-            std::swap(*begin, *(begin + ptrdiff_t(half)));
-        } else {
-            sort3_(begin + ptrdiff_t(half), begin, end - 1, less);
-        }
+        choose_pivot_(begin, end, less);
 
         // Equal to the element before the part, which is not after any of
         // its elements: all those equal to it go left, and are done.
@@ -1208,26 +1243,7 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
                 heap_sort_(begin, size, less, same);
                 return;
             }
-            if (l_size >= 24) {
-                std::swap(*begin, *(begin + ptrdiff_t(l_size / 4)));
-                std::swap(*(pivot_pos - 1), *(pivot_pos - ptrdiff_t(l_size / 4)));
-                if (l_size > 128) {
-                    std::swap(*(begin + 1), *(begin + ptrdiff_t(l_size / 4 + 1)));
-                    std::swap(*(begin + 2), *(begin + ptrdiff_t(l_size / 4 + 2)));
-                    std::swap(*(pivot_pos - 2), *(pivot_pos - ptrdiff_t(l_size / 4 + 1)));
-                    std::swap(*(pivot_pos - 3), *(pivot_pos - ptrdiff_t(l_size / 4 + 2)));
-                }
-            }
-            if (r_size >= 24) {
-                std::swap(*(pivot_pos + 1), *(pivot_pos + ptrdiff_t(1 + r_size / 4)));
-                std::swap(*(end - 1), *(end - ptrdiff_t(r_size / 4)));
-                if (r_size > 128) {
-                    std::swap(*(pivot_pos + 2), *(pivot_pos + ptrdiff_t(2 + r_size / 4)));
-                    std::swap(*(pivot_pos + 3), *(pivot_pos + ptrdiff_t(3 + r_size / 4)));
-                    std::swap(*(end - 2), *(end - ptrdiff_t(1 + r_size / 4)));
-                    std::swap(*(end - 3), *(end - ptrdiff_t(2 + r_size / 4)));
-                }
-            }
+            break_pattern_(begin, pivot_pos, end);
         } else if (already && partial_insertion_sort_(begin, pivot_pos, less) &&
                    partial_insertion_sort_(pivot_pos + 1, end, less)) {
             // Nothing moved and both sides were nearly sorted: done.
@@ -1241,6 +1257,26 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
     }
 }
 
+/// How many bad splits a range of n elements may have, log2(n), before a
+/// heap takes over.
+constexpr size_t bad_splits_allowed_(size_t n) {
+    size_t allowed = 0;
+    for (; n > 1; n /= 2) {
+        ++allowed;
+    }
+    return allowed;
+}
+
+/// Whether to partition without branches: only where a comparison is cheap
+/// and has no effects, the default one on elements that are plain bytes,
+/// as in libc++.
+template <typename T, typename C, typename P>
+constexpr bool sorts_without_branches_ = std::is_trivially_copyable_v<T> &&
+    std::is_same_v<C, less> && std::is_same_v<P, identity>;
+template <typename R, typename C, typename P>
+constexpr bool without_branches_ =
+    sorts_without_branches_<remove_cvref_t<decltype(*declval<R&>().begin())>, C, P>;
+
 template <typename I, typename C, typename P>
 constexpr void sort_(I first, size_t n, C& comp, P& proj) {
     using T = remove_cvref_t<decltype(*first)>;
@@ -1250,19 +1286,8 @@ constexpr void sort_(I first, size_t n, C& comp, P& proj) {
     auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
         return comp(proj(a), proj(b));
     };
-    size_t bad_allowed = 0;
-    for (size_t k = n; k > 1; k /= 2) {
-        ++bad_allowed;
-    }
-    // Without branches only where a comparison is cheap and has no
-    // effects: the default one on elements that are plain bytes, as in
-    // libc++.
-    if constexpr (std::is_trivially_copyable_v<T> && std::is_same_v<C, less> &&
-                  std::is_same_v<P, identity>) {
-        pdqsort_<true>(first, first + ptrdiff_t(n), before, bad_allowed, true);
-    } else {
-        pdqsort_<false>(first, first + ptrdiff_t(n), before, bad_allowed, true);
-    }
+    pdqsort_<sorts_without_branches_<T, C, P>>(first, first + ptrdiff_t(n), before,
+                                               bad_splits_allowed_(n), true);
 }
 
 /// Sorts the elements; equivalent ones end up in no particular order.
@@ -1281,6 +1306,141 @@ export template <typename R>
     requires permutable_<R> && relation_on_<less, R, identity>
 constexpr void sort(R&& r) {
     std::sort(r, less{}, identity{});
+}
+
+//===--- The first few, or the one in the middle -----------------------===//
+
+/// Puts the element at nth that is there in sorted order, none of those in
+/// front of it after it and none behind it before it. Quickselect: the
+/// partitions of pdqsort, going on in one of the two parts only. After
+/// log2(n) bad splits what is left is sorted with a heap.
+template <bool Branchless, typename I, typename L>
+constexpr void select_(I begin, I nth, I end, L& less, size_t bad_allowed) {
+    bool leftmost = true;
+    while (true) {
+        size_t size = size_t(end - begin);
+        if (size < 24) {
+            identity same;
+            insertion_sort_(begin, size, less, same);
+            return;
+        }
+        choose_pivot_(begin, end, less);
+        if (!leftmost && !less(*(begin - 1), *begin)) {
+            I last = partition_left_(begin, end, less);
+            if (nth <= last) {
+                return; // among those equal to the pivot
+            }
+            begin = last + 1;
+            continue;
+        }
+        bool already = false;
+        I pivot_pos = begin;
+        if constexpr (Branchless) {
+            pivot_pos = partition_right_branchless_(begin, end, less, already);
+        } else {
+            pivot_pos = partition_right_(begin, end, less, already);
+        }
+        size_t l_size = size_t(pivot_pos - begin);
+        size_t r_size = size_t(end - (pivot_pos + 1));
+        if (l_size < size / 8 || r_size < size / 8) {
+            --bad_allowed;
+            if (bad_allowed == 0) {
+                identity same;
+                heap_sort_(begin, size, less, same);
+                return;
+            }
+            break_pattern_(begin, pivot_pos, end);
+        }
+        if (nth == pivot_pos) {
+            return;
+        }
+        if (nth < pivot_pos) {
+            end = pivot_pos;
+        } else {
+            begin = pivot_pos + 1;
+            leftmost = false;
+        }
+    }
+}
+
+/// Puts the element at nth that would be there if the range were sorted,
+/// with none in front of it that is after it and none behind it that is
+/// before it, in O(n): "std::nth_element(v, v.begin() + v.size() / 2)" and
+/// the median is there. If nth is end() nothing happens.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void nth_element(R&& r, place_in_range_<R> nth, C comp, P proj,
+                           source_location at = source_location::current()) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    if (place_in_(first, nth, n, c"std::nth_element", at) == n) {
+        return;
+    }
+    auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
+        return comp(proj(a), proj(b));
+    };
+    select_<without_branches_<R, C, P>>(first, nth, first + ptrdiff_t(n), before,
+                                        bad_splits_allowed_(n));
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void nth_element(R&& r, place_in_range_<R> nth, C comp,
+                           source_location at = source_location::current()) {
+    std::nth_element(r, nth, std::move(comp), identity{}, at);
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void nth_element(R&& r, place_in_range_<R> nth,
+                           source_location at = source_location::current()) {
+    std::nth_element(r, nth, less{}, identity{}, at);
+}
+
+/// Sorts the range as far as middle; the rest is in no particular order
+/// behind that: "std::partial_sort(v, v.begin() + 10)" for the ten smallest.
+export template <typename R, typename C, typename P>
+    requires permutable_<R> && relation_on_<C, R, P>
+constexpr void partial_sort(R&& r, place_in_range_<R> middle, C comp, P proj,
+                            source_location at = source_location::current()) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    size_t wanted = place_in_(first, middle, n, c"std::partial_sort", at);
+    if (wanted == 0) {
+        return;
+    }
+    if (wanted > n / 32) {
+        // Many of them: put them in front, and sort those.
+        if (wanted < n) {
+            auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
+                return comp(proj(a), proj(b));
+            };
+            select_<without_branches_<R, C, P>>(first, middle, first + ptrdiff_t(n), before,
+                                                bad_splits_allowed_(n));
+        }
+        sort_(first, wanted, comp, proj);
+        return;
+    }
+    // A few: a heap of the best so far, whose worst is on top. Nearly all
+    // of the others are only compared with that one.
+    make_heap_(first, wanted, comp, proj);
+    for (size_t i = wanted; i < n; ++i) {
+        if (comp(proj(first[ptrdiff_t(i)]), proj(first[ptrdiff_t(0)]))) {
+            std::swap(first[ptrdiff_t(i)], first[ptrdiff_t(0)]);
+            sift_down_(first, 0, wanted, comp, proj);
+        }
+    }
+    sort_heap_(first, wanted, comp, proj);
+}
+export template <typename R, typename C>
+    requires permutable_<R> && relation_on_<C, R, identity>
+constexpr void partial_sort(R&& r, place_in_range_<R> middle, C comp,
+                            source_location at = source_location::current()) {
+    std::partial_sort(r, middle, std::move(comp), identity{}, at);
+}
+export template <typename R>
+    requires permutable_<R> && relation_on_<less, R, identity>
+constexpr void partial_sort(R&& r, place_in_range_<R> middle,
+                            source_location at = source_location::current()) {
+    std::partial_sort(r, middle, less{}, identity{}, at);
 }
 
 // Stable sorting: merge sort with a buffer as large as the range, as in

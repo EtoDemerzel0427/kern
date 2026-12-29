@@ -1,11 +1,11 @@
 // Iterators that are made from something else (C++'s <iterator>): the one
-// that goes backwards, for rbegin() and rend(), and back_inserter, with the
-// concept std::format_to needs.
+// that goes backwards, for rbegin() and rend(), and those that put what is
+// written into a container, with the concept std::format_to needs.
 //
 // Differences from C++: output_iterator asks only for what writing needs,
 // *it = value and ++it (and *it++ = value); C++'s also asks for
-// difference_type and the rest of weakly_incrementable. There is no
-// front_inserter or inserter.
+// difference_type and the rest of weakly_incrementable. An inserter takes a
+// container without places, too, an unordered_set.
 
 /// It writes Ts: *it = value, then ++it.
 export template <typename It, typename T>
@@ -45,6 +45,89 @@ class back_insert_iterator {
 export template <typename C>
 constexpr back_insert_iterator<C> back_inserter(C& c) {
     return back_insert_iterator<C>{c};
+}
+
+/// Writing to it is c.push_front(value), so that the last one written is
+/// the first one there.
+export template <typename C>
+class front_insert_iterator {
+    C* container_;
+
+  public:
+    using container_type = C;
+    using difference_type = ptrdiff_t;
+
+    constexpr front_insert_iterator(C& c) : container_(&c) {}
+
+    constexpr front_insert_iterator& operator=(const typename C::value_type& value) {
+        container_->push_front(value);
+        return *this;
+    }
+    constexpr front_insert_iterator& operator=(typename C::value_type&& value) {
+        container_->push_front(std::move(value));
+        return *this;
+    }
+    constexpr front_insert_iterator& operator*() { return *this; }
+    constexpr front_insert_iterator& operator++() { return *this; }
+    constexpr front_insert_iterator operator++(int32_t) { return *this; }
+};
+
+export template <typename C>
+    requires requires(C& c, typename C::value_type&& value) { c.push_front(std::move(value)); }
+constexpr front_insert_iterator<C> front_inserter(C& c) {
+    return front_insert_iterator<C>{c};
+}
+
+/// c.insert(place, value) works. The keys of an unordered_set are where
+/// they are, and insert takes the value alone.
+template <typename C>
+concept inserts_at_ = requires(C& c, typename C::value_type&& value) {
+    c.insert(c.begin(), std::move(value));
+};
+
+/// Writing to it is c.insert(place, value), and the next one comes behind
+/// that. For a sorted container the place is only a hint.
+export template <typename C>
+class insert_iterator {
+    C* container_;
+    decltype(declval<C&>().begin()) place_;
+
+    constexpr void put(typename C::value_type&& value) {
+        if constexpr (inserts_at_<C>) {
+            place_ = container_->insert(place_, std::move(value));
+            ++place_;
+        } else {
+            container_->insert(std::move(value));
+        }
+    }
+
+  public:
+    using container_type = C;
+    using difference_type = ptrdiff_t;
+
+    constexpr insert_iterator(C& c, decltype(declval<C&>().begin()) place)
+        : container_(&c), place_(place) {}
+
+    constexpr insert_iterator& operator=(const typename C::value_type& value) {
+        put(typename C::value_type(value));
+        return *this;
+    }
+    constexpr insert_iterator& operator=(typename C::value_type&& value) {
+        put(std::move(value));
+        return *this;
+    }
+    constexpr insert_iterator& operator*() { return *this; }
+    constexpr insert_iterator& operator++() { return *this; }
+    constexpr insert_iterator& operator++(int32_t) { return *this; }
+};
+
+/// "std::copy(v, std::inserter(s, s.end()))"
+export template <typename C>
+    requires inserts_at_<C> || requires(C& c, typename C::value_type&& value) {
+        c.insert(std::move(value));
+    }
+constexpr insert_iterator<C> inserter(C& c, decltype(declval<C&>().begin()) place) {
+    return insert_iterator<C>{c, place};
 }
 
 template <typename It>

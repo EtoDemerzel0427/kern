@@ -281,10 +281,14 @@ private:
         ReversedTemplates;
     /// The templates that make no function for these arguments, and why.
     llvm::SmallVector<std::pair<const TemplateDecl *, std::string>, 0> Refused;
-    /// How many of those take this many arguments, and so may be what was
-    /// meant, and where the last of them is.
+    /// How many of those take this many arguments, not counting the place
+    /// of the call, and so may be what was meant.
     unsigned NumMeant = 0;
-    size_t LastMeant = 0;
+    /// How many of them got the furthest, how far that is, and where the
+    /// last of them is.
+    unsigned NumClosest = 0;
+    Sema::DeductionFailure::Stage Closest = Sema::DeductionFailure::Count;
+    size_t LastClosest = 0;
     /// One of the name that is not exported.
     const Decl *Hidden = nullptr;
     llvm::ArrayRef<TypeRepr *> Written;
