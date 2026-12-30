@@ -16,6 +16,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23 -Itest/audit/Inputs" test/audit/lib-algorithms-more.kn
 ```
 
+2026-12-30 补了折叠、前缀和、`gcd`/`lcm`/`midpoint`、随机数和剩下的算法，例子在 `test/audit/lib-algorithms-rest.kn`。`random` 用 3000 组随机数据比较两边的结果，`chance` 数每种排列、每种选法出现的次数。把上面那条命令的文件名换掉就能对照，和 clang 23（libc++）全部一致，或者标明了原因。和 g++ 16 只有 scans 不同：libstdc++ 不带初值的 `inclusive_scan` 把输入里的第一个字符串搬空了，看来是它的错误。
+
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
 ## 审计中改的
@@ -62,7 +64,10 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 ## 比 C++ 弱的地方
 
-- 没有的算法：`shuffle`、`sample`（库里没有随机数）、`move(v, out)`、`copy_backward`、`shift_left`/`shift_right`、`is_permutation`、`fold_right` 和 `fold_left_first`、`partial_sum`、`inclusive_scan` 这些前缀和、`gcd`/`lcm`/`midpoint`，以及带 `_copy`、`_n` 的版本。写了会报错，多数说明怎么写。
+- 不设的名字：`move(v, out)`、`copy_backward`、`reverse_copy`、`rotate_copy`、`replace_copy`、`remove_copy`、带 `_n` 的（`search_n` 有）、`partial_sum`、`reduce`、`transform_reduce`。都有别的写法，报错里说（other-names）。
+- 没有的：`fold_left_with_iter`、并行的版本。随机数只有 `mt19937`、`mt19937_64`、`random_device` 和 `uniform_int_distribution`，没有别的引擎和分布。
+- `is_permutation` 对整数和字符以外的类型最坏是个数的平方，和 C++ 一样。
+- `sample` 不收只能走一遍的范围。
 - 视图里没有 `lazy_split`、`istream`、`adjacent_transform`；`join`、`concat`、`cartesian_product` 不能倒着走；不收成员指针。
 - `filter` 每次 `begin()` 都从头找第一个元素（C++ 记着，但因此不能当 const 遍历）。
 - `search` 逐个位置试，最坏是两边长度的乘积，没有 `boyer_moore_searcher`。
@@ -96,13 +101,13 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [alg.find] | `find`、`find_if`、`find_if_not` | 同 | find-family、temporaries |
 | [alg.count] | `count`、`count_if` | 异，给出 `size_t` | projections、hash-table |
 | [alg.equal] | `equal` | 同 | equal-forms、equal-sizes |
-| [alg.fold] | `fold_left` | 异，初值的类型 | fold、fold-type |
+| [alg.fold] | `fold_left`、`fold_right`、`fold_left_first`、`fold_right_last` | 异，初值或元素的类型 | fold、fold-type、folds |
 | [alg.fill] | `fill` | 同，没有返回值 | step-by-step、at-compile-time |
 | [alg.remove] | `remove_if` | 异，给出新的末尾 | remove、sort-moves-only |
 | [alg.reverse] | `reverse` | 同，没有返回值 | step-by-step |
 | [alg.sort]、[stable.sort] | `sort`、`stable_sort` | 同，没有返回值；比较不是次序时有保证 | sort-orders、sort-moves-only、sort-no-order |
 | [alg.lower.bound]、[alg.upper.bound]、[alg.binary.search] | | 异，要随机访问；比较一个方向就行 | bounds、bounds-one-way、step-by-step-search |
-| [alg.min.max] | 两个值的 `min`、`max`，`min_element`、`max_element` | 同，没有列表的 `min`、`max` | ties |
+| [alg.min.max] | 两个值的 `min`、`max`、`minmax`（给出值），`min_element`、`max_element` | 同，没有列表的 `min`、`max` | ties |
 | [alg.heap.operations] | 堆 | 同，不返回迭代器 | by-number、`lib-queues.kn` |
 | [alg.copy]、[alg.transform] | `copy`、`copy_if`、`transform` | 异，也收一段范围 | copy-append、copy-over、transform、transform-unknown-length |
 | [alg.replace]、[alg.generate]、[numeric.ops.iota]、[alg.swap] | | 同，没有返回值 | replace |
@@ -115,5 +120,12 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [mismatch]、[alg.starts.with]、[alg.ends.with]、[alg.lex.comparison] | | 同 | side-by-side |
 | [alg.merge]、[alg.set.operations]、[equal.range] | | 同 | sorted-sets、sets-stable |
 | 全部 | 随机数据、编译期 | 同 | random、at-compile-time |
-| [alg.move]、[alg.random.sample]、[alg.random.shuffle]、[alg.shift]、[alg.is.permutation]、[numeric.ops] 其他的 | | 无 | move-elements、other-names |
+| [alg.shift] | `shift_left`、`shift_right` | 异，给出一个位置 | shifts |
+| [alg.is.permutation]、[alg.find.end]、[alg.search] 的 `search_n` | | 同，`find_end` 给出一个位置 | permutation-of、searches |
+| [alg.unique]、[alg.partitions]、[partial.sort.copy] 的 `_copy` | | 同 | copies、one-pass |
+| [partial.sum]、[inclusive.scan]、[exclusive.scan]、[adjacent.difference] | | 异，收一段范围，没有 `partial_sum` | scans、scan-wide |
+| [numeric.ops.gcd]、[numeric.ops.lcm]、[numeric.ops.midpoint] | | 异，两个类型要一样，装不下时停止 | numbers、gcd-of-the-lowest、gcd-too-large、lcm-too-large |
+| [alg.random.shuffle]、[alg.random.sample] | | 同，结果是定下来的 | chance、same-everywhere |
+| [rand.predef]、[rand.device]、[rand.dist.uni.int] | | 同，其他的引擎和分布没有 | generators、chance |
+| [alg.move]、[alg.copy] 的 `copy_backward` | | 不做，报错说写什么 | move-elements、other-names |
 | [range.cmp]、[func.identity] | `less`、`greater`、`equal_to`、`identity` | 同，其他的写 lambda | function-objects |

@@ -1472,8 +1472,8 @@ Expr *Parser::parsePrimary() {
         return nullptr;
       if (cur().is(tok::comma)) {
         errorAtCur("'std::move' takes one argument; to move the elements of "
-                   "a container somewhere else, write a loop: 'for (auto& x "
-                   ": v) w.push_back(std::move(x));'");
+                   "a container somewhere else, write 'std::copy(v | "
+                   "std::views::as_rvalue, out)'");
         return nullptr;
       }
       if (!expect(tok::r_paren, "to close 'std::move('"))

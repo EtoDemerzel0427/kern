@@ -1,0 +1,31 @@
+// What the running totals, gcd, lcm and the random numbers check stops the
+// program with a message that has the caller's place (spec §4.5).
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=SCAN
+// SCAN: {{.*}}run-numeric-checks.kn:[[#@LINE+18]]:15: std::inclusive_scan: more results than the 1 element they go over
+// RUN: not --crash %t 2 2>&1 | FileCheck %s --check-prefix=GCD
+// GCD: {{.*}}run-numeric-checks.kn:[[#@LINE+17]]:27: std::gcd: the result does not fit in the type
+// RUN: not --crash %t 2 3 2>&1 | FileCheck %s --check-prefix=LCM
+// LCM: {{.*}}run-numeric-checks.kn:[[#@LINE+16]]:27: std::lcm: the result does not fit in the type
+// RUN: not --crash %t 2 3 4 2>&1 | FileCheck %s --check-prefix=DIE
+// DIE: {{.*}}run-numeric-checks.kn:[[#@LINE+15]]:45: std::uniform_int_distribution: the lower end is above the upper one
+// RUN: not --crash %t 2 3 4 5 2>&1 | FileCheck %s --check-prefix=SAMPLE
+// SAMPLE: {{.*}}run-numeric-checks.kn:[[#@LINE+14]]:15: std::sample: more results than the 1 element they go over
+
+import std;
+
+int32_t main(int32_t argc, char** argv) {
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> one = {6};
+    std::mt19937 g;
+    switch (argc) {
+    // The place is that of the call, not one in the library.
+    case 1: { std::inclusive_scan(v, one); break; }
+    case 2: { int32_t x = std::gcd(std::numeric_limits<int32_t>::min(), 0); break; }
+    case 3: { int32_t x = std::lcm(1 << 20, (1 << 20) - 1); break; }
+    case 4: { std::uniform_int_distribution die{6, 1}; break; }
+    case 5: { std::sample(v, one, 2, g); break; }
+    default: break;
+    }
+    return 0;
+}

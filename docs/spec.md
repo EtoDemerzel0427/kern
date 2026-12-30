@@ -1192,19 +1192,38 @@ auto end = std::remove_if(v, is_bad);
 v.erase(end, v.end());
 ```
 
-- 源码在 `lib/std/algorithm.kn`（概念、问元素的、查找、二分、排序、堆）、`algorithm_search.kn`（更多查找和比较、`min`/`max`）、`algorithm_write.kn`（写到别处的、改动和搬动元素的）、`algorithm_sorted.kn`（两段有序的）。用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string`、`deque`、哈希表、`flat_map` 都是。
+- 源码在 `lib/std/algorithm.kn`（概念、问元素的、查找、二分、排序、堆）、`algorithm_search.kn`（更多查找和比较、`min`/`max`）、`algorithm_write.kn`（写到别处的、改动和搬动元素的）、`algorithm_sorted.kn`（两段有序的）、`numeric.kn`（折叠、前缀和、`gcd` 这些）、`random.kn`（随机数、`shuffle`、`sample`）。用法照 C++20 的 `std::ranges`：**传整个容器，不传一对迭代器**，可以带比较（默认 `std::less{}`，反过来排用 `std::greater{}`）和投影（默认 `std::identity{}`）。容器是任何有 `begin()`/`end()` 的类型（concept `std::range`），`vector`、`array`、`span`、`string`、`deque`、哈希表、`flat_map` 都是。
 - **对迭代器的要求**：`std::range` 要 `*it`、`++it`、`it != end`，`end()` 可以是另一个类型。`*it` 可以给出一个值，不一定是引用（`flat_map` 给出一对引用）。`reverse` 还要 `--it`。排序、堆、`lower_bound` 这一组要 `std::random_access_range`：`end - begin` 是 `ptrdiff_t`，有 `it[n]`、`it + n`，`n` 是 `ptrdiff_t`，所以照 C++ 的要求写的迭代器能直接用。
 - 有这些：
-  - 问元素的：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`contains`、`is_sorted`、`is_sorted_until`、`is_partitioned`、`lexicographical_compare`、`starts_with`、`ends_with`、`contains_subrange`、`mismatch`。
-  - 找位置的：`find`、`find_if`、`find_if_not`、`find_last`、`find_last_if`、`find_first_of`、`adjacent_find`、`search`、`min_element`、`max_element`、`minmax_element`；有序范围上的 `lower_bound`、`upper_bound`、`equal_range`、`binary_search`、`partition_point`。
-  - 给出值的：`min`、`max`（两个值，或者一段范围）、`minmax`（一段范围）、`clamp`。
-  - 写到别处的：`copy`、`copy_if`、`transform`（一段或者两段）、`merge`、`set_union`、`set_intersection`、`set_difference`、`set_symmetric_difference`；`includes` 问一段有序的是不是另一段的一部分。
-  - 改元素的：`fill`、`generate`、`iota`、`replace`、`replace_if`、`swap_ranges`、`remove`、`remove_if`、`unique`、`reverse`、`rotate`、`partition`、`stable_partition`、`next_permutation`、`prev_permutation`、`sort`、`stable_sort`、`partial_sort`、`nth_element`、`inplace_merge`，以及堆：`make_heap`、`push_heap`、`pop_heap`、`sort_heap`、`is_heap`、`is_heap_until`。
+  - 问元素的：`all_of`、`any_of`、`none_of`、`count`、`count_if`、`equal`、`for_each`、`fold_left`、`fold_right`、`fold_left_first`、`fold_right_last`、`contains`、`is_permutation`、`is_sorted`、`is_sorted_until`、`is_partitioned`、`lexicographical_compare`、`starts_with`、`ends_with`、`contains_subrange`、`mismatch`。
+  - 找位置的：`find`、`find_if`、`find_if_not`、`find_last`、`find_last_if`、`find_last_if_not`、`find_first_of`、`find_end`、`adjacent_find`、`search`、`search_n`、`min_element`、`max_element`、`minmax_element`；有序范围上的 `lower_bound`、`upper_bound`、`equal_range`、`binary_search`、`partition_point`。
+  - 给出值的：`min`、`max`、`minmax`（两个值，或者一段范围）、`clamp`、`gcd`、`lcm`、`midpoint`。
+  - 写到别处的：`copy`、`copy_if`、`transform`（一段或者两段）、`unique_copy`、`partition_copy`、`partial_sort_copy`、`inclusive_scan`、`exclusive_scan`、`adjacent_difference`、`sample`、`merge`、`set_union`、`set_intersection`、`set_difference`、`set_symmetric_difference`；`includes` 问一段有序的是不是另一段的一部分。
+  - 改元素的：`fill`、`generate`、`iota`、`replace`、`replace_if`、`swap_ranges`、`remove`、`remove_if`、`unique`、`reverse`、`rotate`、`shift_left`、`shift_right`、`shuffle`、`partition`、`stable_partition`、`next_permutation`、`prev_permutation`、`sort`、`stable_sort`、`partial_sort`、`nth_element`、`inplace_merge`，以及堆：`make_heap`、`push_heap`、`pop_heap`、`sort_heap`、`is_heap`、`is_heap_until`。
 - **结果写到哪里**（concept `std::destination`）有两种写法：
   - 输出迭代器，和 C++ 一样：`std::copy(v, std::back_inserter(w))`、`std::copy(v, w.begin() + 3)`。`back_inserter`、`front_inserter`、`inserter` 都有。`w.begin()` 是裸指针，写出界不检查。
   - 一段范围，从头替换它的元素：`std::copy(v, w)`、`std::transform(v, v, f)`。**装不下时程序停止**，报出调用的位置："std::copy: more results than the 2 elements they go over"。C++ 没有这种写法，只能写 `w.begin()`，而它不知道 `w` 到哪里为止。两边都知道元素个数时只在开头比一次，不影响向量化；个数事先不知道的（`copy_if`、集合运算）每写一个比一次。
   - 返回最后一个结果后面的位置，C++ 返回 `{in, out}`。
 - **一段范围的 `min`、`max`、`minmax`** 给出值。范围是空的时候程序停止，C++ 里是 UB；要自己处理空的情况就用 `min_element`。`clamp` 的下界大于上界时也停止。`nth_element`、`partial_sort`、`rotate`、`inplace_merge` 的位置不在范围里时停止。
+- **前缀和**：`std::inclusive_scan(v, out)` 写 `a`、`a+b`、`a+b+c`，`std::exclusive_scan(v, out, init)` 写 `init`、`init+a`、`init+a+b`，都可以换掉加法，结果可以写回 `v` 自己；`adjacent_difference` 倒过来。每一项的类型是初值的类型，没有初值就是元素的类型，所以 `int32_t` 的和装不下时从 `int64_t(0)` 开始。总是从头到尾依次加，所以不另设 C++ 的 `partial_sum` 和 `reduce`：那两对名字的差别只在加的顺序定不定。
+- **`fold_left_first`、`fold_right_last`** 拿第一个（最后一个）元素当初值，给出 `optional`，范围是空的时候没有值。
+- **`gcd`、`lcm`、`midpoint`**：两个数类型要一样。`gcd`、`lcm` 不会是负的，结果装不下时程序停止（C++ 是 UB）。`midpoint` 不会溢出，两个整数的中间取靠近第一个的那个；也收同一个数组里的两个指针。
+- **`shift_left(v, n)`** 把元素往前挪 n 个位置，返回新的末尾；`shift_right(v, n)` 往后挪，返回第一个元素现在的位置。`n` 不小于元素个数时什么都不动。
+- **`is_permutation`** 只知道两个元素等不等，所以最坏要比"个数 × 个数"次；整数和字符超过 32 个时改为各抄一份排序再比。别的类型元素多的时候，先各自排序再用 `==` 比更快。
+- **随机数**（`random.kn`）：
+
+  ```cpp
+  std::mt19937_64 random{std::random_device{}()};
+  std::shuffle(cards, random);
+  std::sample(people, std::back_inserter(winners), 3, random);
+  int32_t eyes = std::uniform_int_distribution{1, 6}(random);
+  ```
+
+  - `mt19937`、`mt19937_64` 给出的数和 C++ 标准规定的一样。`random_device` 每次问操作系统要 32 位。`shuffle`、`sample` 收任何满足 `std::uniform_random_bit_generator` 的类。
+  - **同一个种子在哪里都给出同样的顺序。** C++ 标准没有规定 `shuffle`、`sample` 和分布怎么用这些随机数，所以换一个标准库，同一个种子的结果就不同；Kern 把它定下来。结果和任何一家 C++ 库都不一样。
+  - 分布只有 `uniform_int_distribution`（两头都包括，不偏向任何一个数，用 Lemire 的办法，几乎不做除法），下界大于上界时程序停止。还没有 `uniform_real_distribution`、`normal_distribution` 这些。
+  - `sample` 选出的元素保持原来的顺序，要能走两遍的范围；C++ 也收只能走一遍的，那时不保证顺序。
+  - 梅森旋转不能用在密码、令牌这类要防人猜的地方：看过几百个输出就能算出后面的。
 - **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。所有算法都有这样的约束。
 - 除了 `fold_left`、`copy` 和不看元素的值的那些（`fill`、`generate`、`iota`、`reverse`、`rotate`、`swap_ranges`），都接受投影，看两段的接受两个。`equal` 可以带比较和两个投影，两边都知道元素个数而且不相等时，一个也不比。
 - **给出迭代器的算法**（`find`、`min_element`、`lower_bound`、`remove_if`、`is_heap_until` 这些）接受有名字的容器，和 `span`、`string_view` 这样只是指着元素的临时对象（concept `std::borrowed_range`）：`std::find(s.substr(1), '=')` 可以。自己写的这种类要说明一下：`template <> constexpr bool std::enable_borrowed_range<View> = true;`。
@@ -1226,6 +1245,12 @@ v.erase(end, v.end());
     | `transform`，一段 / 两段 | 0.06 / 0.09 | 0.06 / 0.10 |
     | `merge` / `set_union` / `set_intersection` | 5.5 / 3.9 / 4.2 | 6.1 / 3.8 / 6.0 |
     | `max` / `minmax` | 0.04 / 0.04 | 0.04 / 0.04 |
+    | `inclusive_scan` / `adjacent_difference` | 0.35 / 0.08 | 0.37 / 0.08 |
+    | `shuffle`，用 `mt19937` / `mt19937_64` | 2.9 / 1.8 | 14.8 / 11.8 |
+    | `uniform_int_distribution`，1 到 6，100 万次 | 2.7 | 10.3 |
+    | `partial_sort_copy`，前 1000 个 | 0.46 | 0.46 |
+    | `is_permutation`，3000 个倒过来的 | 0.07 | 2.6 |
+    | `gcd`，100 万对 | 36 | 37 |
 
     `copy_if`、`unique`、`remove_if`、`stable_partition`、`replace` 相差 3% 以内，`is_sorted` 慢 15%，给 `string` 分组慢约 15%，这两个的原因没有查。
 - 和 C++ 的差别：
@@ -1240,7 +1265,10 @@ v.erase(end, v.end());
   - `unique`、`remove`、`partition`、`stable_partition`、`rotate`、`search`、`find_last` 给出一个位置，C++ 给出 `subrange`；`equal_range`、`mismatch` 给出 `pair`；`next_permutation` 给出 `bool`。`generate`、`replace`、`iota`、`swap_ranges`、`nth_element`、`partial_sort` 不返回东西。
   - `unique`、`remove`、`remove_if` 的结果不用时有警告（`[[nodiscard]]`）：它们不会让容器变短，`v.erase(std::unique(v), v.end())` 才会。
   - `partition_point`、`rotate`、`stable_partition` 要能用下标访问的范围，C++ 只要能一步一步走。
-  - 没有搬动元素的 `std::move(v, out)`，报错里说写循环。没有要随机数的 `shuffle`、`sample`，没有 `partial_sum` 这些。完整的单子在 `docs/audit/lib.algorithms.md`。
+  - **视图一行就能写的不另设名字**，报错里说怎么写：搬动元素的 `std::move(v, out)` 写 `std::copy(v | std::views::as_rvalue, out)`，`reverse_copy` 写 `std::copy(v | std::views::reverse, out)`，`replace_copy` 写 `transform`，`remove_copy` 写条件相反的 `copy_if`，带 `_n` 的先 `std::views::take(v, n)`。`copy_backward` 在一段范围里往后挪元素，用 `shift_right`。
+  - 两个值的 `minmax` 给出值，C++ 给出引用，`auto r = std::minmax(f(), g());` 里它们指向已经销毁的临时对象。
+  - `fold_left_first`、`inclusive_scan` 这些的结果是元素的类型，C++ 的折叠是函数结果的类型。`shift_left` 给出新的末尾，`shift_right` 给出新的开头，C++ 给出 `subrange`；`shift_right` 要能倒着走。C++ 的前缀和只收一对迭代器。
+  - 完整的单子在 `docs/audit/lib.algorithms.md`。
   - 要回头看元素的算法（`max_element`、`adjacent_find`、`is_sorted`、`find_last`、`search`、`ends_with` 这些）要求 `std::forward_range`：只能走一遍的范围在调用的地方报错。
 
 #### 视图和 `|`（模块 `std.views`）

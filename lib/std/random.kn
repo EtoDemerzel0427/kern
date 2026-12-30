@@ -1,0 +1,248 @@
+// <random>: the Mersenne Twister, a source of numbers to start one from,
+// whole numbers from a to b, and the two algorithms that need chance,
+// shuffle and sample.
+//
+//     std::mt19937_64 random{std::random_device{}()};
+//     std::shuffle(cards, random);
+//     int32_t eyes = std::uniform_int_distribution{1, 6}(random);
+//
+// The generators give the numbers the C++ standard writes down for them.
+// It leaves open what shuffle, sample and the distributions make of those,
+// so each C++ library has its own results; here they are part of what the
+// library promises: the same seed gives the same order everywhere.
+
+/// What gives random numbers from min() to max(): each call the next one.
+/// Any class of that kind can be given to shuffle and sample.
+export template <typename G>
+concept uniform_random_bit_generator = requires(G& g) {
+    requires unsigned_integral<remove_cvref_t<decltype(g())>>;
+    { remove_cvref_t<G>::min() } -> std::same_as<remove_cvref_t<decltype(g())>>;
+    { remove_cvref_t<G>::max() } -> std::same_as<remove_cvref_t<decltype(g())>>;
+};
+
+/// 32 random bits.
+template <typename G>
+constexpr uint32_t random_32_(G& g) {
+    using U = remove_cvref_t<decltype(g())>;
+    using Source = remove_cvref_t<G>;
+    constexpr U span = U(Source::max() - Source::min());
+    static_assert(span != U(0), "a generator with only one number gives no random ones");
+    if constexpr (uint64_t(span) >= (uint64_t(1) << 32) - uint64_t(1) &&
+                  (span & U(span + U(1))) == U(0)) {
+        // The upper bits are the better ones of the weaker generators.
+        constexpr int32_t spare = std::bit_width(span) - 32;
+        return uint32_t(uint64_t(g() - Source::min()) >> spare);
+    } else {
+        // As many whole bits as a number has, those past them thrown away.
+        constexpr int32_t all = std::bit_width(span);
+        constexpr int32_t bits = (span & U(span + U(1))) == U(0) ? all : all - 1;
+        uint64_t result = uint64_t(0);
+        for (int32_t have = 0; have < 32; have += bits) {
+            uint64_t n = uint64_t(g() - Source::min());
+            while (bits < 64 && (n >> bits) != uint64_t(0)) {
+                n = uint64_t(g() - Source::min());
+            }
+            result = bits < 64 ? (result << bits) | n : n;
+        }
+        return uint32_t(result);
+    }
+}
+
+/// A number below n, which is not 0, each as likely as the others.
+template <typename G>
+constexpr uint64_t random_below_(uint64_t n, G& g) {
+    if (n <= uint64_t(0xffffffff)) {
+        // Lemire, 2019: the upper half of x * n is below n. Some come up
+        // once more often than others unless a few x are left out; only
+        // where the lower half is small it takes a division to tell which.
+        uint32_t small = uint32_t(n);
+        uint64_t product = uint64_t(random_32_(g)) * n;
+        if (uint32_t(product) < small) {
+            uint32_t skipped = (uint32_t(0) - small) % small;
+            while (uint32_t(product) < skipped) {
+                product = uint64_t(random_32_(g)) * n;
+            }
+        }
+        return product >> 32;
+    }
+    uint64_t mask = ~uint64_t(0) >> std::countl_zero(uint64_t(n - uint64_t(1)));
+    while (true) {
+        uint64_t x = (uint64_t(random_32_(g)) << 32) | uint64_t(random_32_(g));
+        x &= mask;
+        if (x < n) {
+            return x;
+        }
+    }
+}
+
+/// Matsumoto and Nishimura's generator: n numbers of w bits that are made
+/// over n at a time. The parameters are those of the class of C++, with
+/// the number type first and no separate w.
+template <typename T, size_t n, size_t m, int32_t r, T a, int32_t u, T d, int32_t s, T b,
+          int32_t t, T c, int32_t l, T f>
+class mersenne_twister_ {
+    array<T, n> state_;
+    size_t next_;
+
+    constexpr void refill_() {
+        constexpr T lower = T((T(1) << r) - T(1));
+        constexpr T upper = T(~lower);
+        for (size_t i = 0; i < n; ++i) {
+            size_t after = i + 1 < n ? i + 1 : 0;
+            size_t far = i + m < n ? i + m : i + m - n;
+            T x = (state_.unchecked(i) & upper) | (state_.unchecked(after) & lower);
+            // a if the last bit is set, without a branch on a random bit.
+            T turn = (T(0) - (x & T(1))) & a;
+            state_.unchecked(i) = state_.unchecked(far) ^ (x >> 1) ^ turn;
+        }
+        next_ = 0;
+    }
+
+public:
+    using result_type = T;
+    static constexpr T default_seed = T(5489);
+
+    constexpr mersenne_twister_() : mersenne_twister_{default_seed} {}
+    constexpr mersenne_twister_(T value) : state_{}, next_{n} { seed(value); }
+
+    /// Starts again from value: the same value gives the same numbers.
+    constexpr void seed(T value) {
+        constexpr int32_t width = int32_t(sizeof(T) * 8);
+        for (size_t i = 0; i < n; ++i) {
+            state_.unchecked(i) = value;
+            value = f * (value ^ (value >> (width - 2))) + T(i + 1);
+        }
+        next_ = n;
+    }
+
+    static constexpr T min() { return T(0); }
+    static constexpr T max() { return T(~T(0)); }
+
+    constexpr T operator()() {
+        if (next_ == n) {
+            refill_();
+        }
+        T x = state_.unchecked(next_);
+        ++next_;
+        x ^= (x >> u) & d;
+        x ^= (x << s) & b;
+        x ^= (x << t) & c;
+        return x ^ (x >> l);
+    }
+
+    /// Leaves out the next count numbers.
+    constexpr void discard(uint64_t count) {
+        for (; count > uint64_t(n - next_); next_ = n) {
+            count -= uint64_t(n - next_);
+            refill_();
+            if (count <= uint64_t(n)) {
+                break;
+            }
+            count -= uint64_t(n);
+        }
+        next_ += size_t(count);
+    }
+
+    constexpr bool operator==(const mersenne_twister_&) const = default;
+};
+
+/// 32 bits a call, and 64.
+export using mt19937 =
+    mersenne_twister_<uint32_t, 624, 397, 31, uint32_t(0x9908b0df), 11, uint32_t(0xffffffff), 7,
+                      uint32_t(0x9d2c5680), 15, uint32_t(0xefc60000), 18, uint32_t(1812433253)>;
+export using mt19937_64 =
+    mersenne_twister_<uint64_t, 312, 156, 31, uint64_t(0xb5026f5aa96619e9), 29,
+                      uint64_t(0x5555555555555555), 17, uint64_t(0x71d67fffeda60000), 37,
+                      uint64_t(0xfff7eee000000000), 43, uint64_t(6364136223846793005)>;
+
+extern "C" int32_t getentropy(void* buffer, size_t size);
+
+/// Numbers from the operating system, different in every run: what to seed
+/// a generator with. A call asks the system, so it is slow for more.
+export class random_device {
+public:
+    using result_type = uint32_t;
+    random_device() {}
+    random_device(const random_device&) = delete;
+    random_device& operator=(const random_device&) = delete;
+
+    static constexpr uint32_t min() { return uint32_t(0); }
+    static constexpr uint32_t max() { return ~uint32_t(0); }
+
+    uint32_t operator()() {
+        uint32_t x = uint32_t(0);
+        if (getentropy(&x, sizeof(x)) != 0) {
+            std::panic(c"std::random_device: the system gives no random numbers");
+        }
+        return x;
+    }
+};
+
+/// Whole numbers from low to high, both included, each as likely as the
+/// others.
+export template <integral T>
+class uniform_int_distribution {
+    T low_;
+    T high_;
+
+public:
+    using result_type = T;
+    constexpr uniform_int_distribution(T low, T high,
+                                       source_location at = source_location::current())
+        : low_{low}, high_{high} {
+        if (low > high) {
+            fail_range_(c"std::uniform_int_distribution",
+                        c"the lower end is above the upper one", at);
+        }
+    }
+    constexpr T a() const { return low_; }
+    constexpr T b() const { return high_; }
+    constexpr T min() const { return low_; }
+    constexpr T max() const { return high_; }
+
+    template <typename G> requires uniform_random_bit_generator<G>
+    constexpr T operator()(G&& g) const {
+        uint64_t last = uint64_t(high_) - uint64_t(low_);
+        // From end to end of 64 bits there are 2^64 numbers.
+        uint64_t x = last == ~uint64_t(0)
+                         ? (uint64_t(random_32_(g)) << 32) | uint64_t(random_32_(g))
+                         : random_below_(last + uint64_t(1), g);
+        return T(uint64_t(low_) + x);
+    }
+    constexpr bool operator==(const uniform_int_distribution&) const = default;
+};
+
+/// Puts the elements in a random order, all of them equally likely as far
+/// as the generator goes.
+export template <typename R, typename G>
+    requires permutable_<R> && uniform_random_bit_generator<G>
+constexpr void shuffle(R&& r, G&& g) {
+    auto first = r.begin();
+    size_t n = size_t(r.end() - first);
+    for (size_t i = 1; i < n; ++i) {
+        size_t j = size_t(random_below_(uint64_t(i + 1), g));
+        // Swapping an element with itself is a wasted move, not an error.
+        std::swap(first[ptrdiff_t(i)], first[ptrdiff_t(j)]);
+    }
+}
+
+/// Copies n of the elements, all of them if there are fewer, picked at
+/// random and in the order they have in r (Knuth's Algorithm S).
+export template <typename R, typename O, typename G>
+    requires forward_range<R> && destination<O, decltype(*declval<R&>().begin())> &&
+        uniform_random_bit_generator<G>
+constexpr auto sample(R&& r, O&& out, size_t n, G&& g,
+                      source_location at = source_location::current()) {
+    size_t left = count_elements_(r);
+    n = n < left ? n : left;
+    auto to = out_for_count_(out, n, c"std::sample", at);
+    for (auto it = r.begin(); n != 0; ++it) {
+        // n of the left ones are still to be picked.
+        if (random_below_(uint64_t(left), g) < uint64_t(n)) {
+            to.put(*it);
+            --n;
+        }
+        --left;
+    }
+    return to.at;
+}

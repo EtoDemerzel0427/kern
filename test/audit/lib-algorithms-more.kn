@@ -871,9 +871,6 @@ import std;
 int32_t main() {
     std::vector<int32_t> v = {1};
     std::copy_n(v.begin(), 1, v.begin()); // expect-error: the algorithms take a range
-    std::partial_sum(v, v); // expect-error: write a loop
-    std::is_permutation(v, v); // expect-error: sort both and compare them
-    std::shuffle(v, 1); // expect-error: there are no random numbers in the library yet
     std::remove_copy(v, v, 1); // expect-error: write 'std::copy_if' with the opposite condition
     return 0;
 }
@@ -885,7 +882,7 @@ import std;
 int32_t main() {
     std::vector<std::string> v = {"a"};
     std::vector<std::string> w;
-    std::move(v, std::back_inserter(w)); // expect-error: write a loop: 'for (auto& x : v) w.push_back(std::move(x));'
+    std::move(v, std::back_inserter(w)); // expect-error: write 'std::copy(v | std::views::as_rvalue, out)'
     return 0;
 }
 // kern-only: it exists in C++

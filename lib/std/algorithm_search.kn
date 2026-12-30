@@ -124,6 +124,19 @@ constexpr auto find_last_if(R&& r, F pred) {
     return std::find_last_if(r, std::move(pred), identity{});
 }
 
+/// The last element pred does not hold for, or end().
+export template <typename R, typename F, typename P>
+    requires forward_range<R> && borrowed_range<R> && predicate_on_<F, R, P>
+constexpr auto find_last_if_not(R&& r, F pred, P proj) {
+    return std::find_last_if(
+        r, [&](auto&& x) -> bool { return !pred(proj(x)); }, identity{});
+}
+export template <typename R, typename F>
+    requires forward_range<R> && borrowed_range<R> && predicate_on_<F, R, identity>
+constexpr auto find_last_if_not(R&& r, F pred) {
+    return std::find_last_if_not(r, std::move(pred), identity{});
+}
+
 /// The last element equal to value, or end().
 export template <typename R, typename T, typename P>
     requires forward_range<R> && borrowed_range<R> && holds_equal_<R, T, P>
@@ -223,6 +236,132 @@ export template <typename R, typename S>
     requires forward_range<R> && forward_range<S> && pairs_up_<equal_to, R, S, identity, identity>
 constexpr bool contains_subrange(R&& r, S&& what) {
     return std::contains_subrange(r, what, equal_to{}, identity{}, identity{});
+}
+
+/// Whether the elements of what are at it and behind it; there are enough.
+template <typename I, typename S, typename F, typename PR, typename PS>
+constexpr bool is_there_(I it, S& what, F& pred, PR& proj_r, PS& proj_what) {
+    for (auto&& w : what) {
+        if (!pred(proj_r(*it), proj_what(w))) {
+            return false;
+        }
+        ++it;
+    }
+    return true;
+}
+
+/// The last place where search could have found it, or end(). An empty what
+/// is at end().
+export template <typename R, typename S, typename F, typename PR, typename PS>
+    requires forward_range<R> && borrowed_range<R> && forward_range<S> && pairs_up_<F, R, S, PR, PS>
+constexpr auto find_end(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
+    auto end = end_place_(r);
+    size_t n = count_elements_(r);
+    size_t m = count_elements_(what);
+    if (m == 0 || m > n) {
+        return end;
+    }
+    if constexpr (goes_back_<R>) {
+        auto it = end;
+        for (size_t i = 0; i < m; ++i) {
+            --it;
+        }
+        for (size_t before = n - m;; --before) {
+            if (is_there_(it, what, pred, proj_r, proj_what)) {
+                return it;
+            }
+            if (before == 0) {
+                return end;
+            }
+            --it;
+        }
+    } else {
+        auto found = end;
+        auto it = r.begin();
+        for (size_t behind = n - m;; --behind) {
+            if (is_there_(it, what, pred, proj_r, proj_what)) {
+                found = it;
+            }
+            if (behind == 0) {
+                return found;
+            }
+            ++it;
+        }
+    }
+}
+export template <typename R, typename S, typename F>
+    requires forward_range<R> && borrowed_range<R> && forward_range<S> &&
+        pairs_up_<F, R, S, identity, identity>
+constexpr auto find_end(R&& r, S&& what, F pred) {
+    return std::find_end(r, what, std::move(pred), identity{}, identity{});
+}
+export template <typename R, typename S>
+    requires forward_range<R> && borrowed_range<R> && forward_range<S> &&
+        pairs_up_<equal_to, R, S, identity, identity>
+constexpr auto find_end(R&& r, S&& what) {
+    return std::find_end(r, what, equal_to{}, identity{}, identity{});
+}
+
+template <typename F, typename R, typename T, typename P>
+concept pairs_with_ = requires(F& f, P& proj, R& r, const T& value) {
+    { f(proj(*r.begin()), value) } -> std::convertible_to<bool>;
+};
+
+/// The first place where n elements in a row are equal to value, or end().
+/// Where every element can be reached by number only some are looked at: a
+/// run of n that ends at one that differs starts behind it at the earliest.
+export template <typename R, typename T, typename F, typename P>
+    requires forward_range<R> && borrowed_range<R> && pairs_with_<F, R, T, P>
+constexpr auto search_n(R&& r, size_t n, const T& value, F pred, P proj) {
+    auto first = r.begin();
+    if (n == 0) {
+        return first;
+    }
+    if constexpr (random_access_range<R>) {
+        size_t size = size_t(r.end() - first);
+        size_t start = 0;
+        size_t sure = 0; // those from start to here are equal to value
+        while (size - start >= n) {
+            size_t i = start + n;
+            while (i > sure && pred(proj(first[ptrdiff_t(i - 1)]), value)) {
+                --i;
+            }
+            if (i <= sure) {
+                return first + ptrdiff_t(start);
+            }
+            sure = start + n;
+            start = i;
+        }
+        return first + ptrdiff_t(size);
+    } else {
+        auto end = r.end();
+        size_t have = 0;
+        auto it = first;
+        for (; it != end; ++it) {
+            if (!pred(proj(*it), value)) {
+                have = 0;
+                continue;
+            }
+            if (have == 0) {
+                first = it;
+            }
+            ++have;
+            if (have == n) {
+                return first;
+            }
+        }
+        return it;
+    }
+}
+export template <typename R, typename T, typename F>
+    requires forward_range<R> && borrowed_range<R> && pairs_with_<F, R, T, identity>
+constexpr auto search_n(R&& r, size_t n, const T& value, F pred) {
+    return std::search_n(r, n, value, std::move(pred), identity{});
+}
+export template <typename R, typename T>
+    requires forward_range<R> && borrowed_range<R> && pairs_with_<equal_to, R, T, identity>
+constexpr auto search_n(R&& r, size_t n, const T& value) {
+    return std::search_n(r, n, value, equal_to{}, identity{});
 }
 
 //===--- Two ranges side by side ---------------------------------------===//
@@ -357,6 +496,96 @@ export template <typename A, typename B>
     requires range<A> && range<B> && orders_both_<less, A, B, identity, identity>
 constexpr bool lexicographical_compare(A&& a, B&& b) {
     return std::lexicographical_compare(a, b, less{}, identity{}, identity{});
+}
+
+template <typename T>
+constexpr bool has_plain_order_ = integral<T> || std::is_same_v<T, char>;
+
+/// Whether the two hold equal elements, in whatever order. More than a few
+/// integers or characters are sorted for it. Of others it is only known
+/// whether two are equal, so each is looked for among all: up to size times
+/// size comparisons, and sorting both first is faster if they can be.
+export template <typename A, typename B, typename F, typename PA, typename PB>
+    requires forward_range<A> && forward_range<B> && pairs_up_<F, A, B, PA, PB> &&
+        pairs_up_<F, A, A, PA, PA>
+constexpr bool is_permutation(A&& a, B&& b, F pred, PA proj_a, PB proj_b) {
+    if (count_elements_(a) != count_elements_(b)) {
+        return false;
+    }
+    auto i = a.begin();
+    auto j = b.begin();
+    auto a_end = a.end();
+    auto b_end = b.end();
+    size_t left = count_elements_(a);
+    for (; i != a_end && pred(proj_a(*i), proj_b(*j)); ++i) {
+        ++j;
+        --left;
+    }
+    using T = remove_cvref_t<decltype(*i)>;
+    if constexpr (has_plain_order_<T> && std::is_same_v<T, remove_cvref_t<decltype(*j)>> &&
+                  std::is_same_v<F, equal_to> && std::is_same_v<PA, identity> &&
+                  std::is_same_v<PB, identity>) {
+        if (left > 32) {
+            vector<T> x;
+            vector<T> y;
+            x.reserve(left);
+            y.reserve(left);
+            for (; i != a_end; ++i) {
+                x.push_back(*i);
+                y.push_back(*j);
+                ++j;
+            }
+            std::sort(x);
+            std::sort(y);
+            return x == y;
+        }
+    }
+    for (auto it = i; it != a_end; ++it) {
+        bool counted = false;
+        for (auto k = i; k != it; ++k) {
+            if (pred(proj_a(*k), proj_a(*it))) {
+                counted = true;
+                break;
+            }
+        }
+        if (counted) {
+            continue;
+        }
+        size_t there = 0;
+        for (auto k = j; k != b_end; ++k) {
+            if (pred(proj_a(*it), proj_b(*k))) {
+                ++there;
+            }
+        }
+        if (there == 0) {
+            return false;
+        }
+        for (auto k = it; k != a_end; ++k) {
+            if (pred(proj_a(*it), proj_a(*k))) {
+                if (there == 0) {
+                    return false;
+                }
+                --there;
+            }
+        }
+        if (there != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+export template <typename A, typename B, typename F>
+    requires forward_range<A> && forward_range<B> && pairs_up_<F, A, B, identity, identity> &&
+        pairs_up_<F, A, A, identity, identity>
+constexpr bool is_permutation(A&& a, B&& b, F pred) {
+    return std::is_permutation(a, b, std::move(pred), identity{}, identity{});
+}
+export template <typename A, typename B>
+    requires forward_range<A> && forward_range<B> &&
+        pairs_up_<equal_to, A, B, identity, identity> &&
+        pairs_up_<equal_to, A, A, identity, identity>
+constexpr bool is_permutation(A&& a, B&& b) {
+    return std::is_permutation(a, b, equal_to{}, identity{}, identity{});
 }
 
 //===--- Two groups ----------------------------------------------------===//
@@ -584,6 +813,28 @@ template <typename C, typename T, typename P>
 concept orders_seen_ = requires(const T& a, C& comp, P& proj) {
     { comp(proj(a), proj(a)) } -> std::convertible_to<bool>;
 };
+
+/// The smaller and the larger of two values, a first if neither is: "auto
+/// [low, high] = std::minmax(a, b);". They are values and not references
+/// as in C++, where those to temporaries are left with nothing.
+export template <typename T, typename C, typename P>
+    requires copy_constructible<T> && orders_seen_<C, T, P>
+constexpr min_max_result<T> minmax(const T& a, const T& b, C comp, P proj) {
+    if (comp(proj(b), proj(a))) {
+        return min_max_result<T>{b, a};
+    }
+    return min_max_result<T>{a, b};
+}
+export template <typename T, typename C>
+    requires copy_constructible<T> && orders_seen_<C, T, identity>
+constexpr min_max_result<T> minmax(const T& a, const T& b, C comp) {
+    return std::minmax(a, b, std::move(comp), identity{});
+}
+export template <typename T>
+    requires copy_constructible<T> && orders_seen_<less, T, identity>
+constexpr min_max_result<T> minmax(const T& a, const T& b) {
+    return std::minmax(a, b, less{}, identity{});
+}
 
 /// value, or the end of low to high it is beyond. A low that is after high
 /// stops the program.

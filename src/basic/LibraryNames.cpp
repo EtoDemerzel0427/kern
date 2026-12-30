@@ -50,25 +50,33 @@ static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
       .Case("make_reverse_iterator", "; write 'std::reverse_iterator{it}'")
       .Cases({"accumulate", "reduce"},
              "; write 'std::fold_left(v, init, f)', where f adds two up")
-      .Cases({"transform_reduce", "inner_product", "fold_right",
-              "fold_left_first", "partial_sum", "adjacent_difference",
-              "inclusive_scan", "exclusive_scan"},
-             "; write a loop, or 'std::fold_left(v, init, f)' for one value")
-      .Cases({"copy_n", "fill_n", "generate_n", "for_each_n", "search_n"},
-             "; the algorithms take a range, and 'std::span<T>{v}.first(n)' is "
+      .Cases({"transform_reduce", "inner_product"},
+             "; write 'std::fold_left(v, init, f)', where f does both")
+      .Case("partial_sum", "; write 'std::inclusive_scan'")
+      .Cases({"transform_inclusive_scan", "transform_exclusive_scan"},
+             "; scan 'v | std::views::transform(f)'")
+      .Cases({"copy_n", "fill_n", "generate_n", "for_each_n"},
+             "; the algorithms take a range, and 'std::views::take(v, n)' is "
              "the one of the first n elements")
       .Case("copy_backward",
-            "; 'v.insert_range' makes room in the middle of a container")
+            "; 'std::shift_right' moves elements towards the end, and "
+            "'v.insert_range' makes room in the middle of a container")
       .Cases({"remove_copy", "remove_copy_if"},
              "; write 'std::copy_if' with the opposite condition")
       .Cases({"replace_copy", "replace_copy_if"}, "; write 'std::transform'")
-      .Cases({"unique_copy", "reverse_copy", "rotate_copy", "partial_sort_copy",
-              "partition_copy"},
-             "; copy the range and change the copy")
-      .Cases({"shuffle", "random_shuffle", "sample"},
-             "; there are no random numbers in the library yet")
+      .Case("reverse_copy", "; copy 'v | std::views::reverse'")
+      .Case("rotate_copy", "; copy 'std::views::drop(v, n)', then "
+                           "'std::views::take(v, n)'")
+      .Case("random_shuffle", "; write 'std::shuffle(v, g)', where g is a "
+                              "'std::mt19937_64'")
+      .Cases({"default_random_engine", "minstd_rand", "minstd_rand0",
+              "ranlux24", "ranlux48", "knuth_b", "philox4x32", "philox4x64"},
+             "; write 'std::mt19937_64'")
+      .Cases({"rand", "srand"},
+             "; write 'std::uniform_int_distribution{a, b}(g)', where g is a "
+             "'std::mt19937_64'")
       .Cases({"make_move_iterator", "move_iterator", "move_backward"},
-             "; write a loop with 'std::move(x)'")
+             "; 'v | std::views::as_rvalue' gives the elements up to be moved")
       .Cases({"plus", "minus", "multiplies", "divides", "modulus", "negate",
               "logical_and", "logical_or", "logical_not", "not_equal_to",
               "less_equal", "greater_equal"},
@@ -118,8 +126,6 @@ std::string kern::insteadOfStdName(llvm::StringRef Name) {
     return "; write 'std::remove_cvref_t'";
   if (!Name.consume_front("is_"))
     return "";
-  if (Name == "permutation")
-    return "; sort both and compare them with '=='";
   bool IsValue = Name.consume_back("_v");
   llvm::StringRef Concept =
       llvm::StringSwitch<llvm::StringRef>(Name)

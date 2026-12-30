@@ -1,0 +1,309 @@
+// <numeric>: folding a range into one value from the other end or without
+// a first value, running totals, and gcd, lcm and midpoint. fold_left is
+// in algorithm.kn.
+//
+// C++ has some of these twice, as its older ones say in what order the
+// elements are added up and the newer ones do not, to leave room for doing
+// it in parallel. Here it is always from the first to the last, so there
+// is inclusive_scan and no partial_sum, fold_left and no reduce.
+
+//===--- One value -----------------------------------------------------===//
+
+/// The place after the last element, which one that can go backwards starts
+/// from; end() may be of another type.
+template <typename R>
+constexpr auto end_place_(R& r) {
+    if constexpr (std::is_same_v<decltype(r.begin()), decltype(r.end())>) {
+        return r.end();
+    } else if constexpr (random_access_range<R>) {
+        return r.begin() + (r.end() - r.begin());
+    } else {
+        auto it = r.begin();
+        auto end = r.end();
+        while (it != end) {
+            ++it;
+        }
+        return it;
+    }
+}
+
+/// f(a, f(b, f(c, init))): fold_left from the other end. The result has
+/// the type of init.
+export template <typename R, typename T, typename F>
+    requires bidirectional_range<R> && requires(R& r, T& init, F& f) {
+        init = f(*r.begin(), std::move(init));
+    }
+constexpr T fold_right(R&& r, T init, F f) {
+    auto first = r.begin();
+    for (auto it = end_place_(r); it != first;) {
+        --it;
+        init = f(*it, std::move(init));
+    }
+    return init;
+}
+
+/// What an element of R is once it is kept somewhere.
+template <typename R>
+using element_of_ = remove_cvref_t<decltype(*declval<R&>().begin())>;
+
+/// fold_left that starts with the first element: the largest of all, say.
+/// Nothing if there are none.
+export template <typename R, typename F>
+    requires copied_from_<R> && requires(R& r, element_of_<R>& so_far, F& f) {
+        so_far = f(std::move(so_far), *r.begin());
+    }
+constexpr optional<element_of_<R>> fold_left_first(R&& r, F f) {
+    auto it = r.begin();
+    auto end = r.end();
+    if (!(it != end)) {
+        return nullopt;
+    }
+    element_of_<R> so_far = *it;
+    for (++it; it != end; ++it) {
+        so_far = f(std::move(so_far), *it);
+    }
+    return so_far;
+}
+
+/// fold_right that starts with the last element.
+export template <typename R, typename F>
+    requires bidirectional_range<R> && copied_from_<R> &&
+        requires(R& r, element_of_<R>& so_far, F& f) {
+            so_far = f(*r.begin(), std::move(so_far));
+        }
+constexpr optional<element_of_<R>> fold_right_last(R&& r, F f) {
+    auto first = r.begin();
+    auto it = end_place_(r);
+    if (it == first) {
+        return nullopt;
+    }
+    --it;
+    element_of_<R> so_far = *it;
+    while (it != first) {
+        --it;
+        so_far = f(*it, std::move(so_far));
+    }
+    return so_far;
+}
+
+//===--- Running totals ------------------------------------------------===//
+
+/// a + b and a - b, for whatever has them: what the running totals use
+/// unless told otherwise.
+struct add_up_ {
+    template <typename A, typename B>
+        requires requires(A&& a, const B& b) { std::forward<A>(a) + b; }
+    constexpr auto operator()(A&& a, const B& b) const {
+        return std::forward<A>(a) + b;
+    }
+};
+struct take_away_ {
+    template <typename A, typename B>
+        requires requires(const A& a, const B& b) { a - b; }
+    constexpr auto operator()(const A& a, const B& b) const {
+        return a - b;
+    }
+};
+
+/// F puts one more element of R to a total of type T, and totals go to O.
+template <typename F, typename R, typename T, typename O>
+concept totals_ = destination<O, const T&> && requires(R& r, T& total, F& f) {
+    total = f(std::move(total), *r.begin());
+};
+
+/// Writes init + a, init + a + b, init + a + b + c, or with f in place of
+/// "+". The totals have the type of init, so sums of int32_ts that do not
+/// fit in one start from int64_t(0). They may replace the elements.
+export template <typename R, typename O, typename F, typename T>
+    requires range<R> && totals_<F, R, T, O>
+constexpr auto inclusive_scan(R&& r, O&& out, F f, T init,
+                              source_location at = source_location::current()) {
+    auto to = out_for_(out, r, c"std::inclusive_scan", at);
+    for (auto&& x : r) {
+        init = f(std::move(init), x);
+        to.put(std::as_const(init));
+    }
+    return to.at;
+}
+/// Without an init the first total is the first element.
+export template <typename R, typename O, typename F>
+    requires copied_from_<R> && totals_<F, R, element_of_<R>, O>
+constexpr auto inclusive_scan(R&& r, O&& out, F f,
+                              source_location at = source_location::current()) {
+    auto to = out_for_(out, r, c"std::inclusive_scan", at);
+    auto it = r.begin();
+    auto end = r.end();
+    if (!(it != end)) {
+        return to.at;
+    }
+    element_of_<R> total = *it;
+    to.put(std::as_const(total));
+    for (++it; it != end; ++it) {
+        total = f(std::move(total), *it);
+        to.put(std::as_const(total));
+    }
+    return to.at;
+}
+export template <typename R, typename O>
+    requires copied_from_<R> && totals_<add_up_, R, element_of_<R>, O>
+constexpr auto inclusive_scan(R&& r, O&& out,
+                              source_location at = source_location::current()) {
+    return std::inclusive_scan(r, out, add_up_{}, at);
+}
+
+/// Writes init, init + a, init + a + b: for each element the total of those
+/// in front of it. The sizes of the parts give the places where they start.
+export template <typename R, typename O, typename T, typename F>
+    requires range<R> && copy_constructible<T> && totals_<F, R, T, O>
+constexpr auto exclusive_scan(R&& r, O&& out, T init, F f,
+                              source_location at = source_location::current()) {
+    auto to = out_for_(out, r, c"std::exclusive_scan", at);
+    for (auto&& x : r) {
+        // x may be what the total is written over.
+        T next = init;
+        next = f(std::move(next), x);
+        to.put(std::as_const(init));
+        init = std::move(next);
+    }
+    return to.at;
+}
+export template <typename R, typename O, typename T>
+    requires range<R> && copy_constructible<T> && totals_<add_up_, R, T, O>
+constexpr auto exclusive_scan(R&& r, O&& out, T init,
+                              source_location at = source_location::current()) {
+    return std::exclusive_scan(r, out, std::move(init), add_up_{}, at);
+}
+
+/// Writes a, b - a, c - b, or with f(b, a) in place of "-": what
+/// inclusive_scan makes the elements of again. They may be replaced.
+export template <typename R, typename O, typename F>
+    requires copied_from_<R> && destination<O, const element_of_<R>&> &&
+        requires(const element_of_<R>& x, F& f) {
+            { f(x, x) } -> destination_for_<O>;
+        }
+constexpr auto adjacent_difference(R&& r, O&& out, F f,
+                                   source_location at = source_location::current()) {
+    auto to = out_for_(out, r, c"std::adjacent_difference", at);
+    auto it = r.begin();
+    auto end = r.end();
+    if (!(it != end)) {
+        return to.at;
+    }
+    element_of_<R> before = *it;
+    to.put(std::as_const(before));
+    for (++it; it != end; ++it) {
+        element_of_<R> x = *it;
+        to.put(f(std::as_const(x), std::as_const(before)));
+        before = std::move(x);
+    }
+    return to.at;
+}
+export template <typename R, typename O>
+    requires copied_from_<R> && destination<O, const element_of_<R>&> &&
+        requires(const element_of_<R>& x) {
+            { x - x } -> destination_for_<O>;
+        }
+constexpr auto adjacent_difference(R&& r, O&& out,
+                                   source_location at = source_location::current()) {
+    return std::adjacent_difference(r, out, take_away_{}, at);
+}
+
+//===--- Two numbers ---------------------------------------------------===//
+
+/// x without its sign. The lowest number has no positive twin in T.
+template <typename T>
+constexpr make_unsigned_t<T> magnitude_(T x) {
+    using U = make_unsigned_t<T>;
+    return x < T(0) ? U(U(0) - U(x)) : U(x);
+}
+/// n as a T, for gcd and lcm.
+template <typename T, typename U>
+constexpr T fitting_(U n, const char* function, source_location at) {
+    if (n > U(numeric_limits<T>::max())) {
+        fail_range_(function, c"the result does not fit in the type", at);
+    }
+    return T(n);
+}
+
+/// The greatest common divisor by Stein's algorithm, which takes shifts and
+/// subtractions and no division.
+template <typename U>
+constexpr U gcd_(U a, U b) {
+    if (a == U(0)) {
+        return b;
+    }
+    if (b == U(0)) {
+        return a;
+    }
+    int32_t twos = std::countr_zero(U(a | b));
+    a = U(a >> std::countr_zero(a));
+    while (true) {
+        b = U(b >> std::countr_zero(b));
+        U low = a < b ? a : b;
+        b = a < b ? U(b - a) : U(a - b);
+        a = low;
+        if (b == U(0)) {
+            return U(a << twos);
+        }
+    }
+}
+
+/// The largest number that divides both, 0 for two zeros. It is never
+/// negative; one that does not fit in T, the lowest number's with 0 or
+/// itself, stops the program (C++ leaves it undefined).
+export template <integral T>
+constexpr T gcd(T a, T b, source_location at = source_location::current()) {
+    return fitting_<T>(gcd_(magnitude_(a), magnitude_(b)), c"std::gcd", at);
+}
+
+/// The smallest positive number that both divide, 0 if one of them is 0.
+/// One that does not fit in T stops the program.
+export template <integral T>
+constexpr T lcm(T a, T b, source_location at = source_location::current()) {
+    using U = make_unsigned_t<T>;
+    if (a == T(0) || b == T(0)) {
+        return T(0);
+    }
+    U x = magnitude_(a);
+    U y = magnitude_(b);
+    x = U(x / gcd_(x, y));
+    if (y > U(~U(0)) / x) {
+        fail_range_(c"std::lcm", c"the result does not fit in the type", at);
+    }
+    return fitting_<T>(U(x * y), c"std::lcm", at);
+}
+
+/// Halfway from a to b, where "(a + b) / 2" may go past the end of the
+/// type. Between two whole numbers it is the one nearer to a.
+export template <integral T>
+constexpr T midpoint(T a, T b) {
+    using U = make_unsigned_t<T>;
+    if (a > b) {
+        return T(U(a) - U(U(a) - U(b)) / U(2));
+    }
+    return T(U(a) + U(U(b) - U(a)) / U(2));
+}
+export template <floating_point T>
+constexpr T midpoint(T a, T b) {
+    // Halving loses a bit of a very small number, adding goes past the end
+    // for two very large ones.
+    constexpr T small = numeric_limits<T>::min() * T(2);
+    constexpr T large = numeric_limits<T>::max() / T(2);
+    T x = a < T(0) ? -a : a;
+    T y = b < T(0) ? -b : b;
+    if (x <= large && y <= large) {
+        return (a + b) / T(2);
+    }
+    if (x < small) {
+        return a + b / T(2);
+    }
+    if (y < small) {
+        return a / T(2) + b;
+    }
+    return a / T(2) + b / T(2);
+}
+/// Of two places in the same array.
+export template <typename T>
+constexpr T* midpoint(T* a, T* b) {
+    return a + (b - a) / 2;
+}

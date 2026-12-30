@@ -23,6 +23,7 @@ template <typename O> constexpr auto place(O&& out) {
   }
 KERN_WRITES(copy)
 KERN_WRITES(copy_if)
+KERN_WRITES(unique_copy)
 
 template <typename R, typename O, typename F>
 constexpr auto transform(R&& r, O&& out, F f) {
@@ -68,6 +69,10 @@ KERN_BEGINS(rotate)
 KERN_BEGINS(search)
 KERN_BEGINS(find_last)
 KERN_BEGINS(find_last_if)
+KERN_BEGINS(find_last_if_not)
+KERN_BEGINS(find_end)
+KERN_BEGINS(search_n)
+KERN_BEGINS(shift_right)
 
 // The result is whether there was a next one.
 template <typename... Args> constexpr bool next_permutation(Args&&... args) {
@@ -76,4 +81,27 @@ template <typename... Args> constexpr bool next_permutation(Args&&... args) {
 template <typename... Args> constexpr bool prev_permutation(Args&&... args) {
   return std::ranges::prev_permutation(std::forward<Args>(args)...).found;
 }
+
+template <typename R> constexpr auto shift_left(R&& r, std::ptrdiff_t n) {
+  return std::ranges::shift_left(r, n).end();
+}
+template <typename R, typename Y, typename N, typename F>
+constexpr auto partition_copy(R&& r, Y&& yes, N&& no, F pred) {
+  auto ends = std::ranges::partition_copy(r, place(yes), place(no), pred);
+  return std::pair{ends.out1, ends.out2};
+}
+template <typename R, typename O, typename... Rest>
+constexpr auto partial_sort_copy(R&& r, O&& out, Rest... rest) {
+  return std::ranges::partial_sort_copy(r, out, rest...).out;
+}
+
+// Those of <numeric> have no form for a whole range.
+#define KERN_NUMERIC(NAME)                                                     \
+  template <typename R, typename O, typename... Rest>                          \
+  constexpr auto NAME(R&& r, O&& out, Rest... rest) {                          \
+    return std::NAME(r.begin(), r.end(), place(out), rest...);                 \
+  }
+KERN_NUMERIC(inclusive_scan)
+KERN_NUMERIC(exclusive_scan)
+KERN_NUMERIC(adjacent_difference)
 } // namespace whole

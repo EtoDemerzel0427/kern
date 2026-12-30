@@ -253,6 +253,128 @@ constexpr auto transform(A&& a, B&& b, O&& out, F f,
     return std::transform(a, b, out, std::move(f), identity{}, identity{}, at);
 }
 
+/// Copies the elements, of those next to each other that same(first, other)
+/// holds for only the first.
+export template <typename R, typename O, typename F, typename P>
+    requires copied_from_<R> && destination<O, decltype(*declval<R&>().begin())> &&
+        relation_on_<F, R, P>
+constexpr auto unique_copy(R&& r, O&& out, F same, P proj,
+                           source_location at = source_location::current()) {
+    auto to = out_(out, c"std::unique_copy", at);
+    auto it = r.begin();
+    auto end = r.end();
+    if (!(it != end)) {
+        return to.at;
+    }
+    if constexpr (forward_range<R>) {
+        auto last = it;
+        to.put(*it);
+        for (++it; it != end; ++it) {
+            if (!same(proj(*last), proj(*it))) {
+                last = it;
+                to.put(*it);
+            }
+        }
+    } else {
+        // It cannot be looked at again later.
+        remove_cvref_t<decltype(*it)> last = *it;
+        to.put(std::as_const(last));
+        for (++it; it != end; ++it) {
+            auto&& x = *it;
+            if (!same(proj(last), proj(x))) {
+                last = x;
+                to.put(std::as_const(last));
+            }
+        }
+    }
+    return to.at;
+}
+export template <typename R, typename O, typename F>
+    requires copied_from_<R> && destination<O, decltype(*declval<R&>().begin())> &&
+        relation_on_<F, R, identity>
+constexpr auto unique_copy(R&& r, O&& out, F same,
+                           source_location at = source_location::current()) {
+    return std::unique_copy(r, out, std::move(same), identity{}, at);
+}
+export template <typename R, typename O>
+    requires copied_from_<R> && destination<O, decltype(*declval<R&>().begin())> &&
+        relation_on_<equal_to, R, identity>
+constexpr auto unique_copy(R&& r, O&& out, source_location at = source_location::current()) {
+    return std::unique_copy(r, out, equal_to{}, identity{}, at);
+}
+
+/// Copies the elements pred holds for to yes and the others to no. The
+/// answer is the places after the last of each.
+export template <typename R, typename Y, typename N, typename F, typename P>
+    requires range<R> && destination<Y, decltype(*declval<R&>().begin())> &&
+        destination<N, decltype(*declval<R&>().begin())> && predicate_on_<F, R, P>
+constexpr auto partition_copy(R&& r, Y&& yes, N&& no, F pred, P proj,
+                              source_location at = source_location::current()) {
+    auto to_yes = out_(yes, c"std::partition_copy", at);
+    auto to_no = out_(no, c"std::partition_copy", at);
+    for (auto&& x : r) {
+        if (pred(proj(x))) {
+            to_yes.put(std::forward<decltype(x)>(x));
+        } else {
+            to_no.put(std::forward<decltype(x)>(x));
+        }
+    }
+    return pair<decltype(to_yes.at), decltype(to_no.at)>{to_yes.at, to_no.at};
+}
+export template <typename R, typename Y, typename N, typename F>
+    requires range<R> && destination<Y, decltype(*declval<R&>().begin())> &&
+        destination<N, decltype(*declval<R&>().begin())> && predicate_on_<F, R, identity>
+constexpr auto partition_copy(R&& r, Y&& yes, N&& no, F pred,
+                              source_location at = source_location::current()) {
+    return std::partition_copy(r, yes, no, std::move(pred), identity{}, at);
+}
+
+/// Fills out with the smallest elements, sorted, as many as it has room
+/// for; r stays as it is and is gone through once. The answer is the place
+/// after the last, short of the end if r has fewer.
+export template <typename R, typename O, typename C, typename PR, typename PO>
+    requires range<R> && permutable_<O> && borrowed_range<O> &&
+        destination<O, decltype(*declval<R&>().begin())> && relation_on_<C, O, PO> &&
+        pairs_up_<C, R, O, PR, PO>
+constexpr auto partial_sort_copy(R&& r, O&& out, C comp, PR proj_r, PO proj_out) {
+    auto first = out.begin();
+    size_t room = size_t(out.end() - first);
+    size_t n = 0;
+    auto it = r.begin();
+    auto end = r.end();
+    for (; n < room && it != end; ++it) {
+        first[ptrdiff_t(n)] = *it;
+        ++n;
+    }
+    if (n != 0) {
+        // The largest of those kept is on top, to be the next one to go.
+        make_heap_(first, n, comp, proj_out);
+        for (; it != end; ++it) {
+            auto&& x = *it;
+            if (comp(proj_r(x), proj_out(*first))) {
+                *first = std::forward<decltype(x)>(x);
+                sift_down_(first, 0, n, comp, proj_out);
+            }
+        }
+        sort_heap_(first, n, comp, proj_out);
+    }
+    return first + ptrdiff_t(n);
+}
+export template <typename R, typename O, typename C>
+    requires range<R> && permutable_<O> && borrowed_range<O> &&
+        destination<O, decltype(*declval<R&>().begin())> && relation_on_<C, O, identity> &&
+        pairs_up_<C, R, O, identity, identity>
+constexpr auto partial_sort_copy(R&& r, O&& out, C comp) {
+    return std::partial_sort_copy(r, out, std::move(comp), identity{}, identity{});
+}
+export template <typename R, typename O>
+    requires range<R> && permutable_<O> && borrowed_range<O> &&
+        destination<O, decltype(*declval<R&>().begin())> && relation_on_<less, O, identity> &&
+        pairs_up_<less, R, O, identity, identity>
+constexpr auto partial_sort_copy(R&& r, O&& out) {
+    return std::partial_sort_copy(r, out, less{}, identity{}, identity{});
+}
+
 //===--- New values ----------------------------------------------------===//
 
 /// Puts value in place of the elements pred holds for.
@@ -544,6 +666,89 @@ constexpr auto rotate(R&& r, place_in_range_<R> middle,
     }
     swap_blocks_(middle - ptrdiff_t(left), middle, left);
     return result;
+}
+
+/// Moves every element n places to the front; the first n are gone. The
+/// answer is the new end, behind which the elements are whatever was moved
+/// out of them. If n is the size or more nothing is moved.
+export template <typename R>
+    requires movable_within_<R> && borrowed_range<R>
+constexpr auto shift_left(R&& r, size_t n) {
+    auto out = r.begin();
+    auto end = r.end();
+    if (n == 0) {
+        return end_place_(r);
+    }
+    auto it = out;
+    if constexpr (random_access_range<R>) {
+        size_t size = size_t(end - out);
+        if (n >= size) {
+            return out;
+        }
+        it = out + ptrdiff_t(n);
+        if constexpr (goes_as_bytes_<decltype(it), decltype(out)>) {
+            if !consteval {
+                memmove(out, it, (size - n) * sizeof(*out));
+                return out + ptrdiff_t(size - n);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < n; ++i) {
+            if (!(it != end)) {
+                return out;
+            }
+            ++it;
+        }
+    }
+    for (; it != end; ++it) {
+        *out = std::move(*it);
+        ++out;
+    }
+    return out;
+}
+
+/// Moves every element n places to the back; the last n are gone. The
+/// answer is where the first one is now: "std::shift_right(tail, 1)" makes
+/// room for one more in front of a tail whose last element is spare.
+export template <typename R>
+    requires movable_within_<R> && goes_back_<R> && borrowed_range<R>
+constexpr auto shift_right(R&& r, size_t n) {
+    auto first = r.begin();
+    if (n == 0) {
+        return first;
+    }
+    auto out = end_place_(r);
+    auto it = out;
+    if constexpr (random_access_range<R>) {
+        size_t size = size_t(out - first);
+        if (n >= size) {
+            return out;
+        }
+        it = out - ptrdiff_t(n);
+        if constexpr (goes_as_bytes_<decltype(it), decltype(first)>) {
+            if !consteval {
+                memmove(first + ptrdiff_t(n), first, (size - n) * sizeof(*first));
+                return first + ptrdiff_t(n);
+            }
+        }
+    } else {
+        auto end = out;
+        for (size_t i = 0; i < n; ++i) {
+            if (!(it != first)) {
+                return end;
+            }
+            --it;
+        }
+        if (!(it != first)) {
+            return end;
+        }
+    }
+    while (it != first) {
+        --it;
+        --out;
+        *out = std::move(*it);
+    }
+    return out;
 }
 
 /// Exchanges n elements at a with n at b.

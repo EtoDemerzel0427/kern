@@ -1,0 +1,698 @@
+// Audit of N4950, clause 27 [algorithms] and 28.5 [rand], continued from
+// lib-algorithms-more.kn: folds and running totals, the algorithms that
+// were still missing, gcd, lcm and midpoint, shuffle and sample;
+// docs/audit/lib.algorithms.md. The C++ twins are in
+// test/audit/Inputs/lib-algorithms-rest.cpp and need -Itest/audit/Inputs.
+// RUN: %audit %s
+
+//--- folds.kn
+// [alg.fold]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3, 4, 5};
+    std::vector<int32_t> none;
+    auto minus = [](int32_t a, int32_t b) { return a - b; };
+    std::println("{} {}", std::fold_right(v, 10, minus), std::fold_right(none, 7, minus));
+    std::println("{} {}", *std::fold_left_first(v, minus), std::fold_left_first(none, minus).has_value());
+    std::println("{} {}", *std::fold_right_last(v, minus), std::fold_right_last(none, minus).has_value());
+    std::vector<std::string> s = {"a", "b", "c"};
+    auto join = [](const std::string& a, const std::string& b) { return "(" + a + b + ")"; };
+    std::string z = "z";
+    std::println("{} {}", std::fold_right(s, z, join), *std::fold_left_first(s, join));
+    std::println("{} {}", *std::fold_right_last(s, join), s);
+    std::deque<int32_t> d = {3, 9, 4};
+    std::println("{}", *std::fold_left_first(d, [](int32_t a, int32_t b) { return std::max(a, b); }));
+    return 0;
+}
+//> -7 7
+//> -13 false
+//> 3 false
+//> (a(b(cz))) ((ab)c)
+//> (a(bc)) ["a", "b", "c"]
+//> 9
+
+//--- scans.kn
+// [partial.sum], [inclusive.scan], [exclusive.scan], [adjacent.difference]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3, 4};
+    std::vector<int32_t> w = {9, 9, 9, 9, 9};
+    std::vector<int32_t> none;
+    auto times = [](int32_t a, int32_t b) { return a * b; };
+    auto end = std::inclusive_scan(v, w);
+    std::println("{} {}", w, end - w.begin());
+    std::inclusive_scan(v, w, times);
+    std::println("{}", w);
+    std::inclusive_scan(v, w, times, 10);
+    std::println("{}", w);
+    std::exclusive_scan(v, w, 100);
+    std::println("{}", w);
+    std::exclusive_scan(v, w, 2, times);
+    std::println("{}", w);
+    std::adjacent_difference(v, w);
+    std::println("{}", w);
+    std::adjacent_difference(v, w, times);
+    std::println("{}", w);
+    std::println("{}", std::inclusive_scan(none, w) == w.begin());
+    std::println("{}", std::exclusive_scan(none, w, 1) == w.begin());
+    std::println("{}", std::adjacent_difference(none, w) == w.begin());
+    // Over the elements themselves, there and back.
+    std::inclusive_scan(v, v);
+    std::println("{}", v);
+    std::adjacent_difference(v, v);
+    std::println("{}", v);
+    std::exclusive_scan(v, v, 0);
+    std::println("{}", v);
+    std::vector<std::string> s = {"a", "b", "c"};
+    std::vector<std::string> t;
+    std::inclusive_scan(s, std::back_inserter(t));
+    std::println("{}", t);
+    std::exclusive_scan(s, std::back_inserter(t), std::string{"-"});
+    std::println("{} {}", t, s);
+    return 0;
+}
+//> [1, 3, 6, 10, 9] 4
+//> [1, 2, 6, 24, 9]
+//> [10, 20, 60, 240, 9]
+//> [100, 101, 103, 106, 9]
+//> [2, 2, 4, 12, 9]
+//> [1, 1, 1, 1, 9]
+//> [1, 2, 6, 12, 9]
+//> true
+//> true
+//> true
+//> [1, 3, 6, 10]
+//> [1, 2, 3, 4]
+//> [0, 1, 3, 6]
+//> ["a", "ab", "abc"]
+//> ["a", "ab", "abc", "-", "-a", "-ab"] ["a", "b", "c"]
+
+//--- scan-wide.kn
+// [inclusive.scan]: the totals have the type of the first one, so they may
+// be wider than the elements.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {2000000000, 2000000000, 2000000000};
+    std::vector<int64_t> w = {0, 0, 0};
+    std::exclusive_scan(v, w, int64_t(0), [](int64_t a, int32_t b) { return a + int64_t(b); });
+    std::println("{}", w);
+    std::inclusive_scan(v, w, [](int64_t a, int32_t b) { return a + int64_t(b); }, int64_t(0));
+    std::println("{}", w);
+    return 0;
+}
+//> [0, 2000000000, 4000000000]
+//> [2000000000, 4000000000, 6000000000]
+
+//--- numbers.kn
+// [numeric.ops.gcd], [numeric.ops.lcm], [numeric.ops.midpoint]
+import std;
+int32_t main() {
+    std::println("{} {} {} {}", std::gcd(12, 18), std::gcd(-12, 18), std::gcd(0, -5), std::gcd(0, 0));
+    std::println("{} {} {}", std::lcm(4, 6), std::lcm(-4, 6), std::lcm(0, 6));
+    std::println("{} {}", std::gcd(uint64_t(18446744073709551614), uint64_t(6)), std::lcm(uint8_t(15), uint8_t(17)));
+    std::println("{} {} {} {}", std::midpoint(1, 4), std::midpoint(4, 1), std::midpoint(-1, -4), std::midpoint(-3, 2));
+    int32_t most = std::numeric_limits<int32_t>::max();
+    int32_t least = std::numeric_limits<int32_t>::min();
+    std::println("{} {} {}", std::midpoint(most, most - 2), std::midpoint(least, most), std::midpoint(most, least));
+    std::println("{} {}", std::midpoint(uint8_t(250), uint8_t(255)), std::midpoint(uint8_t(255), uint8_t(0)));
+    double big = std::numeric_limits<double>::max();
+    double tiny = std::numeric_limits<double>::denorm_min();
+    std::println("{} {}", std::midpoint(big, big) == big, std::midpoint(-big, big));
+    std::println("{} {}", std::midpoint(tiny, tiny) == tiny, std::midpoint(big, tiny) == big / 2.0);
+    std::println("{} {}", std::midpoint(1.0, 2.0), std::midpoint(1.0f, 4.0f));
+    std::array<int32_t, 6> a = {0, 1, 2, 3, 4, 5};
+    int32_t* p = a.data();
+    std::println("{} {}", *std::midpoint(p, p + 5), *std::midpoint(p + 5, p));
+    return 0;
+}
+//> 6 6 5 0
+//> 12 12 0
+//> 2 255
+//> 2 3 -2 -1
+//> 2147483646 -1 0
+//> 252 128
+//> true 0
+//> true true
+//> 1.5 2.5
+//> 2 3
+
+//--- gcd-of-the-lowest.kn
+// [numeric.ops.gcd]/2: the lowest number has no positive twin, the answer
+// is there all the same.
+import std;
+int32_t main() {
+    int64_t low = std::numeric_limits<int64_t>::min();
+    std::println("{} {}", std::gcd(low, int64_t(48)), std::gcd(int8_t(-128), int8_t(96)));
+    return 0;
+}
+//> 16 32
+// kern-only: undefined behavior in C++
+
+//--- shifts.kn
+// [alg.shift]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3, 4, 5};
+    auto end = std::shift_left(v, 2);
+    std::println("{} {}", std::vector<int32_t>(v.begin(), end), end - v.begin());
+    v = std::vector<int32_t>{{1, 2, 3, 4, 5}};
+    auto first = std::shift_right(v, 2);
+    std::println("{} {}", std::vector<int32_t>(first, v.end()), first - v.begin());
+    v = std::vector<int32_t>{{1, 2, 3, 4, 5}};
+    std::println("{} {}", std::shift_left(v, 0) - v.begin(), std::shift_right(v, 0) - v.begin());
+    std::println("{} {}", std::shift_left(v, 5) - v.begin(), std::shift_right(v, 5) - v.begin());
+    std::println("{} {}", std::shift_left(v, 9) - v.begin(), std::shift_right(v, 9) - v.begin());
+    std::println("{}", v);
+    std::deque<std::string> s = {"a", "b", "c", "d"};
+    s.erase(std::shift_left(s, 1), s.end());
+    std::println("{}", s);
+    *std::shift_right(s, 1) = "x";
+    s[0] = "y";
+    std::println("{}", s);
+    return 0;
+}
+//> [3, 4, 5] 3
+//> [1, 2, 3] 2
+//> 5 0
+//> 0 5
+//> 0 5
+//> [1, 2, 3, 4, 5]
+//> ["b", "c", "d"]
+//> ["y", "x", "c"]
+
+//--- searches.kn
+// [alg.find.end], [alg.search]/search_n, [alg.find.last]/find_last_if_not
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 1, 2, 2, 2, 3};
+    std::vector<int32_t> what = {1, 2};
+    std::vector<int32_t> none;
+    std::println("{} {}", std::find_end(v, what) - v.begin(), std::find_end(what, v) == what.end());
+    std::println("{} {}", std::find_end(v, none) == v.end(), std::find_end(v, v) == v.begin());
+    std::println("{} {}", std::search_n(v, 2, 2) - v.begin(), std::search_n(v, 3, 2) - v.begin());
+    std::println("{} {}", std::search_n(v, 4, 2) == v.end(), std::search_n(v, 0, 9) == v.begin());
+    auto more = [](int32_t a, int32_t b) { return a > b; };
+    std::println("{}", std::search_n(v, 4, 1, more) - v.begin());
+    auto odd = [](int32_t x) { return x % 2 != 0; };
+    std::println("{} {}", std::find_last_if_not(v, odd) - v.begin(), std::find_last_if_not(none, odd) == none.end());
+    return 0;
+}
+//> 2 true
+//> true true
+//> 3 3
+//> true true
+//> 3
+//> 5 true
+
+//--- permutation-of.kn
+// [alg.is.permutation]
+import std;
+struct Item {
+    std::string name;
+    int32_t id;
+};
+int32_t main() {
+    std::vector<int32_t> a = {1, 2, 2, 3};
+    std::deque<int32_t> b = {2, 3, 1, 2};
+    std::vector<int32_t> c = {1, 1, 2, 3};
+    std::vector<int32_t> none;
+    std::println("{} {} {}", std::is_permutation(a, b), std::is_permutation(a, c), std::is_permutation(a, none));
+    std::println("{}", std::is_permutation(none, none));
+    std::vector<std::string> s = {"x", "y", "x"};
+    std::vector<std::string> t = {"y", "x", "x"};
+    std::println("{}", std::is_permutation(s, t));
+    std::vector<Item> items = {Item{"y", 1}, Item{"x", 2}, Item{"x", 3}};
+    auto name = [](const Item& i) -> const std::string& { return i.name; };
+    std::println("{}", std::is_permutation(items, s, std::equal_to{}, name, std::identity{}));
+    // Many, where Kern sorts them.
+    std::vector<int32_t> many;
+    for (int32_t i = 0; i < 1000; ++i) {
+        many.push_back(i * 7 % 100);
+    }
+    std::vector<int32_t> other = many;
+    std::reverse(other);
+    std::println("{}", std::is_permutation(many, other));
+    other[3] = other[3] + 1;
+    std::println("{}", std::is_permutation(many, other));
+    return 0;
+}
+//> true false false
+//> true
+//> true
+//> true
+//> true
+//> false
+
+//--- copies.kn
+// [alg.unique]/unique_copy, [alg.partitions]/partition_copy,
+// [partial.sort.copy]
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {3, 3, 1, 4, 4, 4, 1, 5};
+    std::vector<int32_t> out;
+    std::unique_copy(v, std::back_inserter(out));
+    std::println("{}", out);
+    std::vector<int32_t> odd;
+    std::array<int32_t, 4> even = {0, 0, 0, 0};
+    auto ends = std::partition_copy(v, std::back_inserter(odd), even.begin(), [](int32_t x) { return x % 2 != 0; });
+    std::println("{} {} {}", odd, even, ends.second - even.begin());
+    std::vector<int32_t> top = {0, 0, 0};
+    auto end = std::partial_sort_copy(v, top);
+    std::println("{} {}", top, end == top.end());
+    std::partial_sort_copy(v, top, std::greater{});
+    std::println("{}", top);
+    std::vector<int32_t> room = {0, 0, 0, 0, 0, 0, 0, 0, 7, 7};
+    std::println("{}", std::partial_sort_copy(v, room) - room.begin());
+    std::println("{}", room);
+    std::vector<int32_t> none;
+    std::println("{} {}", std::partial_sort_copy(v, none) == none.end(), std::partial_sort_copy(none, top) == top.begin());
+    return 0;
+}
+//> [3, 1, 4, 1, 5]
+//> [3, 3, 1, 1, 5] [4, 4, 4, 0] 3
+//> [1, 1, 3] true
+//> [5, 4, 4]
+//> 8
+//> [1, 1, 3, 3, 4, 4, 4, 5, 7, 7]
+//> true true
+
+//--- minmax-two.kn
+// [alg.min.max]: the smaller and the larger of two.
+import std;
+int32_t main() {
+    int32_t a = 3;
+    int32_t b = 1;
+    auto [low, high] = std::minmax(a, b);
+    std::println("{} {}", low, high);
+    std::string s = "b";
+    std::string t = "a";
+    auto r = std::minmax(s, t, std::greater{});
+    std::println("{} {}", r.min, r.max);
+    return 0;
+}
+//> 1 3
+//> b a
+
+//--- minmax-temporaries.kn
+// [alg.min.max]: values, where C++ gives references to what is gone.
+import std;
+int32_t main() {
+    auto r = std::minmax(std::string{"b"}, std::string{"a"});
+    std::println("{} {}", r.min, r.max);
+    return 0;
+}
+//> a b
+// kern-only: undefined behavior in C++
+
+//--- one-pass.kn
+// Ranges that can be gone through once.
+import std;
+class Counter {
+    int32_t* at_;
+
+public:
+    using iterator_concept = std::input_iterator_tag;
+    using value_type = int32_t;
+    using difference_type = ptrdiff_t;
+    constexpr Counter(int32_t* at) : at_{at} {}
+    constexpr int32_t operator*() const { return *at_ / 2; }
+    constexpr Counter& operator++() { ++*at_; return *this; }
+    constexpr void operator++(int32_t) { ++*at_; }
+    constexpr bool operator==(std::default_sentinel_t) const { return *at_ >= 8; }
+};
+struct Numbers {
+    int32_t* at;
+    constexpr Counter begin() const { return Counter{at}; }
+    constexpr std::default_sentinel_t end() const { return std::default_sentinel; }
+};
+int32_t main() {
+    int32_t at = 0;
+    std::vector<int32_t> out;
+    std::unique_copy(Numbers{&at}, std::back_inserter(out));
+    std::println("{}", out);
+    at = 0;
+    std::println("{}", *std::fold_left_first(Numbers{&at}, [](int32_t a, int32_t b) { return a * 10 + b; }));
+    at = 0;
+    std::vector<int32_t> top = {0, 0, 0};
+    std::partial_sort_copy(Numbers{&at}, top, std::greater{});
+    std::println("{}", top);
+    return 0;
+}
+//> [0, 1, 2, 3]
+//> 112233
+//> [3, 3, 2]
+
+//--- random.kn
+// Many random ranges, against the C++ library.
+import std;
+struct Sum {
+    uint64_t h;
+    void add(int64_t x) { h = (h ^ uint64_t(x)) * uint64_t(1099511628211); }
+    void add_all(const std::vector<int32_t>& v) {
+        for (int32_t x : v) {
+            add(int64_t(x));
+        }
+        add(-1);
+    }
+};
+std::vector<int32_t> make(std::mt19937& r, uint32_t most) {
+    std::vector<int32_t> v;
+    uint32_t n = r() % most;
+    uint32_t values = r() % uint32_t(5) + uint32_t(1);
+    for (uint32_t i = uint32_t(0); i < n; ++i) {
+        v.push_back(int32_t(r() % values));
+    }
+    return v;
+}
+int32_t main() {
+    std::mt19937 r{uint32_t(7)};
+    Sum sum{uint64_t(0)};
+    for (int32_t round = 0; round < 3000; ++round) {
+        std::vector<int32_t> a = make(r, round % 10 == 0 ? uint32_t(200) : uint32_t(12));
+        std::vector<int32_t> b = make(r, uint32_t(4));
+        std::vector<int32_t> c = a;
+        size_t n = size_t(r() % uint32_t(8));
+        sum.add(int64_t(std::find_end(a, b) - a.begin()));
+        sum.add(int64_t(std::search_n(a, n, 1) - a.begin()));
+        sum.add(int64_t(std::is_permutation(a, b) ? 1 : 0));
+        std::vector<int32_t> d = make(r, uint32_t(6));
+        sum.add(int64_t(std::is_permutation(d, b) ? 1 : 0));
+        for (size_t i = 1; i < c.size(); ++i) {
+            std::swap(c[i], c[size_t(r()) % i]);
+        }
+        sum.add(int64_t(std::is_permutation(a, c) ? 1 : 0));
+        if (!c.empty()) {
+            c[0] = c[0] + 1;
+            sum.add(int64_t(std::is_permutation(a, c) ? 1 : 0));
+        }
+        c = a;
+        auto end = std::shift_left(c, n);
+        sum.add_all(std::vector<int32_t>(c.begin(), end));
+        c = a;
+        auto first = std::shift_right(c, n);
+        sum.add_all(std::vector<int32_t>(first, c.end()));
+        std::vector<int32_t> out;
+        std::unique_copy(a, std::back_inserter(out));
+        std::inclusive_scan(a, std::back_inserter(out));
+        std::exclusive_scan(a, std::back_inserter(out), 5);
+        std::adjacent_difference(a, std::back_inserter(out));
+        sum.add_all(out);
+        std::vector<int32_t> top;
+        top.resize(n);
+        end = std::partial_sort_copy(a, top);
+        sum.add_all(std::vector<int32_t>(top.begin(), end));
+        int32_t x = int32_t(r()) >> int32_t(r() % uint32_t(31));
+        int32_t y = int32_t(r()) >> int32_t(r() % uint32_t(31));
+        if (x != std::numeric_limits<int32_t>::min() && y != std::numeric_limits<int32_t>::min()) {
+            sum.add(int64_t(std::gcd(x, y)));
+        }
+        sum.add(std::lcm(int64_t(x), int64_t(y)));
+        sum.add(int64_t(std::midpoint(x, y)));
+    }
+    std::println("{}", sum.h);
+    return 0;
+}
+//> 9415599735739899860
+
+//--- generators.kn
+// [rand.predef]: the 10000th number of each, and the rest of what they do.
+import std;
+int32_t main() {
+    std::mt19937 a;
+    std::mt19937_64 b;
+    a.discard(uint64_t(9999));
+    for (int32_t i = 0; i < 9999; ++i) {
+        b();
+    }
+    std::println("{} {}", a(), b());
+    std::mt19937 c{uint32_t(1)};
+    std::mt19937 d{uint32_t(1)};
+    std::println("{}", c == d);
+    c.discard(uint64_t(623));
+    c.discard(uint64_t(1));
+    c.discard(uint64_t(624));
+    c.discard(uint64_t(1300));
+    c.discard(uint64_t(0));
+    for (int32_t i = 0; i < 2548; ++i) {
+        d();
+    }
+    std::println("{} {}", c() == d(), c());
+    b.seed(uint64_t(42));
+    std::println("{} {}", b(), std::mt19937_64::max());
+    std::random_device device;
+    bool differ = false;
+    uint32_t first = device();
+    for (int32_t i = 0; i < 10; ++i) {
+        differ = differ || device() != first;
+    }
+    std::println("{}", differ);
+    return 0;
+}
+//> 4123659995 9981545732273789042
+//> true
+//> true 856465140
+//> 13930160852258120406 18446744073709551615
+//> true
+
+//--- chance.kn
+// [alg.random.shuffle], [alg.random.sample], [rand.dist.uni.int]: every
+// result comes up about as often as the others.
+import std;
+/// Gives only 6 numbers: whole bits have to be put together from them.
+struct Die {
+    std::mt19937 g;
+    using result_type = uint8_t;
+    static constexpr uint8_t min() { return uint8_t(1); }
+    static constexpr uint8_t max() { return uint8_t(6); }
+    uint8_t operator()() {
+        uint32_t x = g() >> 29;
+        while (x >= uint32_t(6)) {
+            x = g() >> 29;
+        }
+        return uint8_t(x + uint32_t(1));
+    }
+};
+template <typename C>
+bool even(const C& counts, int32_t expected) {
+    return std::all_of(counts, [&](int32_t n) { return n > expected * 9 / 10 && n < expected * 11 / 10; });
+}
+template <typename G>
+void check(G g) {
+    std::array<int32_t, 24> orders{};
+    std::array<int32_t, 10> picks{};
+    std::array<int32_t, 7> values{};
+    bool ok = true;
+    for (int32_t round = 0; round < 120000; ++round) {
+        std::array<int32_t, 4> a = {0, 1, 2, 3};
+        std::shuffle(a, g);
+        int32_t which = 0;
+        for (size_t i = 0; i < 4; ++i) {
+            int32_t before = 0;
+            for (size_t j = i + 1; j < 4; ++j) {
+                before += a[j] < a[i] ? 1 : 0;
+            }
+            which = which * int32_t(4 - i) + before;
+        }
+        orders[size_t(which)] += 1;
+        std::array<int32_t, 5> from = {0, 1, 2, 3, 4};
+        std::array<int32_t, 2> two = {0, 0};
+        ok = ok && std::sample(from, two, 2, g) == two.end() && two[0] < two[1];
+        // The pairs in order: 01 02 03 04 12 13 14 23 24 34.
+        picks[size_t(two[0] * (9 - two[0]) / 2 + two[1] - two[0] - 1)] += 1;
+        values[size_t(std::uniform_int_distribution{-3, 3}(g) + 3)] += 1;
+    }
+    std::println("{} {} {} {}", ok, even(orders, 5000), even(picks, 12000), even(values, 17142));
+}
+int32_t main() {
+    check(std::mt19937{uint32_t(1)});
+    check(std::mt19937_64{uint64_t(1)});
+    check(Die{std::mt19937{uint32_t(1)}});
+    std::mt19937 g;
+    std::uniform_int_distribution all{std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()};
+    std::uniform_int_distribution wide{int64_t(-3000000000), int64_t(3000000000)};
+    bool negative = false;
+    bool positive = false;
+    bool inside = true;
+    for (int32_t i = 0; i < 1000; ++i) {
+        int64_t x = all(g);
+        negative = negative || x < 0;
+        positive = positive || x > 0;
+        x = wide(g);
+        inside = inside && x >= int64_t(-3000000000) && x <= int64_t(3000000000);
+    }
+    std::println("{} {} {}", negative, positive, inside);
+    std::println("{}", std::uniform_int_distribution{5, 5}(g));
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<int32_t> out;
+    std::sample(v, std::back_inserter(out), 9, g);
+    std::sample(v, std::back_inserter(out), 0, g);
+    std::println("{}", out);
+    return 0;
+}
+//> true true true true
+//> true true true true
+//> true true true true
+//> true true true
+//> 5
+//> [1, 2, 3]
+
+//--- same-everywhere.kn
+// The order a seed gives is part of what the library promises.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    std::mt19937_64 g{uint64_t(1)};
+    std::shuffle(v, g);
+    std::println("{}", v);
+    std::vector<int32_t> three;
+    std::sample(v, std::back_inserter(three), 3, g);
+    std::println("{} {}", three, std::uniform_int_distribution{1, 1000}(g));
+    return 0;
+}
+//> [9, 4, 6, 8, 3, 2, 7, 1, 5]
+//> [6, 2, 1] 292
+// kern-only: each C++ library gives another order
+
+//--- moves-only.kn
+// Elements that cannot be copied.
+import std;
+int32_t main() {
+    std::vector<std::unique_ptr<int32_t>> v;
+    for (int32_t i = 0; i < 6; ++i) {
+        v.push_back(std::make_unique<int32_t>(i));
+    }
+    std::mt19937 g;
+    std::shuffle(v, g);
+    v.erase(std::shift_left(v, 1), v.end());
+    v.erase(v.begin(), std::shift_right(v, 1));
+    std::println("{}", v.size());
+    std::println("{}", std::all_of(v, [](const std::unique_ptr<int32_t>& p) { return p != nullptr; }));
+    return 0;
+}
+//> 4
+//> true
+
+//--- at-compile-time.kn
+// [algorithm.syn], [numeric.ops.overview]: constexpr.
+import std;
+constexpr int32_t work() {
+    std::array<int32_t, 5> a = {5, 2, 6, 1, 3};
+    std::array<int32_t, 5> b = {0, 0, 0, 0, 0};
+    std::inclusive_scan(a, b);
+    int32_t n = b[4];
+    std::shift_left(b, 2);
+    n = n * 100 + b[0];
+    b = a;
+    std::reverse(b);
+    n = n * 10 + (std::is_permutation(a, b) ? 1 : 0);
+    n = n * 100 + std::gcd(48, 36);
+    std::array<int32_t, 2> top = {0, 0};
+    std::partial_sort_copy(a, top);
+    return n * 10 + top[1] + *std::fold_left_first(a, [](int32_t x, int32_t y) { return x > y ? x : y; });
+}
+int32_t main() {
+    constexpr int32_t n = work();
+    static_assert(std::midpoint(3, 6) == 4 && std::lcm(4, 10) == 20);
+    std::println("{}", n);
+    return 0;
+}
+//> 17131128
+
+//--- at-compile-time-chance.kn
+// The generators and shuffle as well, which C++ does from C++26 on.
+import std;
+constexpr int32_t work() {
+    std::mt19937 g{uint32_t(3)};
+    std::array<int32_t, 5> a = {1, 2, 3, 4, 5};
+    std::shuffle(a, g);
+    return std::fold_left(a, 0, [](int32_t t, int32_t x) { return t * 10 + x; });
+}
+int32_t main() {
+    constexpr int32_t n = work();
+    std::println("{}", n == work());
+    return 0;
+}
+//> true
+// kern-only: not in C++23
+
+//--- no-room-scan.kn
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1, 2};
+    std::vector<int32_t> w = {0};
+    std::inclusive_scan(v, w);
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- gcd-too-large.kn
+// [numeric.ops.gcd]/2
+import std;
+int32_t main() {
+    std::println("{}", std::gcd(std::numeric_limits<int32_t>::min(), 0));
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- lcm-too-large.kn
+// [numeric.ops.lcm]/2
+import std;
+int32_t main() {
+    std::println("{}", std::lcm(1 << 20, (1 << 20) - 1));
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- crossed-distribution.kn
+// [rand.dist.uni.int]/2
+import std;
+int32_t main() {
+    std::uniform_int_distribution d{6, 1};
+    return 0;
+}
+// exit-code: -6
+// kern-only: undefined behavior in C++
+
+//--- errors.kn
+// [algorithms.requirements]: what is wrong is said at the call.
+import std;
+struct Plain {
+    int32_t v;
+};
+int32_t main() {
+    std::vector<Plain> p = {Plain{1}};
+    std::vector<int32_t> v = {2, 1};
+    const std::vector<int32_t> c = {2, 1};
+    std::vector<std::string> s;
+    std::mt19937 g;
+    std::inclusive_scan(p, p); // expect-error: 'std::forward<A>(a) + b' is not valid
+    std::inclusive_scan(v, s); // expect-error: '*out = std::forward<T>(result)' is not valid
+    std::exclusive_scan(v, v, s); // expect-error: does not hold
+    std::shuffle(v, 1); // expect-error: 'g' is not a function
+    std::shuffle(c, g); // expect-error: cannot assign to a const object
+    std::shift_left(c, 1); // expect-error: cannot assign to a const object
+    std::is_permutation(p, p); // expect-error: 'a == b' is not valid
+    std::gcd(1.5, 2.5); // expect-error: 'double' does not satisfy 'integral'
+    std::gcd(1, int64_t(2)); // expect-error: template parameter 'T' of 'gcd' would be 'int32_t' for an earlier argument and 'int64_t'
+    std::fold_right(v, 0, 5); // expect-error: 'f' is not a function
+    std::partial_sort_copy(v, std::back_inserter(v)); // expect-error: does not satisfy 'permutable_'
+    return 0;
+}
+
+//--- other-names.kn
+// Names C++ has and Kern does not, and what to write.
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {1};
+    std::partial_sum(v, v); // expect-error: write 'std::inclusive_scan'
+    std::reverse_copy(v, v); // expect-error: copy 'v | std::views::reverse'
+    std::copy_backward(v, v); // expect-error: 'std::shift_right' moves elements towards the end
+    std::inner_product(v, v, 0); // expect-error: write 'std::fold_left(v, init, f)', where f does both
+    std::rand(); // expect-error: write 'std::uniform_int_distribution{a, b}(g)'
+    std::minstd_rand g; // expect-error: write 'std::mt19937_64'
+    return 0;
+}
+// kern-only: they exist in C++
