@@ -181,8 +181,49 @@ void Builder::reset(Function &Fn) {
   F = &Fn;
   Cur = {};
   Loc = {};
+  Line = {};
+  Scope = 0;
   TypeIndex.clear();
   CalleeIndex.clear();
+}
+
+void Builder::startDebugInfo(llvm::SMLoc Where) {
+  F->Debug = std::make_unique<DebugInfo>();
+  F->Debug->Scopes.push_back({0, Where});
+  F->Debug->Places.resize(F->Insts.size());
+}
+
+void Builder::startBody() {
+  if (F->Debug)
+    F->Debug->BodyStart = F->Insts.size();
+}
+
+void Builder::pushScope(llvm::SMLoc Where) {
+  if (!F->Debug)
+    return;
+  F->Debug->Scopes.push_back({Scope, Where});
+  Scope = F->Debug->Scopes.size() - 1;
+}
+
+void Builder::popScope() {
+  if (F->Debug)
+    Scope = F->Debug->Scopes[Scope].Parent;
+}
+
+void Builder::variable(DebugInfo::Variable V) {
+  if (!F->Debug)
+    return;
+  V.Scope = Scope;
+  V.At = Cur.Id;
+  V.Before = F->Blocks[Cur.Id].Insts.size();
+  F->Debug->Variables.push_back(V);
+}
+
+void Builder::staticVariable(DebugInfo::Variable V, const StaticLocalRef &S) {
+  if (!F->Debug)
+    return;
+  V.Static = internStatic(S);
+  variable(V);
 }
 
 uint32_t Builder::internType(QualType T) {
@@ -225,6 +266,8 @@ Value Builder::append(Inst I) {
   assert(!hasTerminator() && "the block has ended");
   F->Insts.push_back(I);
   F->Locs.push_back(Loc);
+  if (F->Debug)
+    F->Debug->Places.push_back({getCurrentLine(), Scope});
   uint32_t Id = F->Insts.size() - 1;
   F->Blocks[Cur.Id].Insts.push_back(Id);
   return {Id};

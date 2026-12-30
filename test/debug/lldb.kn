@@ -1,0 +1,82 @@
+// A program under lldb: where it is, what its variables hold, and calling
+// its functions.
+
+// REQUIRES: lldb
+// RUN: %plain_kernc -g %s -o %t
+// RUN: lldb -b -s %S/Inputs/lldb.txt %t | FileCheck %s
+
+struct Shape {
+    int32_t id = 9;
+    virtual int32_t area() const { return 1; }
+    virtual int32_t sides(int32_t k) const { return k; }
+};
+struct Square : Shape {
+    int32_t side = 4;
+    int32_t area() const override {
+        return side * side;
+    }
+    int32_t sides(int32_t k) const override { return 4 + k; }
+};
+struct Named { virtual int32_t tag() const = 0; };
+struct Tile : Square, Named { int32_t tag() const override { return 66; } };
+
+struct Base { int32_t b = 11; };
+struct Left : virtual Base { int32_t l = 2; };
+struct Right : virtual Base { int32_t r = 3; };
+struct Both : Left, Right {
+    static constinit int32_t made = 6;
+    int32_t plain(int32_t z) const { return z + b; }
+};
+
+constexpr int32_t limit = -42;
+constinit int32_t counter = 5;
+
+template <typename T>
+T biggest(T a, T b) {
+    return a > b ? a : b;
+}
+
+int32_t work(const Shape& shape, const Named& named, Both both) {
+    int32_t total = biggest(3, 8);
+    {
+        int32_t total = 70;
+        counter += total;
+    }
+    return total + shape.area();
+}
+
+int32_t main() {
+    Tile tile;
+    return work(tile, tile, Both{}) == 24 ? 0 : 1;
+}
+
+// CHECK: stop reason = breakpoint
+// CHECK: (lldb) bt
+// CHECK: frame #0: {{.*}}`Square::area(this=0x{{[0-9a-f]+}}) const at lldb.kn:16:
+// CHECK: frame #1: {{.*}}`work(shape=0x{{[0-9a-f]+}}, named=0x{{[0-9a-f]+}}, both={{.*}}) at lldb.kn:45:
+// CHECK: frame #2: {{.*}}`main at lldb.kn:50:
+// CHECK: {{^}}(lldb) frame variable
+// CHECK: (Both) both = {
+// CHECK:   Left = {
+// CHECK:     Base = (b = 11)
+// CHECK:     l = 2
+// CHECK:   Right = {
+// CHECK:     Base = (b = 11)
+// CHECK:     r = 3
+// CHECK: (int32_t) total = 8
+// CHECK: (lldb) p shape.area()
+// CHECK-NEXT: (int32_t) 16
+// CHECK: (lldb) p shape.sides(3)
+// CHECK-NEXT: (int32_t) 7
+// CHECK: (lldb) p named.tag()
+// CHECK-NEXT: (int32_t) 66
+// CHECK: (lldb) p both.plain(2)
+// CHECK-NEXT: (int32_t) 13
+// CHECK: (lldb) p both.b
+// CHECK-NEXT: (int32_t) 11
+// CHECK: (lldb) p limit
+// CHECK-NEXT: (const int32_t) -42
+// CHECK: (lldb) p counter
+// CHECK-NEXT: (int32_t) 75
+// CHECK: (lldb) p Both::made
+// CHECK-NEXT: (int32_t) 6

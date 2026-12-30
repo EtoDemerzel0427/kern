@@ -5396,7 +5396,8 @@ void Sema::checkFunctionBody(FunctionDecl *F) {
   llvm::SmallVector<hir::Stmt *, 32> Typed;
   for (Stmt *S : F->getBody()->getBody())
     Typed.push_back(checkStmt(S));
-  typedBody().Code = typedBlock(Typed, F->getBody()->getLoc());
+  typedBody().Code =
+      typedBlock(Typed, F->getBody()->getLoc(), F->getBody()->getCloseLoc());
   settleReturns();
   finishImmediates(F);
   // No "return value;": "auto" is void. "auto&" has nothing to refer to.
@@ -7370,7 +7371,8 @@ hir::Block *Sema::checkSubstatement(Stmt *S, const Scope *Statement) {
       Typed.push_back(checkStmt(Child));
   else
     Typed.push_back(checkStmt(S));
-  return typedBlock(Typed, S->getLoc());
+  auto *C = dyn_cast<CompoundStmt>(S);
+  return typedBlock(Typed, S->getLoc(), C ? C->getCloseLoc() : llvm::SMLoc());
 }
 
 hir::Stmt *Sema::checkFor(ForStmt *F, const Scope *Range) {

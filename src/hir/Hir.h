@@ -486,8 +486,10 @@ protected:
 
 struct Block : Stmt {
   llvm::ArrayRef<Stmt *> Stmts;
-  Block(llvm::ArrayRef<Stmt *> S, llvm::SMLoc L)
-      : Stmt(StmtKind::Block, L), Stmts(S) {}
+  /// Its '}', if it has one.
+  llvm::SMLoc End;
+  Block(llvm::ArrayRef<Stmt *> S, llvm::SMLoc L, llvm::SMLoc End)
+      : Stmt(StmtKind::Block, L), Stmts(S), End(End) {}
   KERN_HIR_STMT(Block)
 };
 /// A local variable gets its first value.

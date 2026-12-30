@@ -51,14 +51,15 @@ hir::Expr *Sema::typedDefault(QualType T, llvm::SMLoc Loc) {
 // Statements and variables
 //===----------------------------------------------------------------------===//
 
-hir::Block *Sema::typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts,
-                             llvm::SMLoc Loc) {
+hir::Block *Sema::typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts, llvm::SMLoc Loc,
+                             llvm::SMLoc End) {
   llvm::SmallVector<hir::Stmt *, 16> Kept;
   for (hir::Stmt *S : Stmts)
     if (S)
       Kept.push_back(S);
   hir::Body &B = typedBody();
-  return B.make<hir::Block>(B.copy(llvm::ArrayRef<hir::Stmt *>(Kept)), Loc);
+  return B.make<hir::Block>(B.copy(llvm::ArrayRef<hir::Stmt *>(Kept)), Loc,
+                            End);
 }
 
 hir::Declare *Sema::typedVariable(const VarDecl *V, hir::Expr *Init) {

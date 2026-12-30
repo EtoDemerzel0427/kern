@@ -1,0 +1,22 @@
+// With -g the lines of a template are in the object file of every module
+// that uses it, so those are compiled again when it moves; and what is
+// known of a class does not depend on what else was compiled this time.
+// By hand, for all programs:
+//   utils/incremental.py -j8 --edits 40 --flags=-g test/modules/Inputs/*
+
+// RUN: rm -rf %t && mkdir -p %t/src/lib %t/src/use %t/src/plain
+// RUN: printf 'export template <typename T> T twice(T v) { return v + v; }\nexport struct D { int32_t n = 1; };\nexport int32_t one() { return 1; }\n' > %t/src/lib/lib.kn
+// RUN: printf 'import lib;\nexport int32_t use() { return lib::twice(2); }\n' > %t/src/use/use.kn
+// RUN: printf 'import lib;\nexport int32_t plain() { return lib::one(); }\n' > %t/src/plain/plain.kn
+// RUN: printf 'import use;\nimport plain;\nint32_t main() { return use::use() + plain::plain() - 5; }\n' > %t/src/main.kn
+// RUN: %plain_path -g %t/src --cache-dir %t/cache -o %t/a && %t/a
+// RUN: %plain_path -g %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=NOTHING
+// NOTHING-NOT: compiling
+// RUN: sed -i.bak '1s/^/\/\/ a line on top\n/' %t/src/lib/lib.kn
+// RUN: %plain_path -g %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=MOVED
+// MOVED-DAG: compiling lib
+// MOVED-DAG: compiling use
+// MOVED-DAG: up to date plain
+
+// RUN: "%python" %S/../../utils/incremental.py --kernc %plain_path -j2 --edits 24 --flags=-g %S/../modules/Inputs/dense | FileCheck %s --check-prefix=EDITS
+// EDITS: 1 programs, 24 edits, {{.*}} 0 wrong

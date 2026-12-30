@@ -1,0 +1,13 @@
+breakpoint set -n Square::area
+run
+bt
+up
+frame variable
+p shape.area()
+p shape.sides(3)
+p named.tag()
+p both.plain(2)
+p both.b
+p limit
+p counter
+p Both::made

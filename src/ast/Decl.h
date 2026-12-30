@@ -1126,6 +1126,9 @@ struct ClosureInfo : Surroundings {
   /// lambda is in. With neither, it is in a static_assert or in the value
   /// of a name of an enum, and its code only ever runs while compiling.
   const VarDecl *Variable = nullptr;
+  /// In "([xs] { f(xs); }(), ...)": for which element of the pack this one
+  /// is, for each pack expanded around it. They are different types.
+  llvm::ArrayRef<unsigned> Elements;
   /// What '*this' is in the enclosing code, captured or not: operands that
   /// are not evaluated can name it. Null where there is none.
   QualType OuterObject;
@@ -1262,6 +1265,12 @@ public:
   /// class is also one of the primary base.
   void getVBaseTableOrder(
       llvm::SmallVectorImpl<const RecordDecl *> &Out) const;
+  /// Where in the table, in steps of 8 bytes from the address objects
+  /// hold, the place of virtual base number K of that order is. At -1 is
+  /// how far the object starts before this pointer, -2 is unused: where the
+  /// Itanium C++ ABI has its type information. lldb finds virtual bases by
+  /// that ABI, whatever the debug information says.
+  static int64_t getVBaseTableIndex(unsigned K) { return -3 - int64_t(K); }
   /// Whether an object has a pointer to a table: for virtual functions,
   /// or to find its virtual bases.
   bool isDynamic() const { return isPolymorphic() || hasVirtualBases(); }

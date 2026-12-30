@@ -407,6 +407,48 @@ struct BlockData {
   Likelihood Hint = Likelihood::None;
 };
 
+/// What a debugger wants to know about a function beside its code (kernc
+/// -g). No instruction depends on it, and neither the textual form nor the
+/// interpreter knows of it.
+struct DebugInfo {
+  /// A block with variables of its own. Scope 0 is the function.
+  struct Scope {
+    uint32_t Parent;
+    llvm::SMLoc Loc;
+  };
+  /// Which line an instruction belongs to, and the scope it is in. The
+  /// line is not always Function::getLoc, which says what a message about
+  /// the instruction points at: a destructor run at the end of a scope is
+  /// at the '}' for a debugger, and at the variable for a message.
+  struct Place {
+    llvm::SMLoc Loc;
+    uint32_t Scope = 0;
+  };
+  /// A variable, from an instruction on.
+  struct Variable {
+    llvm::StringRef Name;
+    QualType Ty;
+    llvm::SMLoc Loc;
+    uint32_t Scope = 0;
+    /// The address of the object; for a reference, of what it refers to.
+    /// Neither changes. Nothing for a static variable.
+    uint32_t Addr = 0;
+    /// For a static variable, an index into Function::Statics.
+    uint32_t Static = 0;
+    /// Which parameter it is, from 1; 0 for none.
+    unsigned Param = 0;
+    bool IsThis = false;
+    /// It is there before instruction number Before of block At.
+    uint32_t At = 0, Before = 0;
+  };
+  std::vector<Scope> Scopes;
+  /// For each instruction.
+  std::vector<Place> Places;
+  std::vector<Variable> Variables;
+  /// The instructions before this one bring in the parameters.
+  uint32_t BodyStart = 0;
+};
+
 class Function {
 public:
   explicit Function(const FunctionDecl *Decl);
@@ -454,12 +496,15 @@ public:
   const Inst &getInst(Value V) const { return Insts[V.Id]; }
   /// Where in the source the code that became instruction V is, if known.
   llvm::SMLoc getLoc(Value V) const { return Locs[V.Id]; }
+  /// Null without -g.
+  const DebugInfo *getDebugInfo() const { return Debug.get(); }
   size_t getNumInsts() const { return Insts.size(); }
   const BlockData &getBlock(Block B) const { return Blocks[B.Id]; }
   size_t getNumBlocks() const { return Blocks.size(); }
   Likelihood getHint(Block B) const { return Blocks[B.Id].Hint; }
   /// Null for index 0, which stands for an address.
   QualType getType(uint32_t Index) const { return Types[Index]; }
+  size_t getNumTypes() const { return Types.size(); }
   uint64_t getInt(uint32_t Index) const { return Ints[Index]; }
   llvm::StringRef getString(uint32_t Index) const { return Strings[Index]; }
   const FunctionDecl *getCallee(uint32_t Index) const { return Callees[Index]; }
@@ -516,12 +561,14 @@ private:
   std::vector<StaticLocalRef> Statics;
   std::vector<StaticLocalRef> Constants;
   std::vector<uint32_t> Operands;
+  std::unique_ptr<DebugInfo> Debug;
 };
 
 /// The functions of one Kern module, and the functions made from templates
 /// that they use. It does not own them: a function made from a template
 /// is lowered once and is part of every module that uses it.
 struct Module {
+  const ModuleDecl *Decl = nullptr;
   std::vector<const Function *> Functions;
   /// What the module does when the program starts: its exit registration
   /// function, ExitSymbol, first runs those of the modules it imports
@@ -541,6 +588,10 @@ struct Module {
     bool Shared;
   };
   std::vector<Exit> Exits;
+  /// The variables and constants the module declares outside every
+  /// function, for a debugger; those that made it into the program are
+  /// also among the globals of the functions.
+  std::vector<const VarDecl *> Variables;
   void print(llvm::raw_ostream &OS) const;
 };
 
@@ -570,6 +621,25 @@ public:
   /// is in the source.
   void setLoc(llvm::SMLoc L) { Loc = L; }
   llvm::SMLoc getLoc() const { return Loc; }
+
+  //===--- For a debugger (DebugInfo) -------------------------------------===//
+  // Each does nothing unless startDebugInfo was called for the function.
+
+  void startDebugInfo(llvm::SMLoc Loc);
+  bool hasDebugInfo() const { return F->Debug != nullptr; }
+  /// The parameters are in: what comes now is the body.
+  void startBody();
+  /// Instructions appended from now on belong to the line of L, whatever
+  /// setLoc says; to that of setLoc again if L is not valid.
+  void setLine(llvm::SMLoc L) { Line = L; }
+  llvm::SMLoc getLine() const { return Line; }
+  /// The line instructions belong to now.
+  llvm::SMLoc getCurrentLine() const { return Line.isValid() ? Line : Loc; }
+  void pushScope(llvm::SMLoc Loc);
+  void popScope();
+  /// Adds variable V to the current scope.
+  void variable(DebugInfo::Variable V);
+  void staticVariable(DebugInfo::Variable V, const StaticLocalRef &S);
 
   Block createBlock(const char *Name);
   void setHint(Block B, Likelihood H) { F->Blocks[B.Id].Hint = H; }
@@ -662,6 +732,8 @@ private:
   Function *F = nullptr;
   Block Cur;
   llvm::SMLoc Loc;
+  llvm::SMLoc Line;
+  uint32_t Scope = 0;
   /// Where a type or a callee already is in the tables of F.
   llvm::DenseMap<const Type *, uint32_t> TypeIndex;
   llvm::DenseMap<const FunctionDecl *, uint32_t> CalleeIndex;

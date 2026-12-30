@@ -1,0 +1,75 @@
+// The types of the standard library in lldb, with lib/lldb/kern.py.
+
+// REQUIRES: lldb
+// RUN: %plain_kernc -g %s -o %t
+// RUN: lldb -b -o "command script import '%S/../../lib/lldb/kern.py'" -s %S/Inputs/lldb-std.txt %t | FileCheck %s
+
+import std;
+
+struct P { int32_t x; std::string name; };
+int32_t stop(int32_t n) { return n; }
+
+int32_t main() {
+    std::string s = "a \"short\" one";
+    std::string l = "a string that is much too long for the object";
+    std::string none;
+    std::string_view sv = "view";
+    std::vector<int32_t> v = {1, 2, 3};
+    std::vector<P> ps;
+    ps.push_back(P{7, "seven"});
+    std::array<double, 2> a = {0.5, 1.5};
+    std::span<int32_t> sp = v;
+    std::optional<int32_t> empty;
+    std::optional<std::string> some = std::string("here");
+    std::unique_ptr<P> up = std::make_unique<P>(3, "up");
+    std::unique_ptr<P> null;
+    std::unordered_map<std::string, int32_t> m;
+    m["one"] = 1;
+    std::deque<int64_t> d;
+    for (int32_t i = 0; i != 600; ++i) {
+        d.push_back(i);
+    }
+    d.pop_front();
+    std::expected<int32_t, std::string> bad = std::unexpected<std::string>("bad");
+    std::expected<int32_t, std::string> good = 5;
+    std::variant<int32_t, std::string> va = std::string("text");
+    std::tuple<int32_t, std::string> t{5, std::string("t")};
+    return stop(0);
+}
+
+// CHECK:      {{^}}(lldb) frame variable
+// CHECK-NEXT: (std::string) s = "a \"short\" one"
+// CHECK-NEXT: (std::string) l = "a string that is much too long for the object"
+// CHECK-NEXT: (std::string) none = ""
+// CHECK-NEXT: (std::string_view) sv = "view"
+// CHECK-NEXT: (std::vector<int32_t>) v = size=3 {
+// CHECK-NEXT:   [0] = 1
+// CHECK-NEXT:   [1] = 2
+// CHECK-NEXT:   [2] = 3
+// CHECK:      (std::vector<P>) ps = size=1 {
+// CHECK-NEXT:   [0] = (x = 7, name = "seven")
+// CHECK:      (std::array<double, 2>) a = size=2 {
+// CHECK-NEXT:   [0] = 0.5
+// CHECK:      (std::span<int32_t>) sp = size=3 {
+// CHECK-NEXT:   [0] = 1
+// CHECK:      (std::optional<int32_t>) empty = nullopt
+// CHECK:      (std::optional<std::string>) some = a value {
+// CHECK-NEXT:   value = "here"
+// CHECK:      up = 0x{{[0-9a-f]+}} {
+// CHECK-NEXT:   * = (x = 3, name = "up")
+// CHECK:      null = nullptr
+// CHECK:      m = size=1 {
+// CHECK-NEXT:   [0] = (first = "one", second = 1)
+// CHECK:      (std::deque<int64_t>) d = size=599 {
+// CHECK-NEXT:   [0] = 1
+// CHECK:      (std::expected<int32_t, std::string>) bad = an error {
+// CHECK-NEXT:   error = "bad"
+// CHECK:      (std::expected<int32_t, std::string>) good = a value {
+// CHECK-NEXT:   value = 5
+// CHECK:      (std::variant<int32_t, std::string>) va = alternative 1 {
+// CHECK-NEXT:   [1] = "text"
+// CHECK:      (std::tuple<int32_t, std::string>) t = (elems_0 = 5, elems_1 = "t")
+// CHECK:      (lldb) p s.size()
+// CHECK-NEXT: (size_t) 13
+// CHECK:      (int32_t) v[2] = 3
+// CHECK-NEXT: (std::string) ps[0].name = "seven"

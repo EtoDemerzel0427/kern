@@ -52,6 +52,7 @@ file(MAKE_DIRECTORY ${PROJECT_BINARY_DIR}/lib/kern)
 file(CREATE_LINK ${PROJECT_SOURCE_DIR}/lib/std ${PROJECT_BINARY_DIR}/lib/kern/std
      SYMBOLIC)
 install(DIRECTORY lib/std DESTINATION lib/kern)
+install(FILES lib/lldb/kern.py DESTINATION lib/kern/lldb)
 
 add_subdirectory(src)
 add_subdirectory(test)

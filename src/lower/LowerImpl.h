@@ -38,6 +38,18 @@ struct AtLoc {
   kir::Builder &B;
   llvm::SMLoc Saved;
 };
+/// The instructions emitted while it lives belong to the line of L for a
+/// debugger, whatever AtLoc says meanwhile (kir::DebugInfo::Place). One
+/// around it wins.
+struct OnLine {
+  OnLine(kir::Builder &B, llvm::SMLoc L) : B(B), Saved(B.getLine()) {
+    if (!Saved.isValid())
+      B.setLine(L);
+  }
+  ~OnLine() { B.setLine(Saved); }
+  kir::Builder &B;
+  llvm::SMLoc Saved;
+};
 /// Whether creating an object of type T without a value runs nothing:
 /// C++'s trivial default constructor.
 bool hasTrivialDefaultConstructor(QualType T);
@@ -64,6 +76,8 @@ public:
   };
   /// For the next constant (Lowerer::setUseSite).
   UseSite NextSite;
+
+  bool KeepDebugInfo = false;
 
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
                                        const hir::Body &FunctionCode);
@@ -329,6 +343,8 @@ private:
   /// Evaluates a condition as a full expression.
   Value condition(const hir::Expr *E);
   void declare(const hir::Declare *D);
+  /// Tells a debugger where variable V is, if it has a name.
+  void describe(const VarDecl *V, QualType T, Value Addr);
   /// "static T x = e;": initializes x the first time control gets here.
   void declareStatic(const hir::Declare *D);
   /// The start of a constructor: gives every member its first value, in

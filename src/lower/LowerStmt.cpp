@@ -16,9 +16,21 @@ void Lowerer::Impl::run(const hir::Stmt *S) {
   case StmtKind::Block: {
     // What is declared in it is destroyed where it ends.
     size_t Mark = Cleanups.size();
-    for (const hir::Stmt *Child : cast<hir::Block>(S)->Stmts)
+    const auto *Whole = cast<hir::Block>(S);
+    bool Scope = S != Code->Code &&
+                 llvm::any_of(Whole->Stmts, [](const hir::Stmt *Child) {
+                   return isa<hir::Declare>(Child);
+                 });
+    if (Scope)
+      B.pushScope(S->Loc);
+    for (const hir::Stmt *Child : Whole->Stmts)
       run(Child);
-    popCleanupsTo(Mark);
+    {
+      OnLine Close(B, Whole->End);
+      popCleanupsTo(Mark);
+    }
+    if (Scope)
+      B.popScope();
     return;
   }
   case StmtKind::Declare:
@@ -215,9 +227,11 @@ void Lowerer::Impl::declare(const hir::Declare *D) {
     // A reference is bound once and never changes, so it needs no storage
     // of its own: the name simply stands for the address it was bound to.
     Locals[V] = bindVariable(V, D->Init, V->keepsTemporaries());
+    describe(V, T, Locals[V]);
   } else {
     Value Slot = D->IsResult ? resultSlot(V, T) : varSlot(T, V);
     Locals[V] = Slot;
+    describe(V, T, Slot);
     if (const ConstValue *C = D->Constant) {
       // Not computed again. It is not destroyed when the program runs: C++
       // destroys it while compiling (Sema::runConstant), and clang and gcc
@@ -247,8 +261,18 @@ void Lowerer::Impl::declare(const hir::Declare *D) {
     }
   }
   // "auto [a, b] = e;": like references, the names need no storage.
-  for (const hir::Declare *Name : D->Names)
+  for (const hir::Declare *Name : D->Names) {
     Locals[Name->V] = place(Name->Init);
+    describe(Name->V, Name->Ty.getNonReferenceType(), Locals[Name->V]);
+  }
+}
+
+void Lowerer::Impl::describe(const VarDecl *V, QualType T, Value Addr) {
+  // "<range>", the hidden variable of a range-based for, and "[a, b]", what
+  // a structured binding takes apart, are not names.
+  char First = V->getName().empty() ? '<' : V->getName().front();
+  if (First != '<' && First != '[')
+    B.variable({V->getName(), T, V->getNameLoc(), 0, Addr.Id});
 }
 
 void Lowerer::Impl::declareStatic(const hir::Declare *D) {
@@ -257,6 +281,8 @@ void Lowerer::Impl::declareStatic(const hir::Declare *D) {
   // A value the compiler worked out is there when the program starts. A
   // constant is never destroyed (C++ destroys it while compiling); a
   // variable is from the first time control gets here, as in C++.
+  if (!V->getName().starts_with("["))
+    B.staticVariable({V->getName(), S.Ty, V->getNameLoc()}, S);
   bool Destroyed = S.Object && needsDestruction(S.Object) && !V->isConstexpr();
   if (S.Init && !Destroyed)
     return;

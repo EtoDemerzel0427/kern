@@ -99,6 +99,8 @@ Lowerer::Impl::lowerGlobalExit(const VarDecl *V) {
   CurDecl = nullptr;
   Code = nullptr;
   B.reset(*Out);
+  if (KeepDebugInfo)
+    B.startDebugInfo(V->getNameLoc());
   BaseVariant = false;
   resetFunctionState();
   B.setInsertPoint(B.createBlock("entry"));
@@ -114,6 +116,12 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
   B.reset(Out);
   BaseVariant = Base;
   resetFunctionState();
+  if (KeepDebugInfo) {
+    llvm::SMLoc At = F->getNameLoc();
+    if (!At.isValid() && F->getParent())
+      At = F->getParent()->getNameLoc();
+    B.startDebugInfo(At);
+  }
 
   B.setInsertPoint(B.createBlock("entry"));
 
@@ -123,6 +131,16 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
   ThisValue = Conv.This ? B.param(Conv.thisIndex(), {}) : Value();
   if (Conv.VTT)
     VTTValue = B.param(Conv.vttIndex(), {});
+  unsigned Number = 0; // of the parameter, for a debugger
+  if (Conv.This)
+    B.variable({"this",
+                QualType(F->getParent()->getType().getType(), F->isConst()),
+                {},
+                0,
+                ThisValue.Id,
+                0,
+                ++Number,
+                /*IsThis=*/true});
   unsigned Index = Conv.firstParam();
 
   // "operator R(*)(Args...)()" of a lambda that captures nothing: the
@@ -131,6 +149,12 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
     B.ret(B.function(F->getClosureCall()));
     return;
   }
+  auto Describe = [&](const ParamDecl *P) {
+    ++Number;
+    if (!P->getName().empty())
+      B.variable({P->getName(), P->getType(), P->getNameLoc(), 0, Locals[P].Id,
+                  0, Number});
+  };
   for (const ParamDecl *P : F->getParams()) {
     QualType T = P->getType();
     if (kir::passedByAddress(T) || T->isReference()) {
@@ -140,6 +164,7 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
       // to, and a reference can never be made to refer to something else,
       // so no slot is needed.
       Locals[P] = B.param(Index++, {});
+      Describe(P);
       continue;
     }
     // Any other parameter arrives as a value. Copying it into a stack slot
@@ -149,7 +174,9 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
     Value Slot = B.slot(T, P->getName());
     B.store(Arg, Slot, T);
     Locals[P] = Slot;
+    Describe(P);
   }
+  B.startBody();
   // "[x](this auto self) { ... }": what the lambda captured is in self.
   if (F->isExplicitObject() && F->isInClosure()) {
     const ParamDecl *Self = F->getParams()[0];
@@ -210,6 +237,7 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
   // Falling off the end. Sema proved this cannot happen in a function that
   // returns a value, except for main, where it means "return 0".
   if (!B.hasTerminator()) {
+    OnLine Close(B, Code->Code ? Code->Code->End : llvm::SMLoc());
     emitCleanupsTo(0);
     if (F->getReturnType()->isVoid())
       B.ret();
@@ -226,6 +254,8 @@ void Lowerer::Impl::lowerBody(const FunctionDecl *F, kir::Function &Out,
       break;
     kir::Function &Exit = Out.addExitFunction(S);
     B.reset(Exit);
+    if (KeepDebugInfo)
+      B.startDebugInfo(S.Var->getNameLoc());
     B.setInsertPoint(B.createBlock("entry"));
     emitDestroy(B.staticAddr(S), S.Object);
     B.ret();
@@ -467,6 +497,8 @@ void Lowerer::Impl::forEachElement(Value First, QualType Elem, uint64_t Count,
 }
 
 void Lowerer::Impl::emitCleanup(const Cleanup &C) {
+  // For a debugger, where the scope is left.
+  OnLine Leaving(B, B.getCurrentLine());
   AtLoc Here(B, C.Loc);
   if (C.Static)
     return B.staticDone(*C.Static, /*GivenUp=*/true);
@@ -909,6 +941,9 @@ Value Lowerer::Impl::emitCallTo(const FunctionDecl *F, llvm::ArrayRef<Value> Arg
     // A use of the default arguments: at this call, unless it is part of
     // the use of other default code.
     SiteScope Use(*this, Site.isValid() ? Site : B.getLoc());
+    // For a debugger too: stepping over a call does not go to where the
+    // default arguments are written.
+    OnLine Call(B, B.getCurrentLine());
     // A call of an immediate function, with its default arguments, is
     // computed while compiling (Sema::checkImmediateCall); it is lowered
     // only in a program with errors that leave it.
@@ -1046,6 +1081,8 @@ Value Lowerer::Impl::emitConversion(Value V, QualType From, QualType To) {
 
 kern::Lowerer::Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM)
     : P(std::make_unique<Impl>(Ctx, SM, OnPlace)) {}
+
+void kern::Lowerer::keepDebugInfo() { P->KeepDebugInfo = true; }
 
 void kern::Lowerer::setUseSite(llvm::SMLoc Loc, const FunctionDecl *Fn,
                                const RecordDecl *Implicit) {

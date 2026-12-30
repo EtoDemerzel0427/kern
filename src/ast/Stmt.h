@@ -68,6 +68,15 @@ public:
   CompoundStmt(llvm::ArrayRef<Stmt *> Body, llvm::SMRange Range)
       : Stmt(K_Compound, Range), Body(Body) {}
   llvm::ArrayRef<Stmt *> getBody() const { return Body; }
+  /// Its '}'; not valid for one the parser put together, such as the
+  /// statements of a case.
+  llvm::SMLoc getCloseLoc() const {
+    const char *Start = getRange().Start.getPointer();
+    const char *End = getRange().End.getPointer();
+    return Start && End && *Start == '{' && End - Start > 1 && End[-1] == '}'
+               ? llvm::SMLoc::getFromPointer(End - 1)
+               : llvm::SMLoc();
+  }
   /// For the body of a function: the parser reported an error in it and
   /// left out what it could not read, so the code is not what was
   /// written, and is not run while compiling.

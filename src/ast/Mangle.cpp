@@ -95,6 +95,9 @@ void mangleName(const Decl *D, std::string &Out) {
       Out += ("Z" + llvm::Twine(Symbol.size()) + Symbol + "E" +
               llvm::Twine(C->Lambda->getIndex()) + "_")
                  .str();
+      // One made for an element of a pack: which.
+      for (unsigned Element : C->Elements)
+        Out += std::to_string(Element) + "_";
     }
   // A class declared in a function: the same with its number there.
   if (const auto *R = llvm::dyn_cast<RecordDecl>(D); R && !R->getParentClass())
@@ -214,10 +217,12 @@ void mangleType(QualType T, std::string &Out) {
 /// So "int32_t Vec::dot(const Vec&) const" is _K3Vec3dotK.rk3Vec. The
 /// declaration in a class and a definition outside it have the same
 /// parent, name and parameters, and therefore the same symbol.
-/// An operator's spelling cannot appear in a symbol, so each operator has
-/// a two-letter code, the one the Itanium C++ ABI uses, after an 'o'. A
-/// plain name starts with its length, so the two cannot be confused.
-std::string mangleOperator(llvm::StringRef Spelling) {
+} // namespace
+
+// An operator's spelling cannot appear in a symbol, so each operator has
+// a two-letter code, the one the Itanium C++ ABI uses, after an 'o'. A
+// plain name starts with its length, so the two cannot be confused.
+llvm::StringRef kern::getOperatorCode(llvm::StringRef Spelling) {
   const char *Code = llvm::StringSwitch<const char *>(Spelling)
                          .Case("+", "pl").Case("-", "mi").Case("*", "ml")
                          .Case("/", "dv").Case("%", "rm").Case("&", "an")
@@ -231,10 +236,8 @@ std::string mangleOperator(llvm::StringRef Spelling) {
                          .Case("->", "pt").Case("<=>", "ss")
                          .Default(nullptr);
   assert(Code && "the parser accepted an operator without a code");
-  return std::string("o") + Code;
+  return Code;
 }
-
-} // namespace
 
 /// The name of a class's LLVM struct type: "Point", or "geom.Point" for a
 /// class of module geom.
@@ -326,7 +329,8 @@ std::string kern::getSymbolName(const FunctionDecl *F) {
   } else if (F->isOperator()) {
     // One made from a template is another function than one written out
     // with the same parameters.
-    Name += mangleOperator(F->getOperatorSpelling());
+    Name += 'o';
+    Name += getOperatorCode(F->getOperatorSpelling());
     mangleTemplateArgs(F, Name);
   }
   else

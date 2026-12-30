@@ -47,6 +47,7 @@ build/bin/kernc hello.kn -o hello    # 编译并链接（链接调用系统的 c
 build/bin/kernc -O2 hello.kn -o hello
 build/bin/kernc -c hello.kn          # 只生成 hello.o
 build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/*.kn
+build/bin/kernc -g hello.kn -o hello # 带调试信息，可以用 lldb 调试
 ```
 
 `import a.b;` 去 `<包根>/a/b/` 找模块。给的是文件时，包根是文件所在的目录，根模块只有这一个文件；给的是目录时，包根就是它。每个模块生成一个目标文件，最后一起链接。`-c` 只能用于单模块的程序。
@@ -60,6 +61,12 @@ build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
 build/bin/kernc myprog -j4 -o myprog # 同时编译 4 个模块；默认是处理器的核数
 build/bin/kernc myprog --time-report -o myprog # 打印每个阶段花了多少时间
 build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用严格别名规则（规范 §11）
+```
+
+用 lldb 调试时，加载 `lib/lldb/kern.py`，`std::vector`、`std::string` 等就显示成里面装的东西（规范 §15 的"调试信息"）：
+
+```
+(lldb) command script import lib/lldb/kern.py
 ```
 
 查看每个阶段的输出：

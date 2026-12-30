@@ -1,0 +1,6 @@
+breakpoint set -n stop
+run
+up
+frame variable
+p s.size()
+frame variable v[2] ps[0].name

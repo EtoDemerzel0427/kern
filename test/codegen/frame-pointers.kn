@@ -1,0 +1,16 @@
+// The functions that called one another can be found from outside, by a
+// debugger or in a crash report, also without -g: each function that calls
+// another keeps a frame pointer, and all have a table for undoing their
+// frame, as clang's have.
+
+// REQUIRES: apple-arm64
+// RUN: %plain_kernc -O2 --emit-llvm %s | FileCheck %s
+// CHECK: define {{.*}}@main({{.*}} [[ATTRS:#[0-9]+]]
+// CHECK: attributes [[ATTRS]] = { {{.*}}uwtable(sync){{.*}}"frame-pointer"="non-leaf-no-reserve"
+// CHECK-DAG: !{i32 7, !"uwtable", i32 1}
+
+extern "C" int32_t puts(const char* s);
+int32_t main() {
+    puts(c"hi");
+    return 0;
+}

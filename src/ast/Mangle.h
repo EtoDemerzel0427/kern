@@ -1,6 +1,7 @@
 #ifndef KERN_AST_MANGLE_H
 #define KERN_AST_MANGLE_H
 
+#include "llvm/ADT/StringRef.h"
 #include <string>
 
 namespace kern {
@@ -31,6 +32,9 @@ std::string getClassSymbol(const RecordDecl *R);
 /// types, also for two enums or lambdas of the same name declared in
 /// different functions.
 std::string getTypeSymbol(QualType T);
+
+/// The two letters the Itanium C++ ABI has for an operator: "pl" for "+".
+llvm::StringRef getOperatorCode(llvm::StringRef Spelling);
 
 /// The name of a class in generated code: "Point", or "geom.Point" for a
 /// class of module geom.

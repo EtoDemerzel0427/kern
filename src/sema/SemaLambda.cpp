@@ -800,6 +800,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       Info->ThisField = F;
   }
   Info->Lambda = E;
+  llvm::SmallVector<unsigned, 2> Elements;
+  for (const auto &[Pack, Element] : PackIndices)
+    Elements.push_back(Element);
+  Info->Elements = Ctx.copyArray<unsigned>(Elements);
   Info->Variable = CurFunction ? nullptr : LambdaVariable;
   if (Owner && !inStaticMember()) {
     llvm::SaveAndRestore<bool> AnyObject(Unevaluated, true);

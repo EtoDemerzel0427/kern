@@ -95,6 +95,12 @@ public:
   /// been checked, for --dump-typed-ast.
   void dumpTypedTrees(llvm::raw_ostream &OS) { TypedDump = &OS; }
 
+  /// Lets the KIR say what a debugger wants to know (kernc -g).
+  void keepDebugInfo() {
+    KeepDebugInfo = true;
+    Lower.keepDebugInfo();
+  }
+
   /// The KIR of a module: the functions it defines, then every function
   /// made from a template that they call, directly or through one
   /// another. Each body became KIR when it was checked; this only puts
@@ -193,6 +199,10 @@ private:
   /// Writes down that the code being checked has a place in the source in
   /// it: what the module of that place moves around matters to it.
   void notePlace(const Sema &S, llvm::SMLoc Loc);
+  /// With -g: the lines of all code that goes into the object file of M are
+  /// what M depends on, also those written in another module.
+  void addDebugPlaces(const ModuleDecl &M, ModuleState &State);
+  bool KeepDebugInfo = false;
   /// Waits until no other build uses the cache, and keeps others out until
   /// this one is done. Without that, one could write the object file and
   /// the other the stamp next to it, or link the object files of two

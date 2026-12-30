@@ -41,6 +41,10 @@ public:
   /// (std::source_location).
   std::function<void(llvm::SMLoc)> OnPlace;
 
+  /// Functions are lowered with what a debugger wants to know
+  /// (kir::DebugInfo).
+  void keepDebugInfo();
+
   /// For the next lowerConstant: the value is computed for
   /// a use of default code at Loc, in function Fn (or the constructor the
   /// compiler would write for class Implicit), which is what

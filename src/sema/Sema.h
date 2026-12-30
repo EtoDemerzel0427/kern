@@ -836,7 +836,8 @@ private:
   /// each "return v;" of another one move it.
   void settleReturns();
   /// The statements that do something, as one block.
-  hir::Block *typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts, llvm::SMLoc Loc);
+  hir::Block *typedBlock(llvm::ArrayRef<hir::Stmt *> Stmts, llvm::SMLoc Loc,
+                         llvm::SMLoc End = {});
 
   /// True if control can never run off the end of S.
   bool neverFallsThrough(const Stmt *S) const;

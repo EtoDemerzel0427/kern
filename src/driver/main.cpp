@@ -97,6 +97,10 @@ llvm::cl::opt<unsigned> OptLevel("O", llvm::cl::Prefix,
                                  llvm::cl::desc("Optimization level, 0 to 3"),
                                  llvm::cl::init(0));
 
+llvm::cl::opt<bool>
+    DebugInfo("g", llvm::cl::desc("Keep what a debugger wants to know: lines, "
+                                  "functions, variables and types"));
+
 // How far running code while compiling may go (spec §10). The names and
 // defaults are clang's.
 llvm::cl::opt<uint64_t> ConstexprSteps(
@@ -195,12 +199,15 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
   Args.append(Objects.begin(), Objects.end());
   // Functions and data nothing uses are left out of the program: an
   // exported function every caller inlined, or the parts of std a program
-  // does not call, such as to_chars's tables.
+  // does not call, such as to_chars's tables. A program to debug keeps
+  // them: the debugger can call any of them.
   llvm::Triple Host(llvm::sys::getDefaultTargetTriple());
-  if (Host.isOSDarwin())
-    Args.push_back("-Wl,-dead_strip");
-  else if (Host.isOSBinFormatELF())
-    Args.push_back("-Wl,--gc-sections");
+  if (OptLevel > 0 || !DebugInfo) {
+    if (Host.isOSDarwin())
+      Args.push_back("-Wl,-dead_strip");
+    else if (Host.isOSBinFormatELF())
+      Args.push_back("-Wl,--gc-sections");
+  }
   Args.push_back("-o");
   Args.push_back(Output);
   std::string Error;
@@ -209,6 +216,25 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
   if (Status != 0)
     return fail("linking failed" + (Error.empty() ? "" : ": " + Error));
   return 0;
+}
+
+// On macOS the linker leaves the debug information in the object files and
+// notes in the program where they are. When they are about to be removed,
+// it is collected in a file next to the program, "prog.dSYM", as clang does
+// when it compiles and links in one go.
+void collectDebugInfo(llvm::StringRef Program) {
+  std::string Error = "it is not installed";
+  if (llvm::ErrorOr<std::string> Tool =
+          llvm::sys::findProgramByName("dsymutil")) {
+    std::string Into = (Program + ".dSYM").str();
+    llvm::StringRef Args[] = {*Tool, Program, "-o", Into};
+    if (llvm::sys::ExecuteAndWait(*Tool, Args, std::nullopt, {}, 0, 0,
+                                  &Error) == 0)
+      return;
+  }
+  llvm::WithColor::warning(llvm::errs(), "kernc")
+      << "'" << Program << "' has no debug information: dsymutil failed"
+      << (Error.empty() ? "" : ": " + Error) << "\n";
 }
 
 // Identifies this build of the compiler. Object files made by another
@@ -253,22 +279,31 @@ int main(int argc, char **argv) {
   kern::Compilation Program(SM, Diags, Ctx);
   if (OptLevel > 3)
     return fail("-O takes a level from 0 to 3");
+  // The debug information has the whole path of each file, so object files
+  // with it are for this directory only.
+  std::string WorkingDir;
+  if (DebugInfo) {
+    llvm::SmallString<128> Dir;
+    llvm::sys::fs::current_path(Dir);
+    WorkingDir = ("-in-" + Dir).str();
+    Program.keepDebugInfo();
+  }
   // Object files are kept between builds when the result is a linked
   // program. Every other mode needs the syntax tree of every module.
   // --cache-dir asks for the cache even after --no-cache.
   bool Stops = DumpAST || DumpTypedAST || DumpKIR || EmitLLVM || CompileOnly;
   if (!Stops && (!NoCache || !CacheDir.empty()))
-    Program.enableCache(CacheDir,
-                        "O" + std::to_string(OptLevel) +
-                            (NoStrictAliasing ? "-no-strict-aliasing" : "") +
-                            (PoisonEnded ? "-poison-ended" : "") +
-                            (NoLTO && OptLevel > 0 ? "-no-lto" : ""),
-                        // A constraint that cannot be computed within the
-                        // limits does not hold.
-                        getCompilerID(argv[0]) + "-steps-" +
-                            std::to_string(ConstexprSteps) + "-depth-" +
-                            std::to_string(ConstexprDepth),
-                        /*Bitcode=*/OptLevel > 0 && !NoLTO);
+    Program.enableCache(
+        CacheDir,
+        "O" + std::to_string(OptLevel) +
+            (NoStrictAliasing ? "-no-strict-aliasing" : "") +
+            (PoisonEnded ? "-poison-ended" : "") +
+            (NoLTO && OptLevel > 0 ? "-no-lto" : "") + (DebugInfo ? "-g" : ""),
+        // A constraint that cannot be computed within the
+        // limits does not hold.
+        getCompilerID(argv[0]) + "-steps-" + std::to_string(ConstexprSteps) +
+            "-depth-" + std::to_string(ConstexprDepth) + WorkingDir,
+        /*Bitcode=*/OptLevel > 0 && !NoLTO);
   if (StdDir.empty()) {
     llvm::SmallString<128> Dir(
         llvm::sys::fs::getMainExecutable(argv[0], (void *)(intptr_t)&fail));
@@ -434,12 +469,14 @@ int main(int argc, char **argv) {
       return;
     llvm::LLVMContext LLVMCtx;
     std::unique_ptr<llvm::Module> M = kern::generateIR(
-        J.KIR, LLVMCtx,
-        Mod->isRoot() ? std::string(InputFile) : Mod->getName(), *TM,
-        kern::CodeGenOptions{
-            /*StrictAliasing=*/OptLevel > 0 && !NoStrictAliasing,
-            /*LifetimeMarkers=*/OptLevel > 0 && !PoisonEnded,
-            /*PoisonEnded=*/PoisonEnded});
+        J.KIR, LLVMCtx, Mod->isRoot() ? std::string(InputFile) : Mod->getName(),
+        SM, *TM,
+        kern::CodeGenOptions{/*StrictAliasing=*/OptLevel > 0 &&
+                                 !NoStrictAliasing,
+                             /*LifetimeMarkers=*/OptLevel > 0 && !PoisonEnded,
+                             /*PoisonEnded=*/PoisonEnded,
+                             /*DebugInfo=*/DebugInfo,
+                             /*Optimized=*/OptLevel > 0});
     // The functions this module defines are in no other module's list.
     J.KIR.Functions.clear();
     {
@@ -590,9 +627,15 @@ int main(int argc, char **argv) {
     }
     Objects = std::move(Native);
   }
-  int Result = linkExecutable(
-      Objects, OutputFile.empty() ? llvm::StringRef("a.out")
-                                  : llvm::StringRef(OutputFile));
+  llvm::StringRef Output =
+      OutputFile.empty() ? llvm::StringRef("a.out") : OutputFile;
+  int Result = linkExecutable(Objects, Output);
+  if (Result == 0 && DebugInfo &&
+      llvm::Triple(llvm::sys::getDefaultTargetTriple()).isOSDarwin() &&
+      llvm::any_of(Objects, [&](const std::string &Object) {
+        return llvm::is_contained(Temporaries, Object);
+      }))
+    collectDebugInfo(Output);
   RemoveTemporaries();
   Report(true);
   return Result;

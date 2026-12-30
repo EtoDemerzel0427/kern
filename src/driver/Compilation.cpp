@@ -9,8 +9,8 @@
 #include "sema/Sema.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/BLAKE3.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <set>
 #include <tuple>
 
 using namespace kern;
@@ -184,6 +185,56 @@ void Compilation::notePlace(const Sema &S, llvm::SMLoc Loc) {
     S.noteName(State.Decl.get(), State.Places->nameOf(Loc));
     return;
   }
+}
+
+void Compilation::addDebugPlaces(const ModuleDecl &M, ModuleState &State) {
+  // Taken from the KIR rather than noted while it is made, as other places
+  // are: a function made from a template is made once, for the first module
+  // that uses it, and any instruction in it can be from anywhere, such as
+  // the default value of a member of a class of a third module.
+  std::set<std::pair<std::string, llvm::StringRef>> Names;
+  unsigned Buffer = 0;
+  const char *Start = nullptr, *End = nullptr;
+  const ModuleState *In = nullptr;
+  auto Add = [&](llvm::SMLoc Loc) {
+    if (!Loc.isValid())
+      return;
+    // Most are in the file of the one before.
+    if (std::less<>()(Loc.getPointer(), Start) ||
+        !std::less<>()(Loc.getPointer(), End) || !Start) {
+      Buffer = SM.FindBufferContainingLoc(Loc);
+      Start = SM.getMemoryBuffer(Buffer)->getBufferStart();
+      End = SM.getMemoryBuffer(Buffer)->getBufferEnd();
+      In = nullptr;
+      for (auto &Entry : Modules)
+        if (llvm::is_contained(Entry.second.Buffers, Buffer)) {
+          In = &Entry.second;
+          if (!Entry.second.Places)
+            Entry.second.Places =
+                std::make_unique<DeclIndex>(*Entry.second.Decl);
+        }
+    }
+    if (In && In != &State)
+      Names.insert({In->Decl->getNamespace().str(), In->Places->nameOf(Loc)});
+  };
+  for (const kir::Function *F : getKIR(M).Functions)
+    if (const kir::DebugInfo *Info = F->getDebugInfo()) {
+      for (const kir::DebugInfo::Scope &S : Info->Scopes)
+        Add(S.Loc);
+      llvm::SMLoc Last;
+      for (const kir::DebugInfo::Place &P : Info->Places)
+        if (P.Loc != Last)
+          Add(Last = P.Loc);
+      for (const kir::DebugInfo::Variable &V : Info->Variables)
+        Add(V.Loc);
+      if (const FunctionDecl *D = F->getDecl(); D && D->getBody())
+        Add(D->getBody()->getLoc());
+    }
+  for (const auto &[Other, Name] : Names)
+    if (!llvm::any_of(State.Uses, [&](const ModuleState::Use &U) {
+          return U.Namespace == Other && U.Name == Name;
+        }))
+      State.Uses.push_back({Other, Name.str(), hashOf(Other, Name)});
 }
 
 std::string Compilation::otherSpelling(llvm::StringRef Namespace) const {
@@ -819,6 +870,8 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     State.Uses.push_back(
         {Other.str(), Name.second.str(), hashOf(Other, Name.second)});
   }
+  if (KeepDebugInfo)
+    addDebugPlaces(*M, State);
   // Which imports the imported modules pass on says what a qualified name
   // of this one means, or whether it is ambiguous.
   for (const std::string &Imported : State.Imports)
@@ -862,6 +915,7 @@ template <typename FnT> static void forEachDefinition(const ModuleDecl &M, FnT F
 
 kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   kir::Module Out;
+  Out.Decl = &M;
   const kir::Function *User = nullptr;
   auto Add = [&](const FunctionDecl *F) {
     // An immediate function has no code in the program: its calls were
@@ -901,6 +955,7 @@ kir::Module Compilation::getKIR(const ModuleDecl &M) const {
   // below) the static members of classes made from templates that it uses.
   llvm::SmallVector<const VarDecl *, 8> Destroyed;
   forEachGlobal(M, [&](const VarDecl *V) {
+    Out.Variables.push_back(V);
     if (GlobalExits.count(V))
       Destroyed.push_back(V);
   });

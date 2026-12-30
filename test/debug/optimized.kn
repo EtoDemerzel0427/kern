@@ -1,0 +1,31 @@
+// Optimized code is the same with -g and without it, and a debugger still
+// finds the functions that were inlined.
+
+// RUN: rm -rf %t && mkdir -p %t/a %t/b
+// RUN: %plain_kernc -O2 %s -o %t/a/prog && %plain_kernc -O2 -g %s -o %t/b/prog
+// RUN: cd %t/a && llvm-objdump -d --no-show-raw-insn prog > %t/a.txt
+// RUN: cd %t/b && llvm-objdump -d --no-show-raw-insn prog > %t/b.txt
+// RUN: %python -c "import re,sys; t=[re.sub('0x[0-9a-f]+','',open(f).read()) for f in sys.argv[1:]]; print(len(t[0]) > 2000, t[0] == t[1])" %t/a.txt %t/b.txt | FileCheck %s --check-prefix=SAME
+// SAME: True True
+
+// RUN: %plain_kernc -O2 -g -fno-lto --emit-llvm %s | FileCheck %s
+// CHECK: #dbg_value(
+// CHECK: !DILocation(line: 19, {{.*}}inlinedAt:
+
+import std;
+
+int32_t mix(std::span<const int32_t> v, int32_t by) {
+    int32_t sum = 0;
+    for (int32_t x : v) {
+        sum += x / by;
+    }
+    return sum;
+}
+int32_t main(int32_t argc, char** argv) {
+    std::vector<int32_t> v;
+    for (int32_t i = 0; i != argc; ++i) {
+        v.push_back(int32_t(std::string_view(argv[i]).size()));
+    }
+    std::println("{}", mix(v, argc));
+    return 0;
+}

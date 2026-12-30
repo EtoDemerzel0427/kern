@@ -1,0 +1,24 @@
+// A lambda in a pack expansion is a lambda for each element, each with its
+// own type and code, also where the elements have different types.
+
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+
+template <typename... Ts>
+void each(Ts... xs) {
+    ([xs] { std::println("{}", xs); }(), ...);
+}
+template <typename F>
+int32_t run(F f) { return f(); }
+template <typename... Ts>
+int32_t sum(Ts... xs) {
+    return (run([xs] { return static_cast<int32_t>(sizeof(xs)); }) + ...);
+}
+int32_t main() {
+    // CHECK: 1
+    // CHECK-NEXT: 2.5
+    // CHECK-NEXT: x
+    each(1, 2.5, std::string_view("x"));
+    // CHECK-NEXT: 13
+    std::println("{}", sum(int8_t(1), 2, 2.5));
+}

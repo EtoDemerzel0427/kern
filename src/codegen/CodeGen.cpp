@@ -1,4 +1,5 @@
 #include "codegen/CodeGen.h"
+#include "codegen/DebugInfo.h"
 
 #include "ast/Decl.h"
 #include "ast/Mangle.h"
@@ -26,8 +27,10 @@ namespace {
 class CodeGen {
 public:
   CodeGen(llvm::LLVMContext &Context, llvm::StringRef ModuleName,
-          const llvm::TargetMachine &TM, const CodeGenOptions &Opts)
-      : Context(Context), M(std::make_unique<llvm::Module>(ModuleName, Context)),
+          const llvm::SourceMgr &SM, const llvm::TargetMachine &TM,
+          const CodeGenOptions &Opts)
+      : Context(Context),
+        M(std::make_unique<llvm::Module>(ModuleName, Context)), SM(SM),
         B(Context), Opts(Opts) {
     // The data layout tells LLVM the size and alignment of every type on
     // this target; without it pointer arithmetic could not be lowered.
@@ -256,6 +259,9 @@ private:
 
   llvm::LLVMContext &Context;
   std::unique_ptr<llvm::Module> M;
+  const llvm::SourceMgr &SM;
+  /// Null without -g.
+  std::unique_ptr<DebugInfoWriter> Debug;
   llvm::IRBuilder<> B;
 
   llvm::DenseMap<const RecordDecl *, LoweredRecord> BaseTypes;
@@ -519,13 +525,16 @@ llvm::Constant *CodeGen::getTable(const SubobjectGraph &X, int C,
     int64_t Start = X.offset(C);
     const RecordDecl *Cls = Sub[K].Class;
     // Before the functions: where each virtual base of the class is, the
-    // last first, then how far the object starts before this pointer.
+    // last first (RecordDecl::getVBaseTableIndex), an unused place, then how
+    // far the object starts before this pointer.
     llvm::SmallVector<const RecordDecl *, 4> Order;
     Cls->getVBaseTableOrder(Order);
     llvm::SmallVector<llvm::Constant *, 4> VBases;
     for (const RecordDecl *Base : llvm::reverse(Order))
       VBases.push_back(B.getInt64(
           int64_t(X.offset(X.virtualBase(Base))) - Here));
+    if (!Order.empty())
+      VBases.push_back(B.getInt64(0));
     llvm::SmallVector<VTableSlot, 8> Table;
     getTableSlots(Sub, K, Table);
     llvm::SmallVector<llvm::Constant *, 8> Slots;
@@ -626,7 +635,7 @@ llvm::Value *CodeGen::emitBaseConversion(llvm::IRBuilder<> &IRB,
     llvm::Value *Offset = IRB.CreateLoad(
         IRB.getInt64Ty(),
         IRB.CreateConstInBoundsGEP1_64(IRB.getInt64Ty(), Table,
-                                       -2 - int64_t(K)),
+                                       RecordDecl::getVBaseTableIndex(K)),
         "vbase.offset");
     P = IRB.CreateInBoundsPtrAdd(P, Offset, "vbase");
   }
@@ -1003,7 +1012,10 @@ llvm::GlobalVariable *CodeGen::getGlobal(const VarDecl *V) {
                               : llvm::Align(getLayout(T).Align));
   // The initializer's type is the type's own unless the value is or holds
   // a union (packConstant).
-  return settle(G, constantOf(V->getValue(), T));
+  G = settle(G, constantOf(V->getValue(), T));
+  if (Debug)
+    Debug->declareGlobal(V, G);
+  return G;
 }
 
 llvm::GlobalVariable *CodeGen::getTemporary(const VarDecl *V) {
@@ -1217,6 +1229,17 @@ void CodeGen::emitFunction(const kir::Function &F) {
   // and it keeps a variable declared in a loop from growing the stack on
   // every iteration.
   B.SetInsertPoint(Blocks[Order.front().Id]);
+  B.SetCurrentDebugLocation({});
+  const kir::DebugInfo *Info = Debug ? F.getDebugInfo() : nullptr;
+  // The variables of each block, in the order they appear.
+  llvm::DenseMap<uint32_t, llvm::SmallVector<const kir::DebugInfo::Variable *>>
+      Variables;
+  if (Info) {
+    Debug->startFunction(F, CurFn);
+    for (const kir::DebugInfo::Variable &V : Info->Variables)
+      if (V.Addr)
+        Variables[V.At].push_back(&V);
+  }
   llvm::SmallVector<llvm::Value *, 4> ZeroedSlots;
   for (kir::Block Blk : Order)
     for (uint32_t Id : F.getBlock(Blk).Insts) {
@@ -1251,8 +1274,19 @@ void CodeGen::emitFunction(const kir::Function &F) {
 
   for (kir::Block Blk : Order) {
     B.SetInsertPoint(Blocks[Blk.Id]);
+    llvm::ArrayRef<const kir::DebugInfo::Variable *> Next;
+    if (auto It = Variables.find(Blk.Id); It != Variables.end())
+      Next = It->second;
+    uint32_t Number = 0;
     for (uint32_t Id : F.getBlock(Blk).Insts) {
       const kir::Inst &I = F.getInst({Id});
+      if (Info) {
+        for (; !Next.empty() && Next.front()->Before <= Number;
+             Next = Next.drop_front())
+          Debug->declare(*Next.front(), Values[Next.front()->Addr], B);
+        ++Number;
+        B.SetCurrentDebugLocation(Debug->locationOf(Id));
+      }
       switch (I.Opcode) {
       case Op::Slot:
         // Made above; the object begins here. A zeroed slot is in use
@@ -1319,6 +1353,15 @@ void CodeGen::emitFunction(const kir::Function &F) {
     for (unsigned E = 0; E != I->B; ++E)
       if (llvm::BasicBlock *From = Ends[Edges[E * 2 + 1]]) // reachable
         Phi->addIncoming(Values[Edges[E * 2]], From);
+  }
+
+  if (Info) {
+    B.SetCurrentDebugLocation({});
+    for (const kir::DebugInfo::Variable &V : Info->Variables)
+      if (!V.Addr)
+        if (llvm::GlobalVariable *G =
+                M->getNamedGlobal(getSymbolName(F.getStatic(V.Static))))
+          Debug->declareStatic(V, G);
   }
 
   // Keep the rarely taken trap block out of the middle of the function.
@@ -1647,7 +1690,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
         llvm::Value *Offset = B.CreateLoad(
             B.getInt64Ty(),
             B.CreateConstInBoundsGEP1_64(B.getInt64Ty(), Primary,
-                                         -2 - int64_t(K)),
+                                         RecordDecl::getVBaseTableIndex(K)),
             "vbase.offset");
         Base = B.CreateInBoundsPtrAdd(A, Offset, "vbase");
       }
@@ -1908,6 +1951,9 @@ void CodeGen::emitExitRegistration(const kir::Module &Mod) {
   if (llvm::Function *Main = M->getFunction("main");
       Main && !Main->isDeclaration()) {
     B.SetInsertPoint(&*Main->getEntryBlock().getFirstInsertionPt());
+    if (llvm::DISubprogram *Program = Main->getSubprogram())
+      B.SetCurrentDebugLocation(
+          llvm::DILocation::get(Context, 0, 0, Program)); // nobody wrote it
     B.CreateCall(Fn);
   }
 }
@@ -2103,7 +2149,17 @@ llvm::Value *CodeGen::emitStaticBegin(const StaticLocalRef &S) {
 }
 
 llvm::BasicBlock *CodeGen::getTrapBlock() {
-  // One trap block per function, shared by all checks in it.
+  // One trap block per function, shared by all checks in it: it belongs to
+  // no line in particular. For a debugger, unoptimized code has one for
+  // each, so that it can show which check failed.
+  if (TrapBlock && Debug) {
+    if (!Opts.Optimized) {
+      TrapBlock = nullptr;
+    } else {
+      llvm::Instruction &Trap = TrapBlock->front();
+      Trap.applyMergedLocation(Trap.getDebugLoc(), B.getCurrentDebugLocation());
+    }
+  }
   if (!TrapBlock) {
     llvm::IRBuilderBase::InsertPointGuard Guard(B);
     TrapBlock = llvm::BasicBlock::Create(Context, "trap", CurFn);
@@ -2245,6 +2301,8 @@ llvm::Value *CodeGen::emitAllocate(llvm::Value *Count, QualType Elem) {
 }
 
 std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
+  if (Opts.DebugInfo)
+    Debug = std::make_unique<DebugInfoWriter>(*M, SM, Mod, Opts.Optimized);
   // Declare everything first, in the order of the source, so that the
   // order of definitions is free. Classes need nothing up front: their
   // LLVM types are made on first use. A function of another module is
@@ -2256,15 +2314,34 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
   for (const auto &F : Mod.Functions)
     emitFunction(*F);
   emitExitRegistration(Mod);
+  if (Debug) {
+    // Of the constants no code reads from memory, the values.
+    for (const VarDecl *V : Mod.Variables)
+      Debug->declareGlobal(V, nullptr);
+    Debug->finish();
+  }
 
   // Every function says which processor it is for, as clang's do: the
   // optimizer asks each function's subtarget (costs for inlining and
   // vectorizing), and the tuning is only read from the attribute.
-  TargetCPU Target = defaultTargetCPU(M->getTargetTriple());
+  const llvm::Triple &TT = M->getTargetTriple();
+  TargetCPU Target = defaultTargetCPU(TT);
+  // Who called whom can be found from outside, by a debugger, a profiler
+  // or a crash report, with or without -g, as clang does it. Apple's
+  // platforms ask for a frame pointer in every function that calls another;
+  // both have tables that say how to undo each frame.
+  bool Darwin = TT.isOSDarwin();
+  auto Tables = Darwin ? llvm::UWTableKind::Sync : llvm::UWTableKind::Async;
+  llvm::StringRef Frames = !Darwin          ? (Opts.Optimized ? "none" : "all")
+                           : TT.isAArch64() ? "non-leaf-no-reserve"
+                                            : "all";
+  M->setUwtable(Tables);
   for (llvm::Function &F : *M) {
     if (F.isDeclaration())
       continue;
     F.addFnAttr("target-cpu", Target.CPU);
+    F.setUWTableKind(Tables);
+    F.addFnAttr("frame-pointer", Frames);
     if (!Target.Tune.empty())
       F.addFnAttr("tune-cpu", Target.Tune);
   }
@@ -2279,7 +2356,7 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
 
 std::unique_ptr<llvm::Module>
 kern::generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
-                 llvm::StringRef ModuleName, const llvm::TargetMachine &TM,
-                 const CodeGenOptions &Opts) {
-  return CodeGen(Context, ModuleName, TM, Opts).run(Mod);
+                 llvm::StringRef ModuleName, const llvm::SourceMgr &SM,
+                 const llvm::TargetMachine &TM, const CodeGenOptions &Opts) {
+  return CodeGen(Context, ModuleName, SM, TM, Opts).run(Mod);
 }

@@ -1,0 +1,53 @@
+// What -g writes down for a debugger (src/codegen/DebugInfo.h), as LLVM IR.
+
+// RUN: %plain_kernc -g --emit-llvm %s > %t.ll
+// RUN: FileCheck %s < %t.ll
+// Without it there is none of that.
+// RUN: %plain_kernc --emit-llvm %s | FileCheck %s --check-prefix=NONE
+// NONE-NOT: !dbg
+// NONE-NOT: !DI
+
+import std;
+
+struct Base { int32_t b = 1; virtual int32_t f() const { return b; } };
+struct Left : virtual Base { int32_t l = 2; };
+enum class Color : uint8_t { red, green = 7 };
+template <typename T> struct Box { T v; T twice() const { return v + v; } };
+template <typename T> struct Unseen { T v; };
+constexpr int32_t limit = -42;
+
+int32_t work(const Left& left, Color c, Unseen<int64_t>* unseen) {
+    int32_t n = left.b;
+    if (c == Color::green) {
+        int32_t n = limit;
+        return n;
+    }
+    return n;
+}
+int32_t main() {
+    Box<int32_t> box{4};
+    return work(Left{}, Color::red, nullptr) + box.twice();
+}
+
+// The parts of a function: its name as C++ would write it, a block with a
+// variable of its own, the line of a call.
+// CHECK: define {{.*}}@_K4work{{.*}} !dbg [[WORK:![0-9]+]]
+// CHECK: #dbg_declare(ptr %left.addr, [[LEFT:![0-9]+]], !DIExpression(), {{![0-9]+}})
+// CHECK: #dbg_declare(ptr %n{{[^,]*}}, [[INNER:![0-9]+]], !DIExpression()
+
+// CHECK-DAG: distinct !DICompileUnit(language: DW_LANG_C_plus_plus_20,
+// CHECK-DAG: [[WORK]] = distinct !DISubprogram(name: "work", linkageName: "_Z4workRK4Left5ColorP6UnseenIu7int64_tE", {{.*}}line: 19,
+// CHECK-DAG: [[LEFT]] = !DILocalVariable(name: "left", arg: 1, {{.*}}line: 19,
+// CHECK-DAG: [[INNER]] = !DILocalVariable(name: "n", scope: [[WORK]], {{.*}}line: 20,
+// CHECK-DAG: !DILocalVariable(name: "n", scope: [[BLOCK:![0-9]+]], {{.*}}line: 22,
+// CHECK-DAG: [[BLOCK]] = distinct !DILexicalBlock(scope: [[WORK]], {{.*}}line: 21,
+// CHECK-DAG: !DIDerivedType(tag: DW_TAG_typedef, name: "int32_t", baseType: [[INT:![0-9]+]])
+// CHECK-DAG: [[INT]] = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+// CHECK-DAG: !DIEnumerator(name: "green", value: 7, isUnsigned: true)
+// CHECK-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "Box<int32_t>", {{.*}}size: 32
+// A base that is found through the table: its place there.
+// CHECK-DAG: !DIDerivedType(tag: DW_TAG_inheritance, {{.*}}offset: 24, flags: DIFlagPublic | DIFlagVirtual
+// Nothing looks into it here.
+// CHECK-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "Unseen<int64_t>", {{.*}}flags: DIFlagFwdDecl
+// In a program with a use of its address it has an object; else its value.
+// CHECK-DAG: !DIGlobalVariable(name: "limit", {{.*}}line: 17,

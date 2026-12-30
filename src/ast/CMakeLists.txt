@@ -1,5 +1,6 @@
 add_library(kernAST
   AST.cpp
+  DebugName.cpp
   RecordLayout.cpp
   Subobjects.cpp
   ASTDumper.cpp
@@ -8,4 +9,4 @@ add_library(kernAST
   TemplateValue.cpp
   Type.cpp)
 target_link_libraries(kernAST PUBLIC kernBasic kernLex)
-kern_link_llvm(kernAST support)
+kern_link_llvm(kernAST support demangle)

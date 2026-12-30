@@ -10,6 +10,7 @@
 namespace llvm {
 class LLVMContext;
 class Module;
+class SourceMgr;
 class TargetMachine;
 class Triple;
 class raw_ostream;
@@ -45,12 +46,17 @@ struct CodeGenOptions {
   /// that shows up in the output, where with LifetimeMarkers it would be
   /// undefined behavior that may go unnoticed.
   bool PoisonEnded = false;
+  /// What a debugger wants to know goes along with the code (DebugInfo.h).
+  /// The KIR has to have been made for it (Lowerer::keepDebugInfo).
+  /// Optimized code is the same without it.
+  bool DebugInfo = false;
+  bool Optimized = false;
 };
 
 std::unique_ptr<llvm::Module>
 generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
-           llvm::StringRef ModuleName, const llvm::TargetMachine &TM,
-           const CodeGenOptions &Opts);
+           llvm::StringRef ModuleName, const llvm::SourceMgr &SM,
+           const llvm::TargetMachine &TM, const CodeGenOptions &Opts);
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//
 
