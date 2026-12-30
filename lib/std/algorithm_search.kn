@@ -15,7 +15,7 @@ concept orders_both_ = pairs_up_<C, A, B, PA, PB> && pairs_up_<C, B, A, PB, PA>;
 
 /// The first element for which pred(it, the next one) holds, or end().
 export template <typename R, typename F, typename P>
-    requires borrowed_range<R> && relation_on_<F, R, P>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<F, R, P>
 constexpr auto adjacent_find(R&& r, F pred, P proj) {
     auto it = r.begin();
     auto end = r.end();
@@ -32,20 +32,20 @@ constexpr auto adjacent_find(R&& r, F pred, P proj) {
     return next;
 }
 export template <typename R, typename F>
-    requires borrowed_range<R> && relation_on_<F, R, identity>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<F, R, identity>
 constexpr auto adjacent_find(R&& r, F pred) {
     return std::adjacent_find(r, std::move(pred), identity{});
 }
 /// The first of two equal elements next to each other.
 export template <typename R>
-    requires borrowed_range<R> && relation_on_<equal_to, R, identity>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<equal_to, R, identity>
 constexpr auto adjacent_find(R&& r) {
     return std::adjacent_find(r, equal_to{}, identity{});
 }
 
 /// The first element that is before the one in front of it, or end().
 export template <typename R, typename C, typename P>
-    requires borrowed_range<R> && relation_on_<C, R, P>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<C, R, P>
 constexpr auto is_sorted_until(R&& r, C comp, P proj) {
     auto it = r.begin();
     auto end = r.end();
@@ -62,30 +62,30 @@ constexpr auto is_sorted_until(R&& r, C comp, P proj) {
     return it;
 }
 export template <typename R, typename C>
-    requires borrowed_range<R> && relation_on_<C, R, identity>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<C, R, identity>
 constexpr auto is_sorted_until(R&& r, C comp) {
     return std::is_sorted_until(r, std::move(comp), identity{});
 }
 export template <typename R>
-    requires borrowed_range<R> && relation_on_<less, R, identity>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<less, R, identity>
 constexpr auto is_sorted_until(R&& r) {
     return std::is_sorted_until(r, less{}, identity{});
 }
 
 /// Whether no element is before the one in front of it.
 export template <typename R, typename C, typename P>
-    requires range<R> && relation_on_<C, R, P>
+    requires forward_range<R> && relation_on_<C, R, P>
 constexpr bool is_sorted(R&& r, C comp, P proj) {
     auto end = r.end();
     return !(std::is_sorted_until(r, std::move(comp), std::move(proj)) != end);
 }
 export template <typename R, typename C>
-    requires range<R> && relation_on_<C, R, identity>
+    requires forward_range<R> && relation_on_<C, R, identity>
 constexpr bool is_sorted(R&& r, C comp) {
     return std::is_sorted(r, std::move(comp), identity{});
 }
 export template <typename R>
-    requires range<R> && relation_on_<less, R, identity>
+    requires forward_range<R> && relation_on_<less, R, identity>
 constexpr bool is_sorted(R&& r) {
     return std::is_sorted(r, less{}, identity{});
 }
@@ -94,7 +94,7 @@ constexpr bool is_sorted(R&& r) {
 
 /// The last element pred holds for, or end().
 export template <typename R, typename F, typename P>
-    requires borrowed_range<R> && predicate_on_<F, R, P>
+    requires forward_range<R> && borrowed_range<R> && predicate_on_<F, R, P>
 constexpr auto find_last_if(R&& r, F pred, P proj) {
     auto first = r.begin();
     auto end = r.end();
@@ -119,27 +119,27 @@ constexpr auto find_last_if(R&& r, F pred, P proj) {
     }
 }
 export template <typename R, typename F>
-    requires borrowed_range<R> && predicate_on_<F, R, identity>
+    requires forward_range<R> && borrowed_range<R> && predicate_on_<F, R, identity>
 constexpr auto find_last_if(R&& r, F pred) {
     return std::find_last_if(r, std::move(pred), identity{});
 }
 
 /// The last element equal to value, or end().
 export template <typename R, typename T, typename P>
-    requires borrowed_range<R> && holds_equal_<R, T, P>
+    requires forward_range<R> && borrowed_range<R> && holds_equal_<R, T, P>
 constexpr auto find_last(R&& r, const T& value, P proj) {
     return std::find_last_if(
         r, [&](auto&& x) -> bool { return proj(x) == value; }, identity{});
 }
 export template <typename R, typename T>
-    requires borrowed_range<R> && holds_equal_<R, T, identity>
+    requires forward_range<R> && borrowed_range<R> && holds_equal_<R, T, identity>
 constexpr auto find_last(R&& r, const T& value) {
     return std::find_last(r, value, identity{});
 }
 
 /// The first element of r that is equal to one of those of any, or end().
 export template <typename R, typename S, typename F, typename PR, typename PS>
-    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+    requires borrowed_range<R> && forward_range<S> && pairs_up_<F, R, S, PR, PS>
 constexpr auto find_first_of(R&& r, S&& any, F pred, PR proj_r, PS proj_any) {
     auto it = r.begin();
     auto end = r.end();
@@ -153,12 +153,12 @@ constexpr auto find_first_of(R&& r, S&& any, F pred, PR proj_r, PS proj_any) {
     return it;
 }
 export template <typename R, typename S, typename F>
-    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+    requires borrowed_range<R> && forward_range<S> && pairs_up_<F, R, S, identity, identity>
 constexpr auto find_first_of(R&& r, S&& any, F pred) {
     return std::find_first_of(r, any, std::move(pred), identity{}, identity{});
 }
 export template <typename R, typename S>
-    requires borrowed_range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+    requires borrowed_range<R> && forward_range<S> && pairs_up_<equal_to, R, S, identity, identity>
 constexpr auto find_first_of(R&& r, S&& any) {
     return std::find_first_of(r, any, equal_to{}, identity{}, identity{});
 }
@@ -168,7 +168,7 @@ constexpr auto find_first_of(R&& r, S&& any) {
 /// place, so up to size times size comparisons; to look for text in a
 /// string, "s.find(text)" is faster.
 export template <typename R, typename S, typename F, typename PR, typename PS>
-    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+    requires forward_range<R> && borrowed_range<R> && forward_range<S> && pairs_up_<F, R, S, PR, PS>
 constexpr auto search(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
     auto start = r.begin();
     auto end = r.end();
@@ -192,19 +192,21 @@ constexpr auto search(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
     }
 }
 export template <typename R, typename S, typename F>
-    requires borrowed_range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+    requires forward_range<R> && borrowed_range<R> && forward_range<S> &&
+        pairs_up_<F, R, S, identity, identity>
 constexpr auto search(R&& r, S&& what, F pred) {
     return std::search(r, what, std::move(pred), identity{}, identity{});
 }
 export template <typename R, typename S>
-    requires borrowed_range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+    requires forward_range<R> && borrowed_range<R> && forward_range<S> &&
+        pairs_up_<equal_to, R, S, identity, identity>
 constexpr auto search(R&& r, S&& what) {
     return std::search(r, what, equal_to{}, identity{}, identity{});
 }
 
 /// Whether search finds something.
 export template <typename R, typename S, typename F, typename PR, typename PS>
-    requires range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+    requires forward_range<R> && forward_range<S> && pairs_up_<F, R, S, PR, PS>
 constexpr bool contains_subrange(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
     if (!(what.begin() != what.end())) {
         return true;
@@ -213,12 +215,12 @@ constexpr bool contains_subrange(R&& r, S&& what, F pred, PR proj_r, PS proj_wha
     return std::search(r, what, std::move(pred), std::move(proj_r), std::move(proj_what)) != end;
 }
 export template <typename R, typename S, typename F>
-    requires range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+    requires forward_range<R> && forward_range<S> && pairs_up_<F, R, S, identity, identity>
 constexpr bool contains_subrange(R&& r, S&& what, F pred) {
     return std::contains_subrange(r, what, std::move(pred), identity{}, identity{});
 }
 export template <typename R, typename S>
-    requires range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+    requires forward_range<R> && forward_range<S> && pairs_up_<equal_to, R, S, identity, identity>
 constexpr bool contains_subrange(R&& r, S&& what) {
     return std::contains_subrange(r, what, equal_to{}, identity{}, identity{});
 }
@@ -292,7 +294,7 @@ constexpr size_t count_elements_(R& r) {
 
 /// Whether r ends with the elements of what.
 export template <typename R, typename S, typename F, typename PR, typename PS>
-    requires range<R> && range<S> && pairs_up_<F, R, S, PR, PS>
+    requires forward_range<R> && forward_range<S> && pairs_up_<F, R, S, PR, PS>
 constexpr bool ends_with(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
     size_t n = count_elements_(r);
     size_t m = count_elements_(what);
@@ -316,12 +318,12 @@ constexpr bool ends_with(R&& r, S&& what, F pred, PR proj_r, PS proj_what) {
     return true;
 }
 export template <typename R, typename S, typename F>
-    requires range<R> && range<S> && pairs_up_<F, R, S, identity, identity>
+    requires forward_range<R> && forward_range<S> && pairs_up_<F, R, S, identity, identity>
 constexpr bool ends_with(R&& r, S&& what, F pred) {
     return std::ends_with(r, what, std::move(pred), identity{}, identity{});
 }
 export template <typename R, typename S>
-    requires range<R> && range<S> && pairs_up_<equal_to, R, S, identity, identity>
+    requires forward_range<R> && forward_range<S> && pairs_up_<equal_to, R, S, identity, identity>
 constexpr bool ends_with(R&& r, S&& what) {
     return std::ends_with(r, what, equal_to{}, identity{}, identity{});
 }
@@ -494,7 +496,7 @@ struct min_max_result {
 /// go with three comparisons for two elements. Both are end() if there are
 /// none.
 export template <typename R, typename C, typename P>
-    requires borrowed_range<R> && relation_on_<C, R, P>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<C, R, P>
 constexpr auto minmax_element(R&& r, C comp, P proj) {
     auto it = r.begin();
     auto end = r.end();
@@ -535,12 +537,12 @@ constexpr auto minmax_element(R&& r, C comp, P proj) {
     return min_max_result<decltype(low)>{low, high};
 }
 export template <typename R, typename C>
-    requires borrowed_range<R> && relation_on_<C, R, identity>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<C, R, identity>
 constexpr auto minmax_element(R&& r, C comp) {
     return std::minmax_element(r, std::move(comp), identity{});
 }
 export template <typename R>
-    requires borrowed_range<R> && relation_on_<less, R, identity>
+    requires forward_range<R> && borrowed_range<R> && relation_on_<less, R, identity>
 constexpr auto minmax_element(R&& r) {
     return std::minmax_element(r, less{}, identity{});
 }

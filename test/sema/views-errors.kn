@@ -1,0 +1,50 @@
+// A pipe that does not fit says first what is in the way (spec §4.5, §5.6).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std.views;
+namespace views = std::views;
+
+struct Money {
+    int32_t cents;
+    friend Money operator|(const Money& a, const Money& b) { return a; }
+};
+
+int32_t main() {
+    std::vector<int32_t> v = {5, 2, 3};
+    std::vector<int32_t> w = {5, 2, 3};
+    // The call is missing.
+    auto a = v | views::filter;
+    // CHECK: :[[@LINE-1]]:18: error: this is the name of a function, which is not called: write its arguments behind it, '(...)'
+    // The function takes something else.
+    auto b = v | views::filter([](const std::string& s) { return true; });
+    // CHECK: :[[@LINE-1]]:16: error: no 'operator|' accepts these operands: {{.*}}cannot pass a value of type 'int32_t' to a parameter of type 'std::string'
+    // CHECK: note: this 'operator|' is the one that comes closest
+    auto c = v | views::transform([](int32_t x, int32_t y) { return x; });
+    // CHECK: :[[@LINE-1]]:16: error: no 'operator|' accepts these operands: {{.*}}'operator()' takes 2 arguments, but 1 was given
+    // No range, no range of ranges, no way back.
+    auto d = 5 | views::reverse;
+    // CHECK: :[[@LINE-1]]:16: error: no 'operator|' accepts these operands: {{.*}}'int32_t' does not satisfy 'range'
+    auto e = v | views::join;
+    // CHECK: :[[@LINE-1]]:16: error: no 'operator|' accepts these operands: {{.*}}'int32_t&' does not satisfy 'range'
+    // Nothing to do with a pipe.
+    auto f = v | 3;
+    // CHECK: :[[@LINE-1]]:16: error: operator '|' cannot be applied to 'std::vector<int32_t>' and 'int32_t': no 'operator|' is declared for them
+    auto g = v | w;
+    // CHECK: :[[@LINE-1]]:16: error: operator '|' cannot be applied to 'std::vector<int32_t>' and 'std::vector<int32_t>': no 'operator|' is declared for them
+    // With one operand that fits, the operator may be the one that was meant.
+    auto h = Money{1} | v;
+    // CHECK: :[[@LINE-1]]:23: error: no 'operator|' accepts these operands
+    // CHECK: note: candidate: 'operator|(const Money&, const Money&)': operand 2 has type 'std::vector<int32_t>', which does not convert to 'const Money&'
+    // What C++ has under another name.
+    auto i = v | views::lazy_split(3);
+    // CHECK: :[[@LINE-1]]:18: error: module 'std.views' has no function named 'lazy_split'; write 'split'
+    auto j = v | views::common;
+    // CHECK: :[[@LINE-1]]:18: error: module 'std.views' has no function named 'common'; it is not needed: a range can end in a place of another type everywhere
+    // The pairs of a zip are made on the spot: there is nothing to move.
+    std::sort(views::zip(v, w));
+    // CHECK: :[[@LINE-1]]:5: error: cannot call 'std::sort': {{.*}}does not satisfy 'movable_within_'
+    // An algorithm that goes back to an element needs one that stays.
+    auto once = v | views::transform([](int32_t x) { return x; }) | views::cache_latest;
+    auto k = std::max_element(once);
+    // CHECK: :[[@LINE-1]]:14: error: cannot call 'std::max_element': {{.*}}does not satisfy 'forward_range'
+    return 0;
+}

@@ -136,6 +136,7 @@ struct TypedChecker::CallReport {
   void count();
   void object(const std::string &Why);
   void arguments();
+  bool operands();
   void nothingFits();
   bool elements();
 
@@ -321,7 +322,40 @@ void TypedChecker::CallReport::object(const std::string &Why) {
   noteFirst();
 }
 
+/// One template takes these operands but for its constraint, or no
+/// operator has to do with either of them.
+bool TypedChecker::CallReport::operands() {
+  if (C.NumClosest == 1 && (C.Closest == Sema::DeductionFailure::Constraint ||
+                            C.Closest == Sema::DeductionFailure::Kind)) {
+    const auto &[Meant, Why] = C.Refused[C.LastClosest];
+    S.error(At.Loc, "no " + Name + " accepts these operands: " + Why, At.Range);
+    S.note(Meant->getNameLoc(),
+           "this " + Name + " is the one that comes closest");
+    return true;
+  }
+  if (llvm::any_of(Closest, [](const Candidate *F) {
+        return llvm::any_of(F->Fit,
+                            [](const Conversion &C) { return bool(C); });
+      }))
+    return false;
+  // "v | std::views::filter"
+  for (const Operand &O : Args)
+    if (O.K == Operand::Functions) {
+      S.error(O.Syntax->getLoc(),
+              "this is the name of a function, which is not called: write "
+              "its arguments behind it, '(...)'",
+              O.Syntax->getRange());
+      return true;
+    }
+  if (!C.Refused.empty())
+    return false;
+  noOperator();
+  return true;
+}
+
 void TypedChecker::CallReport::arguments() {
+  if (IsOperator && operands())
+    return;
   nothingFits();
   noteCandidates([&](const Candidate &F) { return misfit(F); });
   noteOthers();

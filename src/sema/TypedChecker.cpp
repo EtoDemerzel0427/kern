@@ -1173,7 +1173,11 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
   // Nor where what is wrong is the braces, and not the arguments. And of a
   // function it is only said if no template was left out, which may be the
   // one that was meant: "erase_if(v, 3)" is not about the one for strings.
-  bool Alone = !C.Made && (C.As == Candidates::Operator || C.NumMeant == 0);
+  // An operator that neither operand fits is about something else.
+  bool Alone = !C.Made && C.NumMeant == 0 &&
+               (C.As != Candidates::Operator ||
+                llvm::any_of(Left[0]->Fit,
+                             [](const Conversion &Fit) { return bool(Fit); }));
   if (Only && (Left[0]->Reached == Stage::Fits || Alone ||
                (C.Made &&
                 (!Left[0]->F->isSpecialMember() ||

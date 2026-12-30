@@ -1,0 +1,8 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+int32_t main() {
+    std::vector<int32_t> v = {5, 2, 3};
+    auto a = v | std::views::reverse;
+    // CHECK: :[[@LINE-1]]:18: error: the views are in a module of their own; add 'import std.views;' at the top of the file and write 'std::views::filter'
+    return 0;
+}

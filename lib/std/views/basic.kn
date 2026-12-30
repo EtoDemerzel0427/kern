@@ -1,0 +1,208 @@
+// The views of C++'s std::views (<ranges>), in a module of their own:
+//
+//     import std.views;
+//     for (auto& p : people | std::views::filter(is_old) | std::views::take(3))
+//
+// A view goes through elements that something else has, or makes them one
+// at a time. It does nothing until it is gone through.
+//
+// How they differ from C++ is in spec §4.5; in short: every view can be
+// gone through as const and remembers nothing (filter, drop_while and
+// chunk_by look for their first element each time begin() is called);
+// "take" never asks for more than it needs; pieces of an array are spans,
+// and pieces of text string_views; sizes and numbers are size_t.
+
+export import std;
+
+/// The elements of an object with a name, by its address.
+export template <std::range R>
+class ref_view : public std::view_interface<ref_view<R>> {
+    R* range_;
+
+  public:
+    constexpr ref_view(R& r) : range_{&r} {}
+    constexpr R& base() const { return *range_; }
+    constexpr auto begin() const { return range_->begin(); }
+    constexpr auto end() const { return range_->end(); }
+    constexpr size_t size() const requires std::sized_range<R> {
+        return std::length_of_range_(*range_);
+    }
+};
+
+/// The elements of an object that was a temporary, which it keeps. It is
+/// moved, not copied: that would copy the elements.
+export template <std::range R>
+class owning_view : public std::view_interface<owning_view<R>> {
+    // A view is const for whoever goes through it; its elements are not.
+    mutable R range_;
+
+  public:
+    constexpr owning_view(R&& r) : range_{std::move(r)} {}
+    constexpr owning_view(owning_view&& other) = default;
+    constexpr owning_view(const owning_view& other) = delete;
+    constexpr R& base() const { return range_; }
+    constexpr auto begin() const { return range_.begin(); }
+    constexpr auto end() const { return range_.end(); }
+    constexpr size_t size() const requires std::sized_range<R> {
+        return std::length_of_range_(range_);
+    }
+};
+
+/// What a pipe holds of the range it is given. A view with a name that
+/// cannot be copied is held by its address too.
+struct all_ : std::range_adaptor_closure<all_> {
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        using T = std::remove_cvref_t<R>;
+        if constexpr (std::view<T> && std::constructible_from<T, R>) {
+            return T(std::forward<R>(r));
+        } else if constexpr (std::is_lvalue_reference_v<R>) {
+            return ref_view<std::remove_reference_t<R>>{r};
+        } else {
+            return owning_view<T>{std::move(r)};
+        }
+    }
+};
+export constexpr all_ all{};
+export template <std::range R>
+using all_t = decltype(all(std::declval<R>()));
+
+/// How a view keeps a function: its iterators need it as well. One without
+/// data is as good as any other of its type, so the iterator has its own,
+/// and stays good when the view is gone; else it points at the view's.
+template <typename F>
+class function_in_view_ {
+    const F* f_;
+
+  public:
+    constexpr function_in_view_(const F& f) : f_{&f} {}
+    constexpr const F& get() const { return *f_; }
+};
+template <typename F>
+    requires std::is_empty_v<F> && std::copy_constructible<F>
+class function_in_view_<F> {
+    [[no_unique_address]] F f_;
+
+  public:
+    constexpr function_in_view_(const F& f) : f_{f} {}
+    constexpr const F& get() const { return f_; }
+};
+
+/// The operators of an iterator D, made from a few functions of it:
+/// forward_(), back_(), move_(n), minus_(other) and same_(other), as many
+/// as it can do.
+template <typename D>
+class iterator_operators_ {
+    constexpr D& self() { return static_cast<D&>(*this); }
+    constexpr const D& self() const { return static_cast<const D&>(*this); }
+
+  public:
+    using difference_type = ptrdiff_t;
+
+    constexpr D& operator++() {
+        self().forward_();
+        return self();
+    }
+    constexpr D operator++(int32_t) {
+        D old = self();
+        self().forward_();
+        return old;
+    }
+    constexpr D& operator--() requires requires(D& d) { d.back_(); } {
+        self().back_();
+        return self();
+    }
+    constexpr D operator--(int32_t) requires requires(D& d) { d.back_(); } {
+        D old = self();
+        self().back_();
+        return old;
+    }
+    constexpr D& operator+=(ptrdiff_t n) requires requires(D& d) { d.move_(ptrdiff_t(1)); } {
+        self().move_(n);
+        return self();
+    }
+    constexpr D& operator-=(ptrdiff_t n) requires requires(D& d) { d.move_(ptrdiff_t(1)); } {
+        self().move_(-n);
+        return self();
+    }
+    constexpr D operator+(ptrdiff_t n) const requires requires(D& d) { d.move_(ptrdiff_t(1)); } {
+        D there = self();
+        there.move_(n);
+        return there;
+    }
+    constexpr D operator-(ptrdiff_t n) const requires requires(D& d) { d.move_(ptrdiff_t(1)); } {
+        D there = self();
+        there.move_(-n);
+        return there;
+    }
+    constexpr ptrdiff_t operator-(const D& other) const
+        requires requires(const D& d) { d.minus_(d); }
+    {
+        return self().minus_(other);
+    }
+    constexpr decltype(auto) operator[](ptrdiff_t n) const
+        requires requires(D& d) { d.move_(ptrdiff_t(1)); }
+    {
+        D there = self();
+        there.move_(n);
+        return *there;
+    }
+    friend constexpr bool operator==(const D& a, const D& b)
+        requires requires(const D& d) { d.same_(d); }
+    {
+        return a.same_(b);
+    }
+    friend constexpr std::strong_ordering operator<=>(const D& a, const D& b)
+        requires requires(const D& d) { d.minus_(d); }
+    {
+        return a.minus_(b) <=> ptrdiff_t(0);
+    }
+    /// An iterator that knows its end says when it is there: done_().
+    friend constexpr bool operator==(const D& a, const std::default_sentinel_t& end)
+        requires requires(const D& d) { d.done_(); }
+    {
+        return a.done_();
+    }
+};
+
+/// Both can be reached by number, and it is known how far they go.
+template <typename V>
+concept indexed_ = std::random_access_range<const V> && std::forward_range<const V>;
+/// It goes on for ever, and any place of it can be reached at once.
+template <typename V>
+concept endless_ = std::range<const V> &&
+    std::is_same_v<std::sentinel_t<const V>, std::unreachable_sentinel_t> &&
+    requires(const V& v) { v.begin() + ptrdiff_t(0); };
+
+template <typename V>
+using iter_of_ = std::iterator_t<const V>;
+template <typename V>
+using end_of_ = std::sentinel_t<const V>;
+template <typename V>
+using ref_of_ = std::range_reference_t<const V>;
+template <typename V>
+using val_of_ = std::range_value_t<const V>;
+
+/// The elements between two places as whoever uses them wants them: next to
+/// each other in memory they are a span, and text is a string_view.
+template <typename It>
+constexpr auto piece_(It from, It to) {
+    if constexpr (std::is_same_v<It, char*> || std::is_same_v<It, const char*>) {
+        return std::string_view{static_cast<const char*>(from), size_t(to - from)};
+    } else if constexpr (std::is_pointer_v<It>) {
+        return std::span<std::remove_reference_t<decltype(*from)>>{from, size_t(to - from)};
+    } else {
+        return std::subrange<It>{std::move(from), std::move(to)};
+    }
+}
+
+/// A place in the elements of V is still one when a view that only holds V
+/// is gone.
+template <typename V>
+concept lasting_ = std::enable_borrowed_range<V>;
+/// The same for one that also holds F.
+template <typename F>
+concept no_data_ = std::is_empty_v<F> && std::copy_constructible<F>;
+
+template <typename R>
+constexpr bool std::enable_borrowed_range<ref_view<R>> = true;

@@ -1,0 +1,620 @@
+// The views that put several ranges, or several elements, together.
+import std;
+
+template <typename... Vs>
+concept all_once_ = (!std::forward_range<const Vs> || ...);
+/// How many elements each has can be found out at once, or it has no end,
+/// and one at least has.
+template <typename... Vs>
+concept numbered_together_ = ((indexed_<Vs> || endless_<Vs>) && ...) && (indexed_<Vs> || ...);
+
+template <typename... Vs>
+class zip_iterator_ : public iterator_operators_<zip_iterator_<Vs...>> {
+    iter_of_<Vs>... at_;
+
+  public:
+    using value_type = std::tuple<val_of_<Vs>...>;
+    using iterator_concept = std::conditional_t<all_once_<Vs...>, std::input_iterator_tag, void>;
+    constexpr zip_iterator_(iter_of_<Vs>... at) : at_{std::move(at)}... {}
+    constexpr std::tuple<ref_of_<Vs>...> operator*() const { return std::tuple<ref_of_<Vs>...>{*at_...}; }
+    constexpr void forward_() { (++at_, ...); }
+    constexpr void back_() requires ((indexed_<Vs> || endless_<Vs>) && ...) { (--at_, ...); }
+    constexpr void move_(ptrdiff_t n) requires ((indexed_<Vs> || endless_<Vs>) && ...) {
+        ((at_ = at_ + n), ...);
+    }
+    constexpr ptrdiff_t minus_(const zip_iterator_& other) const
+        requires ((indexed_<Vs> || endless_<Vs>) && ...)
+    {
+        return at_...[0] - other.at_...[0];
+    }
+    constexpr bool same_(const zip_iterator_& other) const
+        requires (!all_once_<Vs...>)
+    {
+        return at_...[0] == other.at_...[0];
+    }
+    /// Whether one of them is where its range ends.
+    constexpr bool any_at_(const end_of_<Vs>&... ends) const { return (!(at_ != ends) || ...); }
+};
+template <typename... Vs>
+class zip_end_ {
+    end_of_<Vs>... ends_;
+
+  public:
+    constexpr zip_end_(end_of_<Vs>... ends) : ends_{std::move(ends)}... {}
+    friend constexpr bool operator==(const zip_iterator_<Vs...>& at, const zip_end_& end) {
+        return at.any_at_(end.ends_...);
+    }
+};
+template <typename V>
+constexpr size_t length_or_no_end_(const V& v) {
+    if constexpr (endless_<V>) {
+        return ~size_t(0);
+    } else {
+        return std::length_of_range_(v);
+    }
+}
+/// The first elements of each, the second ones, ... as tuples, until one
+/// range has no more.
+export template <std::view... Vs>
+    requires (sizeof...(Vs) != 0)
+class zip_view : public std::view_interface<zip_view<Vs...>> {
+    Vs... bases_;
+
+  public:
+    constexpr zip_view(Vs... bases) : bases_{std::move(bases)}... {}
+    constexpr auto begin() const { return zip_iterator_<Vs...>{bases_.begin()...}; }
+    constexpr auto end() const {
+        if constexpr (numbered_together_<Vs...>) {
+            return begin() + ptrdiff_t(size());
+        } else {
+            return zip_end_<Vs...>{bases_.end()...};
+        }
+    }
+    constexpr size_t size() const
+        requires ((std::sized_range<const Vs> || endless_<Vs>) && ...) &&
+                 (std::sized_range<const Vs> || ...)
+    {
+        size_t least = ~size_t(0);
+        ((least = std::min(least, length_or_no_end_(bases_))), ...);
+        return least;
+    }
+};
+export template <std::range... Rs>
+    requires (sizeof...(Rs) != 0)
+constexpr zip_view<all_t<Rs>...> zip(Rs&&... rs) {
+    return zip_view<all_t<Rs>...>{all(std::forward<Rs>(rs))...};
+}
+
+/// "for (auto [i, x] : v | enumerate)": each element with its number.
+struct enumerate_ : std::range_adaptor_closure<enumerate_> {
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        return zip_view<endless_iota_view<size_t>, all_t<R>>{
+            endless_iota_view<size_t>{0}, all(std::forward<R>(r))};
+    }
+};
+export constexpr enumerate_ enumerate{};
+
+template <typename F>
+struct apply_ {
+    F f;
+    constexpr apply_(F g) : f{std::move(g)} {}
+    template <typename T>
+        requires requires(const F& g, T&& t) { std::apply(g, std::forward<T>(t)); }
+    constexpr decltype(auto) operator()(T&& t) const {
+        return std::apply(f, std::forward<T>(t));
+    }
+};
+/// f(a, b) of each two elements in the same place.
+export template <typename F, std::range... Rs>
+    requires (sizeof...(Rs) != 0) && std::invocable<const F&, std::range_reference_t<Rs>...>
+constexpr auto zip_transform(F f, Rs&&... rs) {
+    return transform_view<zip_view<all_t<Rs>...>, apply_<F>>{
+        zip(std::forward<Rs>(rs)...), apply_<F>{std::move(f)}};
+}
+
+template <size_t I, typename T>
+using always_ = T;
+
+template <typename V, typename Is>
+class adjacent_iterator_;
+template <typename V, size_t... Is>
+class adjacent_iterator_<V, std::index_sequence<Is...>>
+    : public iterator_operators_<adjacent_iterator_<V, std::index_sequence<Is...>>> {
+    always_<Is, iter_of_<V>>... at_;
+    [[no_unique_address]] end_of_<V> end_at_;
+
+    static constexpr iter_of_<V> place_(const V& v, size_t i) {
+        iter_of_<V> at = v.begin();
+        go_on_(at, v.end(), i);
+        return at;
+    }
+
+  public:
+    using value_type = std::tuple<always_<Is, val_of_<V>>...>;
+    constexpr adjacent_iterator_(const V& v) : at_{place_(v, Is)}..., end_at_{v.end()} {}
+    constexpr auto operator*() const { return std::tuple<always_<Is, ref_of_<V>>...>{*at_...}; }
+    constexpr void forward_() { (++at_, ...); }
+    constexpr bool same_(const adjacent_iterator_& other) const {
+        return at_...[0] == other.at_...[0];
+    }
+    constexpr bool done_() const { return !(at_...[sizeof...(Is) - 1] != end_at_); }
+};
+template <typename V, typename Is>
+struct adjacent_at_;
+template <typename V, size_t... Is>
+struct adjacent_at_<V, std::index_sequence<Is...>> {
+    iter_of_<V> first;
+    constexpr auto operator()(size_t i) const {
+        iter_of_<V> from = first + ptrdiff_t(i);
+        return std::tuple<always_<Is, ref_of_<V>>...>{from[ptrdiff_t(Is)]...};
+    }
+};
+/// Every N elements in a row, as a tuple.
+export template <std::view V, size_t N>
+    requires std::forward_range<const V> && (N != 0)
+class adjacent_view : public std::view_interface<adjacent_view<V, N>> {
+    V base_;
+
+  public:
+    constexpr adjacent_view(V base) : base_{std::move(base)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{adjacent_at_<V, std::make_index_sequence<N>>{base_.begin()}, size_t(0)};
+        } else {
+            return adjacent_iterator_<V, std::make_index_sequence<N>>{base_};
+        }
+    }
+    constexpr auto end() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{adjacent_at_<V, std::make_index_sequence<N>>{base_.begin()}, size()};
+        } else {
+            return std::default_sentinel;
+        }
+    }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        size_t all = std::length_of_range_(base_);
+        return all < N ? 0 : all - N + 1;
+    }
+};
+template <size_t N>
+struct adjacent_ : std::range_adaptor_closure<adjacent_<N>> {
+    template <std::forward_range R>
+    constexpr auto operator()(R&& r) const {
+        return adjacent_view<all_t<R>, N>{all(std::forward<R>(r))};
+    }
+};
+export template <size_t N>
+constexpr adjacent_<N> adjacent{};
+/// "for (auto [a, b] : v | pairwise)": the first and the second, the
+/// second and the third, ...
+export constexpr adjacent_<2> pairwise{};
+
+template <typename... Vs>
+constexpr bool std::enable_borrowed_range<zip_view<Vs...>> = (lasting_<Vs> && ...);
+template <typename V, size_t N>
+constexpr bool std::enable_borrowed_range<adjacent_view<V, N>> = lasting_<V>;
+
+/// What one view gives that has the elements of two: a reference if both
+/// give one, const if one of them is.
+template <typename A, typename B>
+struct either_ {
+    using type = std::remove_cvref_t<A>;
+};
+template <typename A>
+struct either_<A, A> {
+    using type = A;
+};
+template <typename T>
+struct either_<T&, const T&> {
+    using type = const T&;
+};
+template <typename T>
+struct either_<const T&, T&> {
+    using type = const T&;
+};
+template <typename A, typename B>
+using either_t_ = typename either_<A, B>::type;
+
+/// What join puts between the ranges: nothing.
+struct no_mark_ {};
+
+/// A range that "*it" makes and that has its elements itself has to be kept
+/// while it is gone through; one that is only a view of others need not.
+template <typename Ref>
+concept kept_ = !std::is_lvalue_reference_v<Ref> && !std::enable_borrowed_range<Ref>;
+template <typename Ref, bool Keep>
+struct keep_ {
+    std::optional<std::remove_cvref_t<Ref>> held;
+};
+template <typename Ref>
+struct keep_<Ref, false> {};
+
+template <typename It, typename End>
+struct part_ {
+    It at;
+    End end;
+};
+template <typename Inner, typename M>
+struct joined_ {
+    using type = std::range_reference_t<Inner>;
+};
+template <typename Inner, typename M> requires std::range<M>
+struct joined_<Inner, M> {
+    using type = either_t_<std::range_reference_t<Inner>, ref_of_<M>>;
+};
+
+template <typename V, typename M>
+class join_iterator_ : public iterator_operators_<join_iterator_<V, M>> {
+    using inner_ = std::remove_reference_t<ref_of_<V>>;
+    using keeper_ = keep_<ref_of_<V>, kept_<ref_of_<V>>>;
+    using mark_iter_ = typename std::conditional_t<std::range<const M>, std::type_identity<mark_of_<M>>,
+                                                   std::type_identity<no_mark_>>::type;
+
+    iter_of_<V> outer_;
+    [[no_unique_address]] end_of_<V> outer_end_;
+    keeper_* keeper_at_;
+    const M* mark_;
+    std::optional<part_<std::iterator_t<inner_>, std::sentinel_t<inner_>>> in_;
+    [[no_unique_address]] mark_iter_ between_;
+
+    constexpr void enter_() {
+        if constexpr (std::is_lvalue_reference_v<ref_of_<V>>) {
+            auto&& r = *outer_;
+            in_.emplace(r.begin(), r.end());
+        } else if constexpr (kept_<ref_of_<V>>) {
+            auto& r = keeper_at_->held.emplace(*outer_);
+            in_.emplace(r.begin(), r.end());
+        } else {
+            auto r = *outer_;
+            in_.emplace(r.begin(), r.end());
+        }
+    }
+    /// From the end of a range on to the next element, wherever it is.
+    constexpr void settle_() {
+        while (true) {
+            if constexpr (std::range<const M>) {
+                if (between_.on()) {
+                    return;
+                }
+            }
+            if (in_->at != in_->end) {
+                return;
+            }
+            ++outer_;
+            if (!(outer_ != outer_end_)) {
+                in_.reset();
+                return;
+            }
+            enter_();
+            if constexpr (std::range<const M>) {
+                between_.start(*mark_);
+            }
+        }
+    }
+
+  public:
+    using value_type = std::range_value_t<inner_>;
+    using iterator_concept = std::conditional_t<
+        std::forward_range<const V> && std::forward_range<inner_> && !kept_<ref_of_<V>>, void,
+        std::input_iterator_tag>;
+    constexpr join_iterator_(const V& v, keeper_* keeper, const M* mark)
+        : outer_{v.begin()}, outer_end_{v.end()}, keeper_at_{keeper}, mark_{mark}, in_{}, between_{} {
+        if (outer_ != outer_end_) {
+            enter_();
+            settle_();
+        }
+    }
+    constexpr typename joined_<inner_, const M>::type operator*() const {
+        if constexpr (std::range<const M>) {
+            if (between_.on()) {
+                return between_.get();
+            }
+        }
+        return *in_->at;
+    }
+    constexpr void forward_() {
+        if constexpr (std::range<const M>) {
+            if (between_.on()) {
+                between_.next();
+                settle_();
+                return;
+            }
+        }
+        ++in_->at;
+        if (!(in_->at != in_->end)) {
+            settle_();
+        }
+    }
+    constexpr bool same_(const join_iterator_& other) const
+        requires (!kept_<ref_of_<V>>) && std::forward_range<const V> && std::forward_range<inner_>
+    {
+        if (outer_ != other.outer_ || in_.has_value() != other.in_.has_value()) {
+            return false;
+        }
+        if constexpr (std::range<const M>) {
+            if (!between_.same(other.between_)) {
+                return false;
+            }
+        }
+        return !in_.has_value() || in_->at == other.in_->at;
+    }
+    constexpr bool done_() const { return !in_.has_value(); }
+};
+/// Where an iterator of join_with is in what stands between the ranges.
+template <typename M>
+class mark_of_ {
+    std::optional<part_<iter_of_<M>, end_of_<M>>> at_;
+
+  public:
+    constexpr mark_of_() : at_{} {}
+    constexpr bool on() const { return at_.has_value(); }
+    constexpr void start(const M& m) {
+        at_.emplace(m.begin(), m.end());
+        if (!(at_->at != at_->end)) {
+            at_.reset();
+        }
+    }
+    constexpr void next() {
+        ++at_->at;
+        if (!(at_->at != at_->end)) {
+            at_.reset();
+        }
+    }
+    constexpr decltype(auto) get() const { return *at_->at; }
+    constexpr bool same(const mark_of_& other) const {
+        if (at_.has_value() != other.at_.has_value()) {
+            return false;
+        }
+        return !at_.has_value() || at_->at == other.at_->at;
+    }
+};
+
+/// The elements of the elements, which are ranges, with those of M between
+/// two of them.
+export template <std::view V, typename M>
+    requires std::range<ref_of_<V>>
+class join_view : public std::view_interface<join_view<V, M>> {
+    using keeper_ = keep_<ref_of_<V>, kept_<ref_of_<V>>>;
+    V base_;
+    [[no_unique_address]] M mark_;
+    // Ranges that the base makes are gone through one after the other from
+    // here, so there can be one iterator at a time.
+    [[no_unique_address]] mutable keeper_ keeper_at_;
+
+  public:
+    constexpr join_view(V base, M mark) : base_{std::move(base)}, mark_{std::move(mark)}, keeper_at_{} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return join_iterator_<V, M>{base_, &keeper_at_, &mark_}; }
+    constexpr auto end() const { return std::default_sentinel; }
+};
+struct join_ : std::range_adaptor_closure<join_> {
+    template <std::range R>
+        requires std::range<std::range_reference_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return join_view<all_t<R>, no_mark_>{all(std::forward<R>(r)), no_mark_{}};
+    }
+};
+export constexpr join_ join{};
+
+template <typename M>
+struct join_with_ : std::range_adaptor_closure<join_with_<M>> {
+    M mark;
+    constexpr join_with_(M m) : mark{std::move(m)} {}
+    template <std::range R>
+        requires std::range<std::range_reference_t<R>> &&
+                 std::convertible_to<ref_of_<M>, std::range_value_t<std::range_reference_t<R>>>
+    constexpr auto operator()(R&& r) const {
+        return join_view<all_t<R>, M>{all(std::forward<R>(r)), mark};
+    }
+};
+/// "words | join_with(' ')": one element between two ranges.
+export template <typename T>
+constexpr join_with_<single_view<T>> join_with(T x) {
+    return join_with_<single_view<T>>{single_view<T>{std::move(x)}};
+}
+/// "words | join_with(", ")": the elements of a range.
+export template <std::view M>
+    requires std::forward_range<const M>
+constexpr join_with_<M> join_with(M x) {
+    return join_with_<M>{std::move(x)};
+}
+export template <std::range R, typename T>
+constexpr auto join_with(R&& r, T x) {
+    return join_with(std::move(x))(std::forward<R>(r));
+}
+
+template <typename... Refs>
+struct any_of_;
+template <typename A>
+struct any_of_<A> {
+    using type = A;
+};
+template <typename A, typename B, typename... Rest>
+struct any_of_<A, B, Rest...> {
+    using type = typename any_of_<either_t_<A, B>, Rest...>::type;
+};
+
+template <typename... Vs>
+class concat_iterator_ : public iterator_operators_<concat_iterator_<Vs...>> {
+    using reference_ = typename any_of_<ref_of_<Vs>...>::type;
+    iter_of_<Vs>... at_;
+    [[no_unique_address]] end_of_<Vs>... ends_;
+    size_t which_ = 0;
+
+    /// To the first range from the Ith on that has an element.
+    template <size_t I>
+    constexpr void settle_() {
+        if constexpr (I < sizeof...(Vs)) {
+            if (which_ == I) {
+                if (at_...[I] != ends_...[I]) {
+                    return;
+                }
+                ++which_;
+            }
+            settle_<I + 1>();
+        }
+    }
+    template <size_t I>
+    constexpr void next_() {
+        if constexpr (I < sizeof...(Vs)) {
+            if (which_ == I) {
+                ++at_...[I];
+                settle_<I>();
+                return;
+            }
+            next_<I + 1>();
+        }
+    }
+    template <size_t I>
+    constexpr reference_ get_() const {
+        if constexpr (I + 1 < sizeof...(Vs)) {
+            if (which_ != I) {
+                return get_<I + 1>();
+            }
+        }
+        return *at_...[I];
+    }
+
+  public:
+    using value_type = std::remove_cvref_t<val_of_<Vs...[0]>>;
+    using iterator_concept = std::conditional_t<all_once_<Vs...>, std::input_iterator_tag, void>;
+    constexpr concat_iterator_(const Vs&... vs) : at_{vs.begin()}..., ends_{vs.end()}... {
+        settle_<0>();
+    }
+    constexpr reference_ operator*() const { return get_<0>(); }
+    constexpr void forward_() { next_<0>(); }
+    constexpr bool same_(const concat_iterator_& other) const requires (!all_once_<Vs...>) {
+        return which_ == other.which_ && ((at_ == other.at_) && ...);
+    }
+    constexpr bool done_() const { return which_ == sizeof...(Vs); }
+};
+/// The elements of the first, then those of the second, ...
+export template <std::view... Vs>
+    requires (sizeof...(Vs) != 0)
+class concat_view : public std::view_interface<concat_view<Vs...>> {
+    Vs... bases_;
+
+  public:
+    constexpr concat_view(Vs... bases) : bases_{std::move(bases)}... {}
+    constexpr auto begin() const { return concat_iterator_<Vs...>{bases_...}; }
+    constexpr auto end() const { return std::default_sentinel; }
+    constexpr size_t size() const requires (std::sized_range<const Vs> && ...) {
+        return (std::length_of_range_(bases_) + ...);
+    }
+};
+export template <std::range... Rs>
+    requires (sizeof...(Rs) != 0) &&
+             (std::convertible_to<std::range_reference_t<Rs>, std::range_value_t<Rs...[0]>> && ...)
+constexpr concat_view<all_t<Rs>...> concat(Rs&&... rs) {
+    return concat_view<all_t<Rs>...>{all(std::forward<Rs>(rs))...};
+}
+
+template <typename... Vs>
+class product_iterator_ : public iterator_operators_<product_iterator_<Vs...>> {
+    iter_of_<Vs>... at_;
+    iter_of_<Vs>... begins_;
+    [[no_unique_address]] end_of_<Vs>... ends_;
+    bool done_now_;
+
+    /// The last one goes on; when it is through it starts again, and the
+    /// one before it goes on.
+    template <size_t I>
+    constexpr void next_() {
+        ++at_...[I];
+        if (at_...[I] != ends_...[I]) {
+            return;
+        }
+        at_...[I] = begins_...[I];
+        if constexpr (I == 0) {
+            done_now_ = true;
+        } else {
+            next_<I - 1>();
+        }
+    }
+
+  public:
+    using value_type = std::tuple<val_of_<Vs>...>;
+    constexpr product_iterator_(const Vs&... vs)
+        : at_{vs.begin()}..., begins_{at_}..., ends_{vs.end()}...,
+          done_now_{(!(vs.begin() != vs.end()) || ...)} {}
+    constexpr auto operator*() const { return std::tuple<ref_of_<Vs>...>{*at_...}; }
+    constexpr void forward_() { next_<sizeof...(Vs) - 1>(); }
+    constexpr bool same_(const product_iterator_& other) const {
+        return done_now_ == other.done_now_ && ((at_ == other.at_) && ...);
+    }
+    constexpr bool done_() const { return done_now_; }
+};
+/// Each element of the first with each of the second, ...; the last one
+/// changes fastest, as in nested loops.
+export template <std::view... Vs>
+    requires (sizeof...(Vs) != 0) && (std::forward_range<const Vs> && ...)
+class cartesian_product_view : public std::view_interface<cartesian_product_view<Vs...>> {
+    Vs... bases_;
+
+  public:
+    constexpr cartesian_product_view(Vs... bases) : bases_{std::move(bases)}... {}
+    constexpr auto begin() const { return product_iterator_<Vs...>{bases_...}; }
+    constexpr auto end() const { return std::default_sentinel; }
+    constexpr size_t size() const requires (std::sized_range<const Vs> && ...) {
+        return (std::length_of_range_(bases_) * ...);
+    }
+};
+export template <std::forward_range... Rs>
+    requires (sizeof...(Rs) != 0)
+constexpr cartesian_product_view<all_t<Rs>...> cartesian_product(Rs&&... rs) {
+    return cartesian_product_view<all_t<Rs>...>{all(std::forward<Rs>(rs))...};
+}
+
+template <typename V>
+class cache_iterator_ : public iterator_operators_<cache_iterator_<V>> {
+    iter_of_<V> at_;
+    std::optional<ref_of_<V>>* held_;
+
+  public:
+    using iterator_concept = std::input_iterator_tag;
+    constexpr cache_iterator_(iter_of_<V> at, std::optional<ref_of_<V>>* held) : at_{std::move(at)}, held_{held} {
+        held_->reset();
+    }
+    constexpr const iter_of_<V>& base() const { return at_; }
+    constexpr ref_of_<V>& operator*() const {
+        if (!held_->has_value()) {
+            held_->emplace(*at_);
+        }
+        return **held_;
+    }
+    constexpr void forward_() {
+        held_->reset();
+        ++at_;
+    }
+};
+/// Makes each element once, however often it is looked at: behind a
+/// transform that is slow, in front of a filter. It keeps the last one, so
+/// it can be gone through by one iterator at a time.
+export template <std::view V>
+class cache_latest_view : public std::view_interface<cache_latest_view<V>> {
+    V base_;
+    mutable std::optional<ref_of_<V>> held_;
+
+  public:
+    constexpr cache_latest_view(V base) : base_{std::move(base)}, held_{} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return cache_iterator_<V>{base_.begin(), &held_}; }
+    constexpr auto end() const { return end_of_base_<end_of_<V>>{base_.end()}; }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        return std::length_of_range_(base_);
+    }
+};
+struct cache_latest_ : std::range_adaptor_closure<cache_latest_> {
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        // Elements that are somewhere are not made.
+        if constexpr (gives_references_<R>) {
+            return all(std::forward<R>(r));
+        } else {
+            return cache_latest_view<all_t<R>>{all(std::forward<R>(r))};
+        }
+    }
+};
+export constexpr cache_latest_ cache_latest{};

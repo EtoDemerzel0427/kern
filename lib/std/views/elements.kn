@@ -1,0 +1,246 @@
+// The views that look at each element: transform and those made with it,
+// filter, cache_latest.
+
+import std;
+
+template <typename V, typename F>
+class transform_iterator_ : public iterator_operators_<transform_iterator_<V, F>> {
+    iter_of_<V> at_;
+    function_in_view_<F> f_;
+
+  public:
+    constexpr transform_iterator_(iter_of_<V> at, const F& f) : at_{std::move(at)}, f_{f} {}
+    constexpr const iter_of_<V>& base() const { return at_; }
+    constexpr decltype(auto) operator*() const { return f_.get()(*at_); }
+
+    constexpr void forward_() { ++at_; }
+    constexpr void back_() requires std::bidirectional_range<const V> { --at_; }
+    constexpr void move_(ptrdiff_t n)
+        requires requires(const iter_of_<V>& it) { it + ptrdiff_t(1); }
+    {
+        at_ = at_ + n;
+    }
+    constexpr ptrdiff_t minus_(const transform_iterator_& other) const
+        requires indexed_<V> || requires(const iter_of_<V>& it) {
+            { it - it } -> std::same_as<ptrdiff_t>;
+        }
+    {
+        return at_ - other.at_;
+    }
+    constexpr bool same_(const transform_iterator_& other) const
+        requires requires(const iter_of_<V>& it) { it == it; }
+    {
+        return at_ == other.at_;
+    }
+};
+/// The same iterator for a base that can be gone through once.
+template <typename V, typename F>
+    requires (!std::forward_range<const V>)
+class transform_iterator_<V, F> : public iterator_operators_<transform_iterator_<V, F>> {
+    iter_of_<V> at_;
+    function_in_view_<F> f_;
+
+  public:
+    using iterator_concept = std::input_iterator_tag;
+    constexpr transform_iterator_(iter_of_<V> at, const F& f) : at_{std::move(at)}, f_{f} {}
+    constexpr const iter_of_<V>& base() const { return at_; }
+    constexpr decltype(auto) operator*() const { return f_.get()(*at_); }
+    constexpr void forward_() { ++at_; }
+};
+
+/// The end of a view whose iterators have a base() to compare.
+template <typename End>
+class end_of_base_ {
+    End end_;
+
+  public:
+    constexpr end_of_base_(End end) : end_{std::move(end)} {}
+    template <typename It>
+        requires requires(const It& it, const End& end) { it.base() == end; }
+    friend constexpr bool operator==(const It& at, const end_of_base_& end) {
+        return at.base() == end.end_;
+    }
+};
+
+/// f of each element. Calls f each time an element is looked at.
+export template <std::view V, typename F>
+    requires std::invocable<const F&, ref_of_<V>>
+class transform_view : public std::view_interface<transform_view<V, F>> {
+    V base_;
+    F f_;
+
+  public:
+    constexpr transform_view(V base, F f) : base_{std::move(base)}, f_{std::move(f)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return transform_iterator_<V, F>{base_.begin(), f_}; }
+    constexpr auto end() const {
+        if constexpr (std::common_range<const V>) {
+            return transform_iterator_<V, F>{base_.end(), f_};
+        } else if constexpr (std::is_same_v<end_of_<V>, std::unreachable_sentinel_t>) {
+            return std::unreachable_sentinel;
+        } else {
+            return end_of_base_<end_of_<V>>{base_.end()};
+        }
+    }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        return std::length_of_range_(base_);
+    }
+};
+
+template <typename F>
+struct transform_ : std::range_adaptor_closure<transform_<F>> {
+    F f;
+    constexpr transform_(F g) : f{std::move(g)} {}
+    template <std::range R>
+        requires std::invocable<const F&, std::range_reference_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return transform_view<all_t<R>, F>{all(std::forward<R>(r)), f};
+    }
+};
+export template <typename F>
+constexpr transform_<F> transform(F f) {
+    return transform_<F>{std::move(f)};
+}
+export template <std::range R, typename F>
+    requires std::invocable<const F&, std::range_reference_t<R>>
+constexpr auto transform(R&& r, F f) {
+    return transform_<F>{std::move(f)}(std::forward<R>(r));
+}
+
+/// Member I of an element that is a pair or a tuple: a reference to it, or
+/// a value if the element is one that will be gone.
+template <size_t I>
+struct member_ {
+    template <typename T>
+        requires requires { std::tuple_size<std::remove_cvref_t<T>>::value; } &&
+                 (I < std::tuple_size_v<std::remove_cvref_t<T>>)
+    constexpr decltype(auto) operator()(T&& t) const {
+        if constexpr (std::is_lvalue_reference_v<T>) {
+            return std::get<I>(t);
+        } else {
+            using M = std::tuple_element_t<I, std::remove_cvref_t<T>>;
+            return static_cast<M>(std::get<I>(std::forward<T>(t)));
+        }
+    }
+};
+/// "m | std::views::keys", "m | std::views::values".
+export template <size_t I>
+constexpr transform_<member_<I>> elements{member_<I>{}};
+export constexpr transform_<member_<0>> keys{member_<0>{}};
+export constexpr transform_<member_<1>> values{member_<1>{}};
+
+struct give_up_ {
+    template <typename T>
+    constexpr std::remove_reference_t<T>&& operator()(T&& t) const {
+        return std::move(t);
+    }
+};
+/// The elements to be moved from: "v | as_rvalue | std::to<...>()".
+export constexpr transform_<give_up_> as_rvalue{give_up_{}};
+
+struct look_only_ {
+    template <typename T>
+    constexpr const T& operator()(const T& t) const {
+        return t;
+    }
+};
+template <typename R>
+concept gives_references_ = std::is_lvalue_reference_v<std::range_reference_t<R>>;
+/// The elements, not to be changed.
+struct as_const_ : std::range_adaptor_closure<as_const_> {
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        if constexpr (gives_references_<R>) {
+            return transform_view<all_t<R>, look_only_>{all(std::forward<R>(r)), look_only_{}};
+        } else {
+            return all(std::forward<R>(r));
+        }
+    }
+};
+export constexpr as_const_ as_const{};
+
+template <typename V, typename F>
+class filter_iterator_ : public iterator_operators_<filter_iterator_<V, F>> {
+    iter_of_<V> at_;
+    [[no_unique_address]] end_of_<V> end_at_;
+    function_in_view_<F> f_;
+
+    constexpr void find_() {
+        while (at_ != end_at_ && !f_.get()(*at_)) {
+            ++at_;
+        }
+    }
+
+  public:
+    using value_type = val_of_<V>;
+    using iterator_concept = std::conditional_t<std::forward_range<const V>, void, std::input_iterator_tag>;
+    constexpr filter_iterator_(iter_of_<V> at, end_of_<V> end, const F& f)
+        : at_{std::move(at)}, end_at_{std::move(end)}, f_{f} {
+        find_();
+    }
+    constexpr const iter_of_<V>& base() const { return at_; }
+    constexpr decltype(auto) operator*() const { return *at_; }
+
+    constexpr void forward_() {
+        ++at_;
+        find_();
+    }
+    constexpr void back_() requires std::bidirectional_range<const V> {
+        --at_;
+        while (!f_.get()(*at_)) {
+            --at_;
+        }
+    }
+    constexpr bool same_(const filter_iterator_& other) const
+        requires requires(const iter_of_<V>& it) { it == it; }
+    {
+        return at_ == other.at_;
+    }
+    constexpr bool done_() const { return !(at_ != end_at_); }
+};
+
+/// The elements f says yes to.
+export template <std::view V, std::accepts_<ref_of_<V>> F>
+class filter_view : public std::view_interface<filter_view<V, F>> {
+    V base_;
+    F f_;
+
+  public:
+    constexpr filter_view(V base, F f) : base_{std::move(base)}, f_{std::move(f)} {}
+    constexpr const V& base() const { return base_; }
+    /// Goes to the first of them, each time.
+    constexpr auto begin() const {
+        return filter_iterator_<V, F>{base_.begin(), base_.end(), f_};
+    }
+    constexpr auto end() const {
+        if constexpr (std::common_range<const V>) {
+            return filter_iterator_<V, F>{base_.end(), base_.end(), f_};
+        } else {
+            return std::default_sentinel;
+        }
+    }
+};
+template <typename F>
+struct filter_ : std::range_adaptor_closure<filter_<F>> {
+    F f;
+    constexpr filter_(F g) : f{std::move(g)} {}
+    template <std::range R>
+        requires std::accepts_<const F, std::range_reference_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return filter_view<all_t<R>, F>{all(std::forward<R>(r)), f};
+    }
+};
+export template <typename F>
+constexpr filter_<F> filter(F f) {
+    return filter_<F>{std::move(f)};
+}
+export template <std::range R, typename F>
+    requires std::accepts_<const F, std::range_reference_t<R>>
+constexpr auto filter(R&& r, F f) {
+    return filter_<F>{std::move(f)}(std::forward<R>(r));
+}
+
+template <typename V, typename F>
+constexpr bool std::enable_borrowed_range<transform_view<V, F>> = lasting_<V> && no_data_<F>;
+template <typename V, typename F>
+constexpr bool std::enable_borrowed_range<filter_view<V, F>> = lasting_<V> && no_data_<F>;

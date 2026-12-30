@@ -53,7 +53,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - 二分的比较只要一个方向能调用（bounds-one-way）。
 - `fold_left` 的结果是初值的类型，装不下时报错（fold-type）；C++ 是 `f` 的结果的类型。`count` 给出 `size_t`；`for_each` 给出函数；`remove_if` 给出新的末尾，不是 `subrange`。
 - `output_iterator` 只要求 `*it = v`、`++it`、`*it++ = v`，不要求 `difference_type`。
-- 没有 `iterator_traits` 和迭代器的分类标签：要求直接写成能做什么。所以只能走一遍的迭代器和能重复走的区分不开，把前一种传给 `max_element` 不报错，结果不对。标准库里没有这种迭代器。
+- 没有 `iterator_traits` 和迭代器的分类标签：要求直接写成能做什么。只有一个例外：只能走一遍的迭代器写 `using iterator_concept = std::input_iterator_tag;`，要回头看的算法就不收它（`test/sema/views-errors.kn`）。不写的话区分不开，结果不对。
 
 - **结果可以直接写进一段范围**，`std::copy(v, w)`，装不下时停止（copy-over、no-room 四个）。C++ 只收 `w.begin()`，写出界是 UB。输出迭代器的写法也有，和 C++ 一样。
 - 写到别处的算法返回写完的位置；`unique`、`remove`、`partition`、`rotate`、`search`、`find_last` 给出一个位置，不是 `subrange`。
@@ -63,7 +63,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 比 C++ 弱的地方
 
 - 没有的算法：`shuffle`、`sample`（库里没有随机数）、`move(v, out)`、`copy_backward`、`shift_left`/`shift_right`、`is_permutation`、`fold_right` 和 `fold_left_first`、`partial_sum`、`inclusive_scan` 这些前缀和、`gcd`/`lcm`/`midpoint`，以及带 `_copy`、`_n` 的版本。写了会报错，多数说明怎么写。
-- 没有视图和 `|`。
+- 视图里没有 `lazy_split`、`istream`、`adjacent_transform`；`join`、`concat`、`cartesian_product` 不能倒着走；不收成员指针。
+- `filter` 每次 `begin()` 都从头找第一个元素（C++ 记着，但因此不能当 const 遍历）。
 - `search` 逐个位置试，最坏是两边长度的乘积，没有 `boyer_moore_searcher`。
 - 裸指针当目标时（`std::copy(v, w.begin())`）写出界不检查。
 - `stable_sort` 排整数比 libc++ 慢一倍多，libc++ 用基数排序。
@@ -84,7 +85,9 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [move.iterators]、[iterators.common]、[iterators.counted] | | 无 | |
 | [stream.iterators] | | 不适用，没有流 | |
 | [range.range]、[range.dangling] | `range`、`borrowed_range` | 同，`dangling` 是错误 | temporaries、temporaries-own、temporaries-gone |
-| [range.refinements] 其他的、[range.utility]、[range.factories]、[range.adaptors] | `subrange`、视图 | 无 | other-names |
+| [range.refinements] 其他的 | `forward_range`、`bidirectional_range`、`sized_range`、`common_range`、`view` | 同，没有 `input_range`、`contiguous_range`、`viewable_range` 这几个名字 | lib-views |
+| [range.utility] | `view_interface`、`subrange`、`to` | 异，`to` 写完整的类型；`[]`、`front` 有检查 | lib-views 的 slices、combine |
+| [range.factories]、[range.adaptors] | 视图和 `\|` | 异，见 spec §4.5 | `test/audit/lib-views.kn`：和 libstdc++ 16 对照，differs 是不同的 |
 | [algorithms.requirements] | 比较、投影、约束 | 同 | projections、sort-by-reference、errors、at-compile-time |
 | [algorithms.parallel] | 并行的版本 | 无 | |
 | [alg.all.of]、[alg.any.of]、[alg.none.of] | | 同 | quantifiers-empty、projections |

@@ -1,0 +1,24 @@
+// A friend operator defined in a class is found through that class, and so
+// through one that derives from it: a base can give its operators to the
+// class it is made for (spec §5.6). Outside a class an operator still has
+// to name a type of its module.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+
+template <typename D>
+struct Ordered {
+    friend auto operator<=>(const D& a, const D& b) { return a.key() <=> b.key(); }
+    template <typename T>
+    friend int32_t operator|(const T& x, const D& d) { return d.key() + int32_t(x); }
+};
+struct Card : Ordered<Card> {
+    int32_t n = 0;
+    Card(int32_t n) : n{n} {}
+    int32_t key() const { return n; }
+};
+
+int32_t main() {
+    // CHECK: true false 9
+    std::println("{} {} {}", Card{1} < Card{2}, Card{2} < Card{1}, 2 | Card{7});
+    return 0;
+}

@@ -1870,7 +1870,9 @@ bool Sema::lookupModuleFunctions(const ModuleDecl *Mod, llvm::StringRef Name,
                                  : "module '" + Mod->getName() + "'") +
                       " has no function named '" + Name + "'" +
                       (Mod->getNamespace() == "std" ? insteadOfStdName(Name)
-                                                    : std::string()),
+                       : Mod->getNamespace() == "std::views"
+                           ? insteadOfViewName(Name)
+                           : std::string()),
         Range);
   return false;
 }
@@ -5080,8 +5082,11 @@ bool Sema::checkOperatorDecl(FunctionDecl *F, RecordDecl *R, bool IsPattern) {
     // It is found through its operands (resolveOperator), so it has to be
     // where they lead. That also leaves one module at most that can
     // declare an operator for given operands: two could only if each
-    // named a type of the other.
-    bool Here = false;
+    // named a type of the other. One defined in a class is found through
+    // that class alone, also by way of a class derived from it
+    // (collectHiddenFriends): "friend R operator|(X&& x, const D& d)" in a
+    // base "closure<D>".
+    bool Here = F->isFriend() && F->getBody();
     for (const ParamDecl *P : Params)
       Here |= forEachUserTypeIn(
           P->getType(), [&](const ModuleDecl *Home, llvm::StringRef) {

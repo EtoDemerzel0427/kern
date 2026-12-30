@@ -1,0 +1,730 @@
+// The views that leave elements out, turn them round or cut them up.
+import std;
+
+/// Goes through a view until so many elements are done. It does not ask
+/// the view for another one after the last: C++'s take does, and waits for
+/// ever where there is none, as in "iota(0) | filter(below(3)) | take(3)".
+template <typename V>
+class counted_iterator_ : public iterator_operators_<counted_iterator_<V>> {
+    iter_of_<V> at_;
+    [[no_unique_address]] end_of_<V> end_at_;
+    size_t left_;
+
+  public:
+    using value_type = val_of_<V>;
+    using iterator_concept = std::conditional_t<std::forward_range<const V>, void, std::input_iterator_tag>;
+    constexpr counted_iterator_(const V& v, size_t n)
+        : at_{v.begin()}, end_at_{v.end()}, left_{n} {}
+    constexpr decltype(auto) operator*() const { return *at_; }
+    constexpr void forward_() {
+        --left_;
+        // The place after the last one is this one, with nothing left.
+        if (left_ != 0) {
+            ++at_;
+        }
+    }
+    constexpr void back_() requires std::bidirectional_range<const V> {
+        if (left_ != 0) {
+            --at_;
+        }
+        ++left_;
+    }
+    constexpr bool same_(const counted_iterator_& other) const
+        requires requires(const iter_of_<V>& it) { it == it; }
+    {
+        return left_ == other.left_ && at_ == other.at_;
+    }
+    constexpr bool done_() const { return left_ == 0 || !(at_ != end_at_); }
+};
+
+/// The first n elements, or all if there are fewer.
+export template <std::view V>
+class take_view : public std::view_interface<take_view<V>> {
+    V base_;
+    size_t n_;
+
+    constexpr size_t count_() const {
+        size_t all = std::length_of_range_(base_);
+        return n_ < all ? n_ : all;
+    }
+
+  public:
+    constexpr take_view(V base, size_t n) : base_{std::move(base)}, n_{n} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        if constexpr (indexed_<V> || endless_<V>) {
+            return base_.begin();
+        } else {
+            return counted_iterator_<V>{base_, n_};
+        }
+    }
+    constexpr auto end() const {
+        if constexpr (indexed_<V>) {
+            return base_.begin() + ptrdiff_t(count_());
+        } else if constexpr (endless_<V>) {
+            return base_.begin() + ptrdiff_t(n_);
+        } else {
+            return std::default_sentinel;
+        }
+    }
+    constexpr size_t size() const requires std::sized_range<const V> || endless_<V> {
+        if constexpr (endless_<V>) {
+            return n_;
+        } else {
+            return count_();
+        }
+    }
+};
+struct take_ : std::range_adaptor_closure<take_> {
+    size_t n;
+    constexpr take_(size_t count) : n{count} {}
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        return take_view<all_t<R>>{all(std::forward<R>(r)), n};
+    }
+};
+export constexpr take_ take(size_t n) {
+    return take_{n};
+}
+export template <std::range R>
+constexpr auto take(R&& r, size_t n) {
+    return take_{n}(std::forward<R>(r));
+}
+
+/// All but the first n elements. Where they cannot be reached by number,
+/// begin() goes past those each time.
+export template <std::view V>
+class drop_view : public std::view_interface<drop_view<V>> {
+    V base_;
+    size_t n_;
+
+  public:
+    constexpr drop_view(V base, size_t n) : base_{std::move(base)}, n_{n} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        if constexpr (indexed_<V>) {
+            size_t all = std::length_of_range_(base_);
+            return base_.begin() + ptrdiff_t(n_ < all ? n_ : all);
+        } else if constexpr (endless_<V>) {
+            return base_.begin() + ptrdiff_t(n_);
+        } else {
+            auto at = base_.begin();
+            auto end = base_.end();
+            for (size_t i = 0; i < n_ && at != end; ++i) {
+                ++at;
+            }
+            return at;
+        }
+    }
+    constexpr auto end() const { return base_.end(); }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        size_t all = std::length_of_range_(base_);
+        return n_ < all ? all - n_ : 0;
+    }
+};
+struct drop_ : std::range_adaptor_closure<drop_> {
+    size_t n;
+    constexpr drop_(size_t count) : n{count} {}
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        return drop_view<all_t<R>>{all(std::forward<R>(r)), n};
+    }
+};
+export constexpr drop_ drop(size_t n) {
+    return drop_{n};
+}
+export template <std::range R>
+constexpr auto drop(R&& r, size_t n) {
+    return drop_{n}(std::forward<R>(r));
+}
+
+template <typename V, typename F>
+class take_while_end_ {
+    end_of_<V> end_at_;
+    function_in_view_<F> f_;
+
+  public:
+    constexpr take_while_end_(end_of_<V> end, const F& f) : end_at_{std::move(end)}, f_{f} {}
+    friend constexpr bool operator==(const iter_of_<V>& at, const take_while_end_& end) {
+        return !(at != end.end_at_) || !end.f_.get()(*at);
+    }
+};
+/// The elements up to the first one f says no to.
+export template <std::view V, std::accepts_<ref_of_<V>> F>
+class take_while_view : public std::view_interface<take_while_view<V, F>> {
+    V base_;
+    F f_;
+
+  public:
+    constexpr take_while_view(V base, F f) : base_{std::move(base)}, f_{std::move(f)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return base_.begin(); }
+    constexpr auto end() const { return take_while_end_<V, F>{base_.end(), f_}; }
+};
+template <typename F>
+struct take_while_ : std::range_adaptor_closure<take_while_<F>> {
+    F f;
+    constexpr take_while_(F g) : f{std::move(g)} {}
+    template <std::range R>
+        requires std::accepts_<const F, std::range_reference_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return take_while_view<all_t<R>, F>{all(std::forward<R>(r)), f};
+    }
+};
+export template <typename F>
+constexpr take_while_<F> take_while(F f) {
+    return take_while_<F>{std::move(f)};
+}
+export template <std::range R, typename F>
+    requires std::accepts_<const F, std::range_reference_t<R>>
+constexpr auto take_while(R&& r, F f) {
+    return take_while_<F>{std::move(f)}(std::forward<R>(r));
+}
+
+/// The elements from the first one f says no to. begin() looks for it each
+/// time.
+export template <std::view V, std::accepts_<ref_of_<V>> F>
+class drop_while_view : public std::view_interface<drop_while_view<V, F>> {
+    V base_;
+    F f_;
+
+  public:
+    constexpr drop_while_view(V base, F f) : base_{std::move(base)}, f_{std::move(f)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        auto at = base_.begin();
+        auto end = base_.end();
+        while (at != end && f_(*at)) {
+            ++at;
+        }
+        return at;
+    }
+    constexpr auto end() const { return base_.end(); }
+};
+template <typename F>
+struct drop_while_ : std::range_adaptor_closure<drop_while_<F>> {
+    F f;
+    constexpr drop_while_(F g) : f{std::move(g)} {}
+    template <std::range R>
+        requires std::accepts_<const F, std::range_reference_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return drop_while_view<all_t<R>, F>{all(std::forward<R>(r)), f};
+    }
+};
+export template <typename F>
+constexpr drop_while_<F> drop_while(F f) {
+    return drop_while_<F>{std::move(f)};
+}
+export template <std::range R, typename F>
+    requires std::accepts_<const F, std::range_reference_t<R>>
+constexpr auto drop_while(R&& r, F f) {
+    return drop_while_<F>{std::move(f)}(std::forward<R>(r));
+}
+
+/// From the back to the front.
+export template <std::view V>
+    requires std::bidirectional_range<const V> && std::common_range<const V>
+class reverse_view : public std::view_interface<reverse_view<V>> {
+    V base_;
+
+  public:
+    constexpr reverse_view(V base) : base_{std::move(base)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return std::reverse_iterator<iter_of_<V>>{base_.end()}; }
+    constexpr auto end() const { return std::reverse_iterator<iter_of_<V>>{base_.begin()}; }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        return std::length_of_range_(base_);
+    }
+};
+struct reverse_ : std::range_adaptor_closure<reverse_> {
+    template <std::range R>
+        requires std::bidirectional_range<const all_t<R>> && std::common_range<const all_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return reverse_view<all_t<R>>{all(std::forward<R>(r))};
+    }
+};
+export constexpr reverse_ reverse{};
+
+/// The iterator of a view whose element i can be worked out from i alone:
+/// "At{first, ...}(i)", where first is the first element of the range
+/// below. It does not need the view itself, which may be gone.
+template <typename At>
+class numbered_iterator_ : public iterator_operators_<numbered_iterator_<At>> {
+    At element_at_;
+    size_t i_;
+
+  public:
+    constexpr numbered_iterator_(At at, size_t i) : element_at_{std::move(at)}, i_{i} {}
+    constexpr decltype(auto) operator*() const { return element_at_(i_); }
+    constexpr void forward_() { ++i_; }
+    constexpr void back_() { --i_; }
+    constexpr void move_(ptrdiff_t n) { i_ += size_t(n); }
+    constexpr ptrdiff_t minus_(const numbered_iterator_& other) const {
+        return ptrdiff_t(i_ - other.i_);
+    }
+    constexpr bool same_(const numbered_iterator_& other) const { return i_ == other.i_; }
+};
+
+/// Goes n elements on, or to the end.
+template <typename It, typename End>
+constexpr void go_on_(It& at, const End& end, size_t n) {
+    for (; n != 0 && at != end; --n) {
+        ++at;
+    }
+}
+constexpr void check_step_(const char* what, size_t n, std::source_location at) {
+    if (n == 0) {
+        std::panic(what, at);
+    }
+}
+
+template <typename V>
+class stride_iterator_ : public iterator_operators_<stride_iterator_<V>> {
+    iter_of_<V> at_;
+    [[no_unique_address]] end_of_<V> end_at_;
+    size_t n_;
+
+  public:
+    using value_type = val_of_<V>;
+    using iterator_concept = std::conditional_t<std::forward_range<const V>, void, std::input_iterator_tag>;
+    constexpr stride_iterator_(const V& v, size_t n) : at_{v.begin()}, end_at_{v.end()}, n_{n} {}
+    constexpr decltype(auto) operator*() const { return *at_; }
+    constexpr void forward_() { go_on_(at_, end_at_, n_); }
+    constexpr bool same_(const stride_iterator_& other) const
+        requires requires(const iter_of_<V>& it) { it == it; }
+    {
+        return at_ == other.at_;
+    }
+    constexpr bool done_() const { return !(at_ != end_at_); }
+};
+template <typename It>
+struct stride_at_ {
+    It first;
+    size_t n;
+    constexpr decltype(auto) operator()(size_t i) const { return first[ptrdiff_t(i * n)]; }
+};
+/// The first element and every nth one after it.
+export template <std::view V>
+class stride_view : public std::view_interface<stride_view<V>> {
+    V base_;
+    size_t n_;
+
+  public:
+    constexpr stride_view(V base, size_t n) : base_{std::move(base)}, n_{n} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{stride_at_<iter_of_<V>>{base_.begin(), n_}, size_t(0)};
+        } else {
+            return stride_iterator_<V>{base_, n_};
+        }
+    }
+    constexpr auto end() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{stride_at_<iter_of_<V>>{base_.begin(), n_}, size()};
+        } else {
+            return std::default_sentinel;
+        }
+    }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        size_t all = std::length_of_range_(base_);
+        return all / n_ + size_t(all % n_ != 0);
+    }
+};
+struct stride_ : std::range_adaptor_closure<stride_> {
+    size_t n;
+    constexpr stride_(size_t step) : n{step} {}
+    template <std::range R>
+    constexpr auto operator()(R&& r) const {
+        return stride_view<all_t<R>>{all(std::forward<R>(r)), n};
+    }
+};
+export constexpr stride_ stride(size_t n, std::source_location at = std::source_location::current()) {
+    check_step_(c"std::views::stride: a step of 0", n, at);
+    return stride_{n};
+}
+export template <std::range R>
+constexpr auto stride(R&& r, size_t n, std::source_location at = std::source_location::current()) {
+    return stride(n, at)(std::forward<R>(r));
+}
+
+template <typename V>
+class chunk_iterator_ : public iterator_operators_<chunk_iterator_<V>> {
+    iter_of_<V> at_;
+    iter_of_<V> next_;
+    [[no_unique_address]] end_of_<V> end_at_;
+    size_t n_;
+
+  public:
+    constexpr chunk_iterator_(const V& v, size_t n)
+        : at_{v.begin()}, next_{at_}, end_at_{v.end()}, n_{n} {
+        go_on_(next_, end_at_, n_);
+    }
+    constexpr auto operator*() const { return piece_(at_, next_); }
+    constexpr void forward_() {
+        at_ = next_;
+        go_on_(next_, end_at_, n_);
+    }
+    constexpr bool same_(const chunk_iterator_& other) const { return at_ == other.at_; }
+    constexpr bool done_() const { return !(at_ != end_at_); }
+};
+template <typename It>
+struct chunk_at_ {
+    It first;
+    size_t all;
+    size_t n;
+    constexpr auto operator()(size_t i) const {
+        size_t from = i * n;
+        size_t to = all - from < n ? all : from + n;
+        return piece_(first + ptrdiff_t(from), first + ptrdiff_t(to));
+    }
+};
+/// n elements at a time; the last piece may have fewer.
+export template <std::view V>
+    requires std::forward_range<const V>
+class chunk_view : public std::view_interface<chunk_view<V>> {
+    V base_;
+    size_t n_;
+
+  public:
+    constexpr chunk_view(V base, size_t n) : base_{std::move(base)}, n_{n} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{chunk_at_<iter_of_<V>>{base_.begin(), std::length_of_range_(base_), n_}, size_t(0)};
+        } else {
+            return chunk_iterator_<V>{base_, n_};
+        }
+    }
+    constexpr auto end() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{chunk_at_<iter_of_<V>>{base_.begin(), std::length_of_range_(base_), n_}, size()};
+        } else {
+            return std::default_sentinel;
+        }
+    }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        size_t all = std::length_of_range_(base_);
+        return all / n_ + size_t(all % n_ != 0);
+    }
+};
+struct chunk_ : std::range_adaptor_closure<chunk_> {
+    size_t n;
+    constexpr chunk_(size_t count) : n{count} {}
+    template <std::forward_range R>
+    constexpr auto operator()(R&& r) const {
+        return chunk_view<all_t<R>>{all(std::forward<R>(r)), n};
+    }
+};
+export constexpr chunk_ chunk(size_t n, std::source_location at = std::source_location::current()) {
+    check_step_(c"std::views::chunk: pieces of 0 elements", n, at);
+    return chunk_{n};
+}
+export template <std::forward_range R>
+constexpr auto chunk(R&& r, size_t n, std::source_location at = std::source_location::current()) {
+    return chunk(n, at)(std::forward<R>(r));
+}
+
+template <typename V>
+class slide_iterator_ : public iterator_operators_<slide_iterator_<V>> {
+    // The first element of the window, and the last one.
+    iter_of_<V> at_;
+    iter_of_<V> last_;
+    [[no_unique_address]] end_of_<V> end_at_;
+
+  public:
+    constexpr slide_iterator_(const V& v, size_t n) : at_{v.begin()}, last_{at_}, end_at_{v.end()} {
+        go_on_(last_, end_at_, n - 1);
+    }
+    constexpr auto operator*() const {
+        iter_of_<V> behind = last_;
+        ++behind;
+        return piece_(at_, behind);
+    }
+    constexpr void forward_() {
+        ++at_;
+        ++last_;
+    }
+    constexpr bool same_(const slide_iterator_& other) const { return at_ == other.at_; }
+    constexpr bool done_() const { return !(last_ != end_at_); }
+};
+template <typename It>
+struct slide_at_ {
+    It first;
+    size_t n;
+    constexpr auto operator()(size_t i) const {
+        It from = first + ptrdiff_t(i);
+        return piece_(from, from + ptrdiff_t(n));
+    }
+};
+/// Every n elements in a row: the first to the nth, the second to the one
+/// after, ...
+export template <std::view V>
+    requires std::forward_range<const V>
+class slide_view : public std::view_interface<slide_view<V>> {
+    V base_;
+    size_t n_;
+
+  public:
+    constexpr slide_view(V base, size_t n) : base_{std::move(base)}, n_{n} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{slide_at_<iter_of_<V>>{base_.begin(), n_}, size_t(0)};
+        } else {
+            return slide_iterator_<V>{base_, n_};
+        }
+    }
+    constexpr auto end() const {
+        if constexpr (indexed_<V>) {
+            return numbered_iterator_{slide_at_<iter_of_<V>>{base_.begin(), n_}, size()};
+        } else {
+            return std::default_sentinel;
+        }
+    }
+    constexpr size_t size() const requires std::sized_range<const V> {
+        size_t all = std::length_of_range_(base_);
+        return all < n_ ? 0 : all - n_ + 1;
+    }
+};
+struct slide_ : std::range_adaptor_closure<slide_> {
+    size_t n;
+    constexpr slide_(size_t count) : n{count} {}
+    template <std::forward_range R>
+    constexpr auto operator()(R&& r) const {
+        return slide_view<all_t<R>>{all(std::forward<R>(r)), n};
+    }
+};
+export constexpr slide_ slide(size_t n, std::source_location at = std::source_location::current()) {
+    check_step_(c"std::views::slide: windows of 0 elements", n, at);
+    return slide_{n};
+}
+export template <std::forward_range R>
+constexpr auto slide(R&& r, size_t n, std::source_location at = std::source_location::current()) {
+    return slide(n, at)(std::forward<R>(r));
+}
+
+template <typename V, typename F>
+class chunk_by_iterator_ : public iterator_operators_<chunk_by_iterator_<V, F>> {
+    iter_of_<V> at_;
+    iter_of_<V> next_;
+    [[no_unique_address]] end_of_<V> end_at_;
+    function_in_view_<F> f_;
+
+    constexpr void find_() {
+        if (!(next_ != end_at_)) {
+            return;
+        }
+        iter_of_<V> last = next_;
+        ++next_;
+        while (next_ != end_at_ && f_.get()(*last, *next_)) {
+            last = next_;
+            ++next_;
+        }
+    }
+
+  public:
+    constexpr chunk_by_iterator_(const V& v, const F& f)
+        : at_{v.begin()}, next_{at_}, end_at_{v.end()}, f_{f} {
+        find_();
+    }
+    constexpr auto operator*() const { return piece_(at_, next_); }
+    constexpr void forward_() {
+        at_ = next_;
+        find_();
+    }
+    constexpr bool same_(const chunk_by_iterator_& other) const { return at_ == other.at_; }
+    constexpr bool done_() const { return !(at_ != end_at_); }
+};
+template <typename F, typename Ref>
+concept joins_ = requires(const F& f, Ref a, Ref b) {
+    { f(static_cast<Ref>(a), static_cast<Ref>(b)) } -> std::convertible_to<bool>;
+};
+/// Pieces as long as f says yes to each two elements in a row.
+export template <std::view V, joins_<ref_of_<V>> F>
+    requires std::forward_range<const V>
+class chunk_by_view : public std::view_interface<chunk_by_view<V, F>> {
+    V base_;
+    F f_;
+
+  public:
+    constexpr chunk_by_view(V base, F f) : base_{std::move(base)}, f_{std::move(f)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return chunk_by_iterator_<V, F>{base_, f_}; }
+    constexpr auto end() const { return std::default_sentinel; }
+};
+template <typename F>
+struct chunk_by_ : std::range_adaptor_closure<chunk_by_<F>> {
+    F f;
+    constexpr chunk_by_(F g) : f{std::move(g)} {}
+    template <std::forward_range R>
+        requires joins_<F, std::range_reference_t<R>>
+    constexpr auto operator()(R&& r) const {
+        return chunk_by_view<all_t<R>, F>{all(std::forward<R>(r)), f};
+    }
+};
+export template <typename F>
+constexpr chunk_by_<F> chunk_by(F f) {
+    return chunk_by_<F>{std::move(f)};
+}
+export template <std::forward_range R, typename F>
+    requires joins_<F, std::range_reference_t<R>>
+constexpr auto chunk_by(R&& r, F f) {
+    return chunk_by_<F>{std::move(f)}(std::forward<R>(r));
+}
+
+/// What split looks for: one element with this value.
+template <typename T>
+class value_mark_ {
+    T value_;
+
+  public:
+    constexpr value_mark_(T value) : value_{std::move(value)} {}
+    /// Moves at to the next one and behind to the place after it; both to
+    /// the end if there is none.
+    template <typename It, typename End>
+    constexpr void find_(It& at, It& behind, const End& end) const {
+        while (at != end && !(*at == value_)) {
+            ++at;
+        }
+        behind = at;
+        if (at != end) {
+            ++behind;
+        }
+    }
+};
+/// The elements of a range, all of them in a row. An empty one is found
+/// after every element, as in C++.
+template <typename P>
+class range_mark_ {
+    P pattern_;
+
+  public:
+    constexpr range_mark_(P pattern) : pattern_{std::move(pattern)} {}
+    template <typename It, typename End>
+    constexpr void find_(It& at, It& behind, const End& end) const {
+        auto last = pattern_.end();
+        if (!(pattern_.begin() != last)) {
+            go_on_(at, end, 1);
+            behind = at;
+            return;
+        }
+        for (; at != end; ++at) {
+            behind = at;
+            auto p = pattern_.begin();
+            while (p != last && behind != end && *behind == *p) {
+                ++behind;
+                ++p;
+            }
+            if (!(p != last)) {
+                return;
+            }
+        }
+        behind = at;
+    }
+};
+
+template <typename V, typename M>
+class split_iterator_ : public iterator_operators_<split_iterator_<V, M>> {
+    iter_of_<V> at_;
+    iter_of_<V> mark_;
+    iter_of_<V> behind_;
+    [[no_unique_address]] end_of_<V> end_at_;
+    const M* what_;
+    // Whether the piece at_ starts is one: not past the last.
+    bool more_;
+
+  public:
+    constexpr split_iterator_(const V& v, const M& what)
+        : at_{v.begin()}, mark_{at_}, behind_{at_}, end_at_{v.end()}, what_{&what},
+          more_{at_ != end_at_} {
+        if (more_) {
+            what_->find_(mark_, behind_, end_at_);
+        }
+    }
+    constexpr auto operator*() const { return piece_(at_, mark_); }
+    constexpr void forward_() {
+        // A mark at the very end has an empty piece behind it.
+        more_ = mark_ != end_at_;
+        at_ = behind_;
+        mark_ = behind_;
+        if (more_) {
+            what_->find_(mark_, behind_, end_at_);
+        }
+    }
+    constexpr bool same_(const split_iterator_& other) const {
+        return at_ == other.at_ && more_ == other.more_;
+    }
+    constexpr bool done_() const { return !more_; }
+};
+/// The pieces between the marks.
+export template <std::view V, typename M>
+    requires std::forward_range<const V>
+class split_view : public std::view_interface<split_view<V, M>> {
+    V base_;
+    M what_;
+
+  public:
+    constexpr split_view(V base, M what) : base_{std::move(base)}, what_{std::move(what)} {}
+    constexpr const V& base() const { return base_; }
+    constexpr auto begin() const { return split_iterator_<V, M>{base_, what_}; }
+    constexpr auto end() const { return std::default_sentinel; }
+};
+template <typename R, typename T>
+concept has_equal_ = std::range<R> && requires(std::range_reference_t<R> x, const T& value) {
+    { x == value } -> std::convertible_to<bool>;
+};
+template <typename T>
+struct split_value_ : std::range_adaptor_closure<split_value_<T>> {
+    T value;
+    constexpr split_value_(T x) : value{std::move(x)} {}
+    template <std::forward_range R>
+        requires has_equal_<R, T>
+    constexpr auto operator()(R&& r) const {
+        return split_view<all_t<R>, value_mark_<T>>{all(std::forward<R>(r)), value_mark_<T>{value}};
+    }
+};
+template <typename P>
+struct split_range_ : std::range_adaptor_closure<split_range_<P>> {
+    P pattern;
+    constexpr split_range_(P p) : pattern{std::move(p)} {}
+    template <std::forward_range R>
+        requires has_equal_<R, std::range_value_t<const P>>
+    constexpr auto operator()(R&& r) const {
+        return split_view<all_t<R>, range_mark_<P>>{all(std::forward<R>(r)), range_mark_<P>{pattern}};
+    }
+};
+/// "text | split(',')": what is between the elements that are equal to x.
+export template <typename T>
+constexpr split_value_<T> split(T x) {
+    return split_value_<T>{std::move(x)};
+}
+/// "text | split(", ")": x is a range, all of it in a row is a mark.
+export template <std::view P>
+    requires std::forward_range<const P>
+constexpr split_range_<P> split(P x) {
+    return split_range_<P>{std::move(x)};
+}
+export template <std::forward_range R, typename T>
+constexpr auto split(R&& r, T x) {
+    return split(std::move(x))(std::forward<R>(r));
+}
+
+template <typename V>
+constexpr bool std::enable_borrowed_range<take_view<V>> = lasting_<V>;
+template <typename V>
+constexpr bool std::enable_borrowed_range<drop_view<V>> = lasting_<V>;
+template <typename V, typename F>
+constexpr bool std::enable_borrowed_range<take_while_view<V, F>> = lasting_<V>;
+template <typename V, typename F>
+constexpr bool std::enable_borrowed_range<drop_while_view<V, F>> = lasting_<V>;
+template <typename V>
+constexpr bool std::enable_borrowed_range<reverse_view<V>> = lasting_<V>;
+template <typename V>
+constexpr bool std::enable_borrowed_range<stride_view<V>> = lasting_<V>;
+template <typename V>
+constexpr bool std::enable_borrowed_range<chunk_view<V>> = lasting_<V>;
+template <typename V>
+constexpr bool std::enable_borrowed_range<slide_view<V>> = lasting_<V>;
+template <typename V, typename F>
+constexpr bool std::enable_borrowed_range<chunk_by_view<V, F>> = lasting_<V> && no_data_<F>;

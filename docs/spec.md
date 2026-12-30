@@ -1240,7 +1240,40 @@ v.erase(end, v.end());
   - `unique`、`remove`、`partition`、`stable_partition`、`rotate`、`search`、`find_last` 给出一个位置，C++ 给出 `subrange`；`equal_range`、`mismatch` 给出 `pair`；`next_permutation` 给出 `bool`。`generate`、`replace`、`iota`、`swap_ranges`、`nth_element`、`partial_sort` 不返回东西。
   - `unique`、`remove`、`remove_if` 的结果不用时有警告（`[[nodiscard]]`）：它们不会让容器变短，`v.erase(std::unique(v), v.end())` 才会。
   - `partition_point`、`rotate`、`stable_partition` 要能用下标访问的范围，C++ 只要能一步一步走。
-  - 没有搬动元素的 `std::move(v, out)`，报错里说写循环。没有要随机数的 `shuffle`、`sample`，没有 `partial_sum` 这些，没有视图和 `|` 管道。完整的单子在 `docs/audit/lib.algorithms.md`。
+  - 没有搬动元素的 `std::move(v, out)`，报错里说写循环。没有要随机数的 `shuffle`、`sample`，没有 `partial_sum` 这些。完整的单子在 `docs/audit/lib.algorithms.md`。
+  - 要回头看元素的算法（`max_element`、`adjacent_find`、`is_sorted`、`find_last`、`search`、`ends_with` 这些）要求 `std::forward_range`：只能走一遍的范围在调用的地方报错。
+
+#### 视图和 `|`（模块 `std.views`）
+
+```cpp
+import std.views;                 // 同时带来 std
+namespace views = std::views;     // 想写短一点的话
+
+for (const Person& p : people | views::filter(is_old) | views::take(3)) { ... }
+for (auto [i, x] : v | views::enumerate) x += int32_t(i);      // x 是引用，改的是 v
+auto words = line | views::split(' ') | std::to<std::vector<std::string>>();
+```
+
+- 单独一个模块，名字不和 `std` 里的算法混在一起（`std::transform` 和 `std::views::transform`）。代码在 `lib/std/views/`；范围的概念、`subrange`、`view_interface`、`range_adaptor_closure` 和 `std::to` 在 `std` 里（`lib/std/ranges.kn`）。
+- **有的**：`transform`、`filter`、`keys`、`values`、`elements<N>`、`as_const`、`as_rvalue`；`take`、`drop`、`take_while`、`drop_while`、`reverse`、`stride`、`chunk`、`slide`、`chunk_by`、`split`；`zip`、`enumerate`、`zip_transform`、`pairwise`、`adjacent<N>`、`join`、`join_with`、`concat`、`cartesian_product`、`cache_latest`；`iota`、`indices`、`repeat`、`single`、`empty<T>`；`all`。`v | views::take(2)` 和 `views::take(v, 2)` 是一回事。
+- 视图不拷贝元素，用到时才一个一个算。有名字的容器按地址记着，临时容器搬进视图里，所以 `make() | views::reverse` 可以存下来；这样的视图只能移动，不能拷贝。存着有名字容器的视图比容器活得久就悬空，和 C++ 一样，编译器不检查。
+- **和 C++ 不同的**：
+  - **每个视图都能当 const 遍历**，const 不管元素，和 `span` 一样。C++ 的大多数视图有两套迭代器，而 `const auto e = v | filter(f);` 根本不能遍历。
+  - **视图不记东西**。C++ 的 `filter`、`drop_while` 在第一次 `begin()` 时记下第一个元素的位置，之后改了元素，结果就可能不对。代价是每次 `begin()` 都从头找：对同一个 `filter` 反复调用 `empty()`、`front()` 时，每次都要找一遍。
+  - **`take(n)` 拿到第 n 个就停**。`iota(0) | filter(小于 3) | take(3)` 在 C++ 里拿到三个以后还去找第四个，不会结束。
+  - `chunk`、`slide`、`split`、`chunk_by` 分出来的片段，元素在内存里连着时是 `span`，字符是 `string_view`，不是 `subrange`。
+  - 个数和编号是 `size_t`，C++ 是有符号的 `difference_type`。`take`、`drop` 收 `size_t`，所以负数在编译时就报错。
+  - `chunk`、`slide`、`stride` 的 0，`iota` 的末尾小于开头，空视图的 `front()`，`[]` 越界：程序停止，报出位置。C++ 里是 UB。
+  - 函数要能当 const 调用（不能是 `mutable` 的 lambda）：视图是 const 的，而且不保证每个元素只调用一次。
+  - 没有数据的函数（不捕获的 lambda）在迭代器里自己有一份，所以 `std::find_if(v | views::filter(is_old), f)` 给出的位置在视图没了以后仍然能用。C++ 不许这样写（`keys`、`take`、`stride` 这些没有函数的，两边都可以）。
+  - `join`、`concat`、`cartesian_product` 只能往前走。
+  - `std::to` 写完整的类型：`std::to<std::vector<int32_t>>()`。Kern 没有模板模板参数，写不了 `to<std::vector>()`。
+- **只能走一遍的范围**：`cache_latest`，以及 `join` 把现做出来的容器接起来时。它们把当前元素存在视图里，同一时间只能有一个迭代器。迭代器写一句 `using iterator_concept = std::input_iterator_tag;` 说明这一点，`max_element`、`is_sorted`、`search` 这些要回头看的算法就不收它。
+- `transform` 在 `filter` 前面时，留下来的元素要算两次：判断时一次，取用时一次，和 C++ 一样。函数很贵时中间加 `cache_latest`。
+- **自己写视图**：从 `std::view_interface<D>` 派生，写 `begin() const`、`end() const`，就有了 `size`、`empty`、`front`、`back`、`[]`。能放在 `|` 右边的对象从 `std::range_adaptor_closure<D>` 派生，写 `operator()(R&& r) const`。例子在 `test/codegen/run-views.kn`。
+- 没有的：`lazy_split`（用 `split`）、`common`（不需要，末尾可以是另一个类型）、`counted`（用 `span`）、`istream`、`adjacent_transform`、把成员指针当函数（写 lambda）。写了会说明用什么代替。`zip` 的结果不能排序：它的元素是现做的一组引用。
+- 速度：`-O2` 下和 libc++ 一样或更快，`transform`、`zip`、`enumerate`、`iota`、`stride` 都能向量化。`filter` 后面接别的视图时不行，比手写的 `if` 慢约 8 倍（100 万个元素 2.8 ms 对 0.36 ms），libc++ 和 libstdc++ 也是这样：迭代器的 `++` 里有一个循环，LLVM 不会把它拆成一个 `if`。
+- 编译时间：导入 `std.views` 本身几乎不多花（`std` 约 0.6 s，不用缓存时），花在用到的视图的实例化上：一个有约 40 条管道的小程序是 1.0 s。
 
 ### 4.6 枚举与 union
 
@@ -1787,7 +1820,7 @@ Vec operator*(int32_t k, const Vec& v);   // 2 * v
 - 操作数里有类对象或枚举值时，`a + b` 就是对运算符函数的调用（枚举自带的只有同类型之间的比较，见 §4.6）。`a` 所属类里名叫 `operator+` 的成员函数，和按下一条找到的名叫 `operator+` 的非成员函数，放在一起按 §6 的规则选一个，和 C++ 一样。
 - **非成员运算符函数按操作数找，不按表达式写在哪个模块找。** 候选是这些模块里导出的同名函数（在模板里，没导出的也算，见下）：每个操作数的类型里出现的类和枚举所在的模块。"出现"和 §8.3 是同一个定义：类型本身、指针指向的、模板实参里的，任意深度；由模板实例化出来的类算模板所在的模块。本模块自己的运算符不需要导出。使用的地方不需要 import 那个模块：能拿到这个类型的对象，就能用它的运算符，和成员函数一样。
 - **模板的代码里，没导出的运算符也找得到。** 模块自己的类型要能放进别的模块的模板，比如根模块写一个 `bool operator==(const Point&, const Point&)`，`std::find` 就能用它，不必为此写 `export`。C++ 也行，但它要看是哪个模块引起的实例化；Kern 里不管谁用，结果都一样，否则同一个实例化会因为构建缓存里有没有它而时对时错。普通代码里直接写 `a + b`，仍然要那个运算符导出了才行。
-- **运算符函数只能写在它的某个参数的类型里出现的类或枚举所在的模块。** `geom` 可以写 `operator+(const Point&, const Point&)`、`operator*(int32_t, const Point&)`、`operator==(const core::box<Point>&, const core::box<Point>&)`；别的模块不能给 `geom::Point` 补一个 `operator+`。
+- **运算符函数只能写在它的某个参数的类型里出现的类或枚举所在的模块。** `geom` 可以写 `operator+(const Point&, const Point&)`、`operator*(int32_t, const Point&)`、`operator==(const core::box<Point>&, const core::box<Point>&)`；别的模块不能给 `geom::Point` 补一个 `operator+`。**类里定义的友元运算符不受这一条限制**：它只能通过这个类找到，包括从这个类派生的类，所以别的模块照样插不进来。这样基类可以替派生类写运算符：`template <typename D> struct closure { template <typename R> friend auto operator|(R&& r, const D& d) { ... } };`，`std.views` 的 `|` 就是这样写的（`test/sema/operator-friend-in-base.kn`）。
 - 这两条合起来的结果：`a + b` 在整个程序里只有一个含义，写在别的模块的模板体里也一样。两个模块要各写一份 `operator+(A::X, B::Y)`，就得各自叫得出对方的类，也就是互相 import，而模块不允许循环依赖。
 - **运算符函数可以是模板**：`template<typename T> bool operator==(const vector<T>& a, const vector<T>& b)`。它和别的运算符函数一样按操作数找，和同名的函数、模板一起按 §8.6 的规则选（普通函数优先，然后是更特殊的模板）。位置规则对模板是按写法检查的：某个参数里要写出本模块的一个类或类模板。`template<typename T> T operator+(const T&, const T&)` 不行，它没有说明是给哪个模块的类用的，按操作数也找不到它。运算符的其他规则里依赖类型的那些（`operator==` 返回 `bool`、后缀形式的标记参数是 `int32_t`）在实例化时检查。
 - 代价：不能给别人的类型补运算符。第三方的类没有 `operator==`，就只能写一个具名函数。

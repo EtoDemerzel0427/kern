@@ -167,7 +167,22 @@ std::string kern::insteadOfStdMember(llvm::StringRef Class,
   return "";
 }
 
+std::string kern::insteadOfViewName(llvm::StringRef Name) {
+  return llvm::StringSwitch<const char *>(Name)
+      .Case("lazy_split", "; write 'split'")
+      .Case("common", "; it is not needed: a range can end in a place of "
+                      "another type everywhere")
+      .Case("counted", "; write 'std::span<T>{p, n}'")
+      .Cases({"adjacent_transform", "pairwise_transform"},
+             "; write 'adjacent<N> | transform', the function taking a tuple")
+      .Case("to", "; write 'std::to<std::vector<T>>()'")
+      .Default("");
+}
+
 std::string kern::notImported(llvm::StringRef Path) {
+  if (Path == "std::views" || Path == "std::ranges::views")
+    return "the views are in a module of their own; add 'import std.views;' "
+           "at the top of the file and write 'std::views::filter'";
   if (Path == "std::ranges")
     return "there is no 'std::ranges': the algorithms that take a whole "
            "container are in 'std' itself, 'std::sort(v)'";

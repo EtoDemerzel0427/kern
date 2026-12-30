@@ -1,0 +1,26 @@
+// What the views check stops the program with a message that has the
+// caller's place (spec §4.5).
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=C0
+// C0: run-views-checks.kn:20:{{[0-9]+}}: {{(panic: )?}}std::views::chunk: pieces of 0 elements
+// RUN: not --crash %t x 2>&1 | FileCheck %s --check-prefix=C1
+// C1: run-views-checks.kn:21:{{[0-9]+}}: {{(panic: )?}}std::views::stride: a step of 0
+// RUN: not --crash %t x x 2>&1 | FileCheck %s --check-prefix=C2
+// C2: run-views-checks.kn:22:{{[0-9]+}}: {{(panic: )?}}std::views::slide: windows of 0 elements
+// RUN: not --crash %t x x x 2>&1 | FileCheck %s --check-prefix=C3
+// C3: run-views-checks.kn:23:{{[0-9]+}}: {{(panic: )?}}std::views::iota: the end is before the start
+// RUN: not --crash %t x x x x 2>&1 | FileCheck %s --check-prefix=C4
+// C4: run-views-checks.kn:24:{{[0-9]+}}: {{(panic: )?}}view: front() of an empty container
+// RUN: not --crash %t x x x x x 2>&1 | FileCheck %s --check-prefix=C5
+// C5: run-views-checks.kn:25:{{[0-9]+}}: {{(panic: )?}}view: index 7 is out of range, the size is 3
+import std.views;
+namespace views = std::views;
+int32_t main(int32_t argc, const char* const* argv) {
+    std::vector<int32_t> v = {1, 2, 3};
+    if (argc == 1) { auto x = v | views::chunk(0); }
+    if (argc == 2) { auto x = v | views::stride(0); }
+    if (argc == 3) { auto x = v | views::slide(0); }
+    if (argc == 4) { auto x = views::iota(5, 2); }
+    if (argc == 5) { auto x = (v | views::take(0)).front(); }
+    if (argc == 6) { auto x = (v | views::reverse)[7]; }
+}

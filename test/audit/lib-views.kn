@@ -1,0 +1,372 @@
+// Audit of N4950 and C++26: the views, clause 26.6 and 26.7
+// ([range.factories], [range.adaptors]); docs/audit/lib.algorithms.md. The
+// C++ twins are in test/audit/Inputs/lib-views.cpp; libc++ lacks some of the
+// views, so they are run with libstdc++: --cxx g++-16.
+// RUN: %audit %s
+
+//--- all-shapes.kn
+// The views on ranges of 0, 1 and 5 elements, by number (a vector) and
+// step by step (a list), alone and behind one another.
+import std.views;
+namespace views = std::views;
+struct node { int32_t x; node* next = nullptr; node* back = nullptr; };
+class list {
+    std::vector<std::unique_ptr<node>> all_; node* end_ = nullptr;
+public:
+    struct iterator { node* at; int32_t& operator*() const { return at->x; } iterator& operator++() { at = at->next; return *this; }
+        iterator& operator--() { at = at->back; return *this; } bool operator==(const iterator& o) const { return at == o.at; } };
+    template <std::range R> list(std::from_range_t t, R&& r) {
+        all_.push_back(std::make_unique<node>(node{0})); end_ = all_[0].get(); end_->next = end_; end_->back = end_;
+        for (int32_t x : r) { all_.push_back(std::make_unique<node>(node{x, end_, end_->back})); node* n = all_.back().get(); n->back->next = n; end_->back = n; }
+    }
+    iterator begin() const { return iterator{end_->next}; }
+    iterator end() const { return iterator{end_}; }
+};
+int32_t main() {
+    auto odd = views::filter([](const int32_t& x) { return x % 2 != 0; });
+    auto up = views::chunk_by([](const int32_t& a, const int32_t& b) { return a < b; });
+    auto twice = views::transform([](const int32_t& x) { return x * 2; });
+    auto small = [](const int32_t& x) { return x < 6; };
+    for (size_t n : std::array<size_t, 3>{0, 1, 5}) {
+        std::vector<int32_t> v = {};
+        for (size_t i = 0; i < n; ++i) v.push_back(int32_t((i * 7 + n * 3) % 10));
+        list l{std::from_range, v};
+        std::println("n={} {}", n, v);
+        for (size_t k = 1; k < 4; ++k) {
+            std::println("{} {} {} {}", v | views::take(k), v | views::drop(k), l | views::take(k), l | views::drop(k));
+            std::println("{} {} {}", v | odd | views::take(k), v | views::take(k) | odd, v | twice | views::drop(k) | views::reverse);
+            std::println("{} {} {}", v | views::stride(k), l | views::stride(k), v | odd | views::stride(k));
+            std::println("{} {} {}", v | views::chunk(k), l | views::chunk(k), v | odd | views::chunk(k));
+            std::println("{} {} {}", v | views::slide(k), l | views::slide(k), v | odd | views::slide(k));
+            std::println("{} {}", v | views::chunk(k) | views::reverse, v | views::slide(k) | views::reverse);
+            std::println("{} {}", v | views::chunk(k) | views::join, v | views::chunk(k) | views::join_with(-1));
+            std::println("{} {} {}", (v | views::stride(k)).size(), (v | views::chunk(k)).size(), (v | views::slide(k)).size());
+            std::println("{} {}", v | views::split(int32_t(k)), l | views::split(int32_t(k)));
+            std::println("{}", views::cartesian_product(v | views::take(k), l));
+            std::println("{}", views::zip(v | views::drop(k), l, views::iota(5)));
+        }
+        std::println("{} {}", v | views::reverse, l | odd | views::reverse);
+        std::println("{} {}", v | views::take_while(small), v | views::drop_while(small));
+        std::println("{} {}", v | up, l | up);
+        std::println("{} {}", v | views::enumerate, l | odd | views::enumerate);
+        std::println("{} {} {}", v | views::pairwise, l | views::pairwise, v | odd | views::adjacent<3>);
+        std::println("{}", views::zip_transform([](int32_t a, int32_t b) { return a * 100 + b; }, v, v | views::reverse));
+        std::println("{}", v | views::transform([](int32_t x) { return std::vector<int32_t>{std::from_range, views::iota(0, x % 4)}; }) | views::join);
+        std::println("{} {}", v | twice | views::reverse | views::take(2), views::iota(0) | odd | views::take(n));
+        std::println("{} {}", views::repeat(int32_t(n), n), views::single(int32_t(n)));
+    }
+    for (std::string_view s : {"", ",", "a", "a,b", "a, b,", ",,", ", , x", "abc, de"}) {
+        std::println("{:?}", s);
+        for (auto w : s | views::split(',')) std::print("<{}>", w);
+        for (auto w : s | views::split(", ")) std::print("[{}]", w);
+        std::println("");
+        std::println("<{}>", std::to<std::string>(s | views::split(',') | views::join_with(", ")));
+        std::println("<{}>", std::to<std::string>(s | views::filter([](char c) { return c != ','; }) | views::reverse));
+    }
+}
+//> n=0 []
+//> [] [] [] []
+//> [] [] []
+//> [] [] []
+//> [] [] []
+//> [] [] []
+//> [] []
+//> [] []
+//> 0 0 0
+//> [] []
+//> []
+//> []
+//> [] [] [] []
+//> [] [] []
+//> [] [] []
+//> [] [] []
+//> [] [] []
+//> [] []
+//> [] []
+//> 0 0 0
+//> [] []
+//> []
+//> []
+//> [] [] [] []
+//> [] [] []
+//> [] [] []
+//> [] [] []
+//> [] [] []
+//> [] []
+//> [] []
+//> 0 0 0
+//> [] []
+//> []
+//> []
+//> [] []
+//> [] []
+//> [] []
+//> [] []
+//> [] [] []
+//> []
+//> []
+//> [] []
+//> [] [0]
+//> n=1 [3]
+//> [3] [] [3] []
+//> [3] [3] []
+//> [3] [3] [3]
+//> [[3]] [[3]] [[3]]
+//> [[3]] [[3]] [[3]]
+//> [[3]] [[3]]
+//> [3] [3]
+//> 1 1 1
+//> [[3]] [[3]]
+//> [(3, 3)]
+//> []
+//> [3] [] [3] []
+//> [3] [3] []
+//> [3] [3] [3]
+//> [[3]] [[3]] [[3]]
+//> [] [] []
+//> [[3]] []
+//> [3] [3]
+//> 1 1 0
+//> [[3]] [[3]]
+//> [(3, 3)]
+//> []
+//> [3] [] [3] []
+//> [3] [3] []
+//> [3] [3] [3]
+//> [[3]] [[3]] [[3]]
+//> [] [] []
+//> [[3]] []
+//> [3] [3]
+//> 1 1 0
+//> [[], []] [[], []]
+//> [(3, 3)]
+//> []
+//> [3] [3]
+//> [3] []
+//> [[3]] [[3]]
+//> [(0, 3)] [(0, 3)]
+//> [] [] []
+//> [303]
+//> [0, 1, 2]
+//> [6] [1]
+//> [1] [1]
+//> n=5 [5, 2, 9, 6, 3]
+//> [5] [2, 9, 6, 3] [5] [2, 9, 6, 3]
+//> [5] [5] [6, 12, 18, 4]
+//> [5, 2, 9, 6, 3] [5, 2, 9, 6, 3] [5, 9, 3]
+//> [[5], [2], [9], [6], [3]] [[5], [2], [9], [6], [3]] [[5], [9], [3]]
+//> [[5], [2], [9], [6], [3]] [[5], [2], [9], [6], [3]] [[5], [9], [3]]
+//> [[3], [6], [9], [2], [5]] [[3], [6], [9], [2], [5]]
+//> [5, 2, 9, 6, 3] [5, -1, 2, -1, 9, -1, 6, -1, 3]
+//> 5 5 5
+//> [[5, 2, 9, 6, 3]] [[5, 2, 9, 6, 3]]
+//> [(5, 5), (5, 2), (5, 9), (5, 6), (5, 3)]
+//> [(2, 5, 5), (9, 2, 6), (6, 9, 7), (3, 6, 8)]
+//> [5, 2] [9, 6, 3] [5, 2] [9, 6, 3]
+//> [5, 9] [5] [6, 12, 18]
+//> [5, 9, 3] [5, 9, 3] [5, 3]
+//> [[5, 2], [9, 6], [3]] [[5, 2], [9, 6], [3]] [[5, 9], [3]]
+//> [[5, 2], [2, 9], [9, 6], [6, 3]] [[5, 2], [2, 9], [9, 6], [6, 3]] [[5, 9], [9, 3]]
+//> [[3], [9, 6], [5, 2]] [[6, 3], [9, 6], [2, 9], [5, 2]]
+//> [5, 2, 9, 6, 3] [5, 2, -1, 9, 6, -1, 3]
+//> 3 3 4
+//> [[5], [9, 6, 3]] [[5], [9, 6, 3]]
+//> [(5, 5), (5, 2), (5, 9), (5, 6), (5, 3), (2, 5), (2, 2), (2, 9), (2, 6), (2, 3)]
+//> [(9, 5, 5), (6, 2, 6), (3, 9, 7)]
+//> [5, 2, 9] [6, 3] [5, 2, 9] [6, 3]
+//> [5, 9, 3] [5, 9] [6, 12]
+//> [5, 6] [5, 6] [5]
+//> [[5, 2, 9], [6, 3]] [[5, 2, 9], [6, 3]] [[5, 9, 3]]
+//> [[5, 2, 9], [2, 9, 6], [9, 6, 3]] [[5, 2, 9], [2, 9, 6], [9, 6, 3]] [[5, 9, 3]]
+//> [[6, 3], [5, 2, 9]] [[9, 6, 3], [2, 9, 6], [5, 2, 9]]
+//> [5, 2, 9, 6, 3] [5, 2, 9, -1, 6, 3]
+//> 2 2 3
+//> [[5, 2, 9, 6], []] [[5, 2, 9, 6], []]
+//> [(5, 5), (5, 2), (5, 9), (5, 6), (5, 3), (2, 5), (2, 2), (2, 9), (2, 6), (2, 3), (9, 5), (9, 2), (9, 9), (9, 6), (9, 3)]
+//> [(6, 5, 5), (3, 2, 6)]
+//> [3, 6, 9, 2, 5] [3, 9, 5]
+//> [5, 2] [9, 6, 3]
+//> [[5], [2, 9], [6], [3]] [[5], [2, 9], [6], [3]]
+//> [(0, 5), (1, 2), (2, 9), (3, 6), (4, 3)] [(0, 5), (1, 9), (2, 3)]
+//> [(5, 2), (2, 9), (9, 6), (6, 3)] [(5, 2), (2, 9), (9, 6), (6, 3)] [(5, 9, 3)]
+//> [503, 206, 909, 602, 305]
+//> [0, 0, 1, 0, 0, 1, 0, 1, 2]
+//> [6, 12] [1, 3, 5, 7, 9]
+//> [5, 5, 5, 5, 5] [5]
+//> ""
+//>
+//> <>
+//> <>
+//> ","
+//> <><>[,]
+//> <, >
+//> <>
+//> "a"
+//> <a>[a]
+//> <a>
+//> <a>
+//> "a,b"
+//> <a><b>[a,b]
+//> <a, b>
+//> <ba>
+//> "a, b,"
+//> <a>< b><>[a][b,]
+//> <a,  b, >
+//> <b a>
+//> ",,"
+//> <><><>[,,]
+//> <, , >
+//> <>
+//> ", , x"
+//> <>< >< x>[][][x]
+//> <,  ,  x>
+//> <x  >
+//> "abc, de"
+//> <abc>< de>[abc][de]
+//> <abc,  de>
+//> <ed cba>
+
+//--- elements.kn
+// [range.transform], [range.filter], [range.elements], [range.as.rvalue],
+// [range.as.const]: writing through them, and maps.
+import std.views;
+namespace views = std::views;
+int32_t main() {
+    std::vector<int32_t> v = {5, 2, 3, 8};
+    std::println("{}", v | views::transform([](int32_t x) { return x * 2; }));
+    std::println("{}", v | views::filter([](int32_t x) { return x % 2 == 0; }));
+    int32_t k = 3;
+    for (int32_t& x : v | views::filter([&](int32_t x) { return x > k; })) x += 1;
+    std::println("{}", v);
+    std::flat_map<int32_t, std::string> m{};
+    m[1] = "a"; m[0] = "b";
+    std::println("{} {}", m | views::keys, m | views::values);
+    for (std::string& s : m | views::values) s += "!";
+    std::unordered_map<int32_t, int32_t> u{}; u[4] = 7;
+    for (int32_t& s : u | views::values) s += 1;
+    std::println("{} {}", m, u);
+    std::println("{}", *std::find(m | views::keys, 1));
+    std::vector<std::string> w = {"xx", "yy"};
+    auto z = w | views::as_rvalue | std::to<std::vector<std::string>>();
+    std::println("{} {}", w, z);
+    std::println("{}", v | views::as_const | views::transform([](const int32_t& x) { return x; }) | views::filter([](int32_t x) { return x > 2; }));
+}
+//> [10, 4, 6, 16]
+//> [2, 8]
+//> [6, 2, 3, 9]
+//> [0, 1] ["b", "a"]
+//> {0: "b!", 1: "a!"} {4: 8}
+//> 1
+//> ["", ""] ["xx", "yy"]
+//> [6, 3, 9]
+
+//--- slices.kn
+// [range.take] to [range.split], and the views that make their elements:
+// [range.iota], [range.repeat], [range.single], [range.empty].
+import std.views;
+namespace views = std::views;
+int32_t main() {
+    std::vector<int32_t> v = {5, 2, 3, 8, 9};
+    auto odd = views::filter([](int32_t x) { return x % 2 == 1; });
+    std::println("{} {} {}", v | views::take(2), v | views::take(9), v | odd | views::take(2));
+    std::println("{} {}", v | views::drop(2), v | odd | views::drop(1));
+    std::println("{} {}", v | views::take_while([](int32_t x) { return x < 8; }), v | views::drop_while([](int32_t x) { return x < 8; }));
+    std::println("{} {}", v | views::reverse, v | odd | views::reverse);
+    std::println("{} {}", v | views::stride(2), v | odd | views::stride(2));
+    std::println("{} {}", v | views::chunk(2), v | odd | views::chunk(2));
+    std::println("{} {}", v | views::slide(2), v | odd | views::slide(2));
+    std::println("{} {}", v | views::chunk_by([](int32_t a, int32_t b) { return a < b; }), v | odd | views::chunk_by([](int32_t a, int32_t b) { return a < b; }));
+    std::string s = "a, bc,,";
+    std::println("{} {}", s | views::split(','), s | views::split(", "));
+    std::println("{} {} {}", views::iota(1, 5), views::iota(1) | views::take(3), views::iota(0) | odd | views::take(3));
+    std::println("{} {} {} {}", views::indices(3), views::repeat('x', 3), views::single(4), views::empty<int32_t>);
+    std::println("{}", *std::find(v | views::drop(1) | views::reverse, 3));
+    std::sort(v | views::drop(2) | views::reverse);
+    std::println("{} {}", v, views::iota(0, 3));
+    auto words = s | views::split(',') | std::to<std::vector<std::string>>();
+    std::println("{}", words);
+    int32_t sum = std::fold_left(v | views::take(2) | views::transform([](int32_t x) { return x * x; }), 0, [](int32_t a, int32_t b) { return a + b; });
+    std::println("{}", sum);
+}
+//> [5, 2] [5, 2, 3, 8, 9] [5, 3]
+//> [3, 8, 9] [3, 9]
+//> [5, 2, 3] [8, 9]
+//> [9, 8, 3, 2, 5] [9, 3, 5]
+//> [5, 3, 9] [5, 9]
+//> [[5, 2], [3, 8], [9]] [[5, 3], [9]]
+//> [[5, 2], [2, 3], [3, 8], [8, 9]] [[5, 3], [3, 9]]
+//> [[5], [2, 3, 8, 9]] [[5], [3, 9]]
+//> ["a", " bc", "", ""] ["a", "bc,,"]
+//> [1, 2, 3, 4] [1, 2, 3] [1, 3, 5]
+//> [0, 1, 2] ['x', 'x', 'x'] [4] []
+//> 3
+//> [5, 2, 9, 8, 3] [0, 1, 2]
+//> ["a", " bc", "", ""]
+//> 29
+
+//--- combine.kn
+// [range.zip], [range.enumerate], [range.adjacent], [range.join],
+// [range.join.with], [range.concat], [range.cartesian], [range.cache.latest].
+import std.views;
+namespace views = std::views;
+int32_t main() {
+    std::vector<int32_t> v = {5, 2, 3, 8, 9};
+    std::vector<std::string> w = {"a", "bb", "ccc"};
+    auto odd = views::filter([](int32_t x) { return x % 2 == 1; });
+    std::println("{} {}", views::zip(v, w), views::zip(v | odd, w));
+    for (auto [i, x] : v | views::enumerate) x += int32_t(i);
+    std::println("{} {}", v | views::enumerate, v | odd | views::enumerate);
+    std::println("{}", v | views::enumerate | views::reverse);
+    std::println("{}", views::zip_transform([](int32_t a, const std::string& b) { return size_t(a) + b.size(); }, v, w));
+    std::println("{} {}", v | views::pairwise, v | odd | views::adjacent<3>);
+    std::println("{}", w | views::join | std::to<std::string>());
+    std::println("{} {}", w | views::join_with('-') | std::to<std::string>(), w | views::join_with(", ") | std::to<std::string>());
+    std::println("{}", v | views::transform([](int32_t n) { return std::vector<int32_t>{std::from_range, views::repeat(n, 2)}; }) | views::join);
+    std::println("{}", "a b  c" | views::split(' ') | views::join_with('+') | std::to<std::string>());
+    std::array<int32_t, 2> a{7, 8};
+    std::println("{} {}", views::concat(v, a), views::concat(v | odd, std::vector<int32_t>{}, a, views::iota(1, 3)));
+    std::println("{}", views::cartesian_product(a, w));
+    int32_t calls = 0;
+    auto r = v | views::transform([&](int32_t x) { ++calls; return x * 2; }) | views::cache_latest | views::filter([](int32_t x) { return x > 10; }) | std::to<std::vector<int32_t>>();
+    std::println("{} {}", r, calls);
+}
+//> [(5, "a"), (2, "bb"), (3, "ccc")] [(5, "a"), (3, "bb"), (9, "ccc")]
+//> [(0, 5), (1, 3), (2, 5), (3, 11), (4, 13)] [(0, 5), (1, 3), (2, 5), (3, 11), (4, 13)]
+//> [(4, 13), (3, 11), (2, 5), (1, 3), (0, 5)]
+//> [6, 5, 8]
+//> [(5, 3), (3, 5), (5, 11), (11, 13)] [(5, 3, 5), (3, 5, 11), (5, 11, 13)]
+//> abbccc
+//> a-bb-ccc a, bb, ccc
+//> [5, 5, 3, 3, 5, 5, 11, 11, 13, 13]
+//> a+b++c
+//> [5, 3, 5, 11, 13, 7, 8] [5, 3, 5, 11, 13, 7, 8, 1, 2]
+//> [(7, "a"), (7, "bb"), (7, "ccc"), (8, "a"), (8, "bb"), (8, "ccc")]
+//> [22, 26] 5
+
+//--- differs.kn
+// What Kern has otherwise (spec §4.5).
+// kern-only: C++ looks for a fourth element for ever, gives a filter view
+// no const begin(), and remembers where its first element was
+import std.views;
+namespace views = std::views;
+int32_t main() {
+    // The third element is found, and no fourth one is asked for.
+    for (int32_t x : views::iota(0) | views::filter([](int32_t x) { return x < 3; }) | views::take(3)) std::print("<{}>", x);
+    std::println("");
+    // A view is read through a const reference.
+    std::vector<int32_t> v = {1, 2, 3, 4};
+    const auto even = v | views::filter([](int32_t x) { return x % 2 == 0; });
+    for (int32_t& x : even) x *= 10;
+    std::println("{}", even);
+    // It keeps no element in mind, so one that is changed is looked at anew.
+    v[1] = 7;
+    std::println("{} {}", even, even.front());
+    // Functions without anything in them go along, so this place stays good.
+    std::unordered_map<std::string, int32_t> m = {{"a", 1}};
+    std::println("{}", *std::find(m | views::keys, "a"));
+    return 0;
+}
+//> <0><1><2>
+//> [20, 40]
+//> [40] 40
+//> a

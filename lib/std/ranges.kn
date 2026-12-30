@@ -1,0 +1,222 @@
+// What ranges are made of and what views are built on (C++'s <ranges>
+// without the views: those are in the module std.views).
+//
+// Differences from C++:
+// - A view is gone through as a const object, always: "begin() const".
+//   Const says nothing about the elements, as with span. C++ gives most
+//   views two sets of iterators, and a filter view, which remembers where
+//   its first element is, cannot be read through a const reference at all.
+// - "std::to" takes the whole type, "std::to<std::vector<int32_t>>()":
+//   Kern has no template parameters that are templates.
+
+export template <range R>
+using iterator_t = decltype(declval<R&>().begin());
+export template <range R>
+using sentinel_t = decltype(declval<R&>().end());
+/// What "*it" gives.
+export template <range R>
+using range_reference_t = decltype(*declval<iterator_t<R>&>());
+
+template <typename It, typename Ref>
+struct kept_element_ {
+    using type = remove_cvref_t<Ref>;
+};
+template <typename It, typename Ref>
+    requires requires { typename It::value_type; }
+struct kept_element_<It, Ref> {
+    using type = remove_const_t<typename It::value_type>;
+};
+/// The type of an element that is kept: of a range that gives pairs of
+/// references, a pair of values.
+export template <range R>
+using range_value_t = typename kept_element_<iterator_t<R>, range_reference_t<R>>::type;
+
+/// An iterator that goes through its elements once says so:
+/// "using iterator_concept = std::input_iterator_tag;".
+export struct input_iterator_tag {};
+template <typename It>
+concept passes_once_ = requires {
+    requires std::is_same_v<typename It::iterator_concept, input_iterator_tag>;
+};
+
+/// One that can be gone through more than once: a copy of an iterator
+/// stays where it is when the other one goes on.
+export template <typename R>
+concept forward_range = range<R> && copy_constructible<iterator_t<R>> &&
+    !passes_once_<iterator_t<R>> && requires(const iterator_t<R>& it) {
+        { it == it } -> std::convertible_to<bool>;
+    };
+/// One that can be gone through from the back too.
+export template <typename R>
+concept bidirectional_range = forward_range<R> && goes_back_<R>;
+/// One that knows how many elements it has.
+export template <typename R>
+concept sized_range = counted_range_<R>;
+/// One whose end is a place like the others.
+export template <typename R>
+concept common_range = range<R> && std::is_same_v<iterator_t<R>, sentinel_t<R>>;
+
+/// The end of a range whose iterators know themselves when they are done.
+export struct default_sentinel_t {};
+export constexpr default_sentinel_t default_sentinel{};
+/// The end of a range that has none.
+export struct unreachable_sentinel_t {
+    template <typename It>
+    friend constexpr bool operator==(const It& at, const unreachable_sentinel_t& end) {
+        return false;
+    }
+};
+export constexpr unreachable_sentinel_t unreachable_sentinel{};
+
+/// A range that stands for elements and is cheap to pass on: a pipe takes
+/// it as it is, and any other object with a name by its address. A class
+/// that derives from view_interface is one, others say so:
+///
+///     template <> constexpr bool std::enable_view<Mine> = true;
+export template <typename T>
+constexpr bool enable_view = std::derived_from<T, view_interface<T>>;
+template <typename T>
+constexpr bool enable_view<span<T>> = true;
+template <>
+constexpr bool enable_view<string_view> = true;
+
+export template <typename T>
+concept view = range<const T> && move_constructible<T> && enable_view<T>;
+
+/// What a view has besides begin() and end(), for the view D itself to
+/// derive from: "class mine : public std::view_interface<mine>".
+export template <typename D>
+class view_interface {
+    constexpr const D& self() const { return static_cast<const D&>(*this); }
+
+  public:
+    constexpr bool empty() const { return !(self().begin() != self().end()); }
+    constexpr size_t size() const
+        requires requires(const D& d) {
+            { d.end() - d.begin() } -> std::same_as<ptrdiff_t>;
+        }
+    {
+        return size_t(self().end() - self().begin());
+    }
+    constexpr decltype(auto) front(source_location at = source_location::current()) const {
+        auto it = self().begin();
+        if (!(it != self().end())) {
+            fail_empty(c"view", c"front", at);
+        }
+        return *it;
+    }
+    constexpr decltype(auto) back(source_location at = source_location::current()) const
+        requires bidirectional_range<const D> && common_range<const D>
+    {
+        auto it = self().end();
+        if (!(self().begin() != it)) {
+            fail_empty(c"view", c"back", at);
+        }
+        --it;
+        return *it;
+    }
+    /// Checked, as that of a vector is.
+    constexpr decltype(auto) operator[](size_t i,
+            source_location at = source_location::current()) const
+        requires random_access_range<const D>
+    {
+        size_t n = size_t(self().end() - self().begin());
+        if (i >= n) {
+            fail_index(c"view", i, n, at);
+        }
+        return self().begin()[ptrdiff_t(i)];
+    }
+};
+
+/// Two places, and what is between them.
+export template <typename It, typename End = It>
+    requires steps_to_<It, End>
+class subrange : public view_interface<subrange<It, End>> {
+    It begin_;
+    End end_;
+
+  public:
+    constexpr subrange(It begin, End end) : begin_{std::move(begin)}, end_{std::move(end)} {}
+    constexpr It begin() const { return begin_; }
+    constexpr End end() const { return end_; }
+};
+template <typename It, typename End>
+constexpr bool enable_borrowed_range<subrange<It, End>> = true;
+
+/// Two adaptors, one after the other.
+export template <typename First, typename Second>
+class composed_adaptor_ : public range_adaptor_closure<composed_adaptor_<First, Second>> {
+    First first_;
+    Second second_;
+
+  public:
+    constexpr composed_adaptor_(First first, Second second)
+        : first_{std::move(first)}, second_{std::move(second)} {}
+    template <range R>
+        requires requires(const First& f, const Second& s, R&& r) { s(f(std::forward<R>(r))); }
+    constexpr decltype(auto) operator()(R&& r) const {
+        return second_(first_(std::forward<R>(r)));
+    }
+};
+
+/// What can stand on the right of a "|": an object D that is called with a
+/// range. "r | d" is "d(r)", and "d | e" is one that does both.
+///
+///     struct doubled : std::range_adaptor_closure<doubled> {
+///         template <std::range R> auto operator()(R&& r) const { ... }
+///     };
+export template <typename D>
+struct range_adaptor_closure {
+    template <range R>
+        requires requires(const D& d, R&& r) { d(std::forward<R>(r)); }
+    friend constexpr decltype(auto) operator|(R&& r, const D& d) {
+        return d(std::forward<R>(r));
+    }
+    template <typename E>
+        requires std::derived_from<E, range_adaptor_closure<E>>
+    friend constexpr composed_adaptor_<D, E> operator|(const D& d, const E& e) {
+        return composed_adaptor_<D, E>{d, e};
+    }
+};
+
+/// C can take an element of type T at its end.
+template <typename C, typename T>
+concept grows_by_ = requires(C& c, T&& x) { c.push_back(std::forward<T>(x)); };
+
+template <typename C, typename R>
+concept filled_from_ = requires(R&& r) { C{from_range, std::forward<R>(r)}; };
+
+/// C, a container of containers, can be filled from the ranges in R.
+template <typename C, typename R>
+concept filled_from_each_ = range<R> && range<C> && range<range_reference_t<R>> &&
+    grows_by_<C, range_value_t<C>>;
+
+/// A container of type C with the elements of r: "std::to<std::string>(r)".
+/// If the elements are ranges themselves, and C has containers for them,
+/// those are filled in the same way.
+export template <typename C, range R>
+    requires filled_from_<C, R> || filled_from_each_<C, R>
+constexpr C to(R&& r) {
+    if constexpr (filled_from_<C, R>) {
+        return C{from_range, std::forward<R>(r)};
+    } else {
+        C made{};
+        for (auto&& part : r) {
+            made.push_back(std::to<range_value_t<C>>(std::forward<decltype(part)>(part)));
+        }
+        return made;
+    }
+}
+template <typename C>
+struct to_ : range_adaptor_closure<to_<C>> {
+    template <range R>
+        requires filled_from_<C, R> || filled_from_each_<C, R>
+    constexpr C operator()(R&& r) const {
+        return std::to<C>(std::forward<R>(r));
+    }
+};
+/// "r | std::to<std::vector<int32_t>>()".
+export template <typename C>
+constexpr to_<C> to() {
+    return to_<C>{};
+}

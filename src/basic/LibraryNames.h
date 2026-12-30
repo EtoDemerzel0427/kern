@@ -12,6 +12,9 @@ namespace kern {
 /// the end of the error. Empty if there is nothing to say.
 std::string insteadOfStdName(llvm::StringRef Name);
 
+/// The same for a view, std::views::Name.
+std::string insteadOfViewName(llvm::StringRef Name);
+
 /// The same for a member of the class std::Class that C++'s has.
 std::string insteadOfStdMember(llvm::StringRef Class, llvm::StringRef Name);
 

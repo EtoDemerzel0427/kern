@@ -45,8 +45,7 @@ void f(Perm p, Day d, uint8_t n) {
     p += p;
     // CHECK: :[[@LINE-1]]:7: error: operator '+=' cannot be applied to 'Perm' and 'Perm': no 'operator+=' is declared for them
     d = d | d;
-    // CHECK: :[[@LINE-1]]:9: error: cannot pass a value of type 'Day' to a parameter of type 'Perm'
-    // CHECK: :[[@LINE-2]]:13: error: cannot pass a value of type 'Day' to a parameter of type 'Perm'
+    // CHECK: :[[@LINE-1]]:11: error: operator '|' cannot be applied to 'Day' and 'Day': no 'operator|' is declared for them
     Day k = -d;
     // CHECK: :[[@LINE-1]]:13: error: operator '-' cannot be applied to 'Day': no 'operator-' is declared for it
     bool l = d && d;
