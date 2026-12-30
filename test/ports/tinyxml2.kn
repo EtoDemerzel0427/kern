@@ -1,0 +1,10 @@
+// The port of tinyxml2 (ports/tinyxml2) passes the library's own tests and
+// prints what the C++ program prints. The tests write next to the files
+// they read, so they run in a copy.
+//
+// RUN: rm -rf %t && mkdir -p %t/resources/out
+// RUN: cp %S/../../ports/tinyxml2/resources/*.xml %t/resources
+// RUN: %kernc %S/../../ports/tinyxml2 -o %t/xmltest
+// RUN: cd %t && %t/xmltest > %t/output.txt
+// RUN: grep -v "^Parsing dream.xml" %t/output.txt > %t/actual.txt
+// RUN: diff %S/../../ports/tinyxml2/expected.txt %t/actual.txt
