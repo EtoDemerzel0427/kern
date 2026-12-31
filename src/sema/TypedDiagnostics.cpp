@@ -159,6 +159,34 @@ struct TypedChecker::CallReport {
 void TypedChecker::explain(const Candidates &C, const Choice &Failed,
                            const Operands &Args) {
   CallReport(*this, C, Failed, Args).say();
+  if (!C.Refused.empty())
+    noteWholeRange(C, C.Refused[0].first, Args);
+}
+
+void TypedChecker::noteWholeRange(const Candidates &C, const TemplateDecl *T,
+                                  const Operands &Args) {
+  if (C.Made || C.HasObject || C.As == Candidates::Operator ||
+      !T->getModule() || T->getModule()->getNamespace() != "std")
+    return;
+  // What the name of the range is in a call of Name on it.
+  auto RangeOf = [](const Operand &O, llvm::StringRef Name) -> llvm::StringRef {
+    const auto *Call = llvm::dyn_cast_if_present<CallExpr>(O.Syntax);
+    const auto *M = Call ? dyn_cast<MemberExpr>(Call->getCallee()) : nullptr;
+    if (!M || M->getName() != Name || M->isArrow() || !Call->getArgs().empty())
+      return {};
+    llvm::SMRange R = M->getBase()->getRange();
+    return {R.Start.getPointer(),
+            size_t(R.End.getPointer() - R.Start.getPointer())};
+  };
+  for (size_t I = 0; I + 1 < Args.size(); ++I) {
+    llvm::StringRef Range = RangeOf(Args[I], "begin");
+    if (Range.empty() || Range != RangeOf(Args[I + 1], "end"))
+      continue;
+    return S.note(Args[I].Syntax->getLoc(),
+                  "the algorithms of Kern take the range itself, not two "
+                  "iterators; write '" +
+                      Range.str() + "' for these two arguments");
+  }
 }
 
 void TypedChecker::CallReport::say() {

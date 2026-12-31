@@ -428,6 +428,10 @@ private:
   /// call of a constructor here (spec §3.2).
   bool areElements(const Candidates &C, const Operands &Args);
   struct CallReport;
+  /// After the error for a call of T, one of the algorithms, that is
+  /// written as in C++: "std::sort(v.begin(), v.end())".
+  void noteWholeRange(const Candidates &C, const TemplateDecl *T,
+                      const Operands &Args);
   void explain(const Candidates &C, const Choice &Failed, const Operands &Args);
   void explainList(QualType T, InitListExpr *E,
                    llvm::ArrayRef<const FunctionDecl *> Closest,

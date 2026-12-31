@@ -151,6 +151,8 @@ build/bin/kernc examples/words.kn -o words && ./words README.md
 
 Linux 上从 [apt.llvm.org](https://apt.llvm.org) 安装 LLVM 23，配置时加上 `-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm`，完整步骤见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
+接着看[入门教程](docs/tutorial.md)：从 hello world 开始，写完一个读访问记录、做统计的小程序。
+
 ## 编译器怎么工作
 
 ```mermaid
@@ -183,6 +185,7 @@ flowchart TB
 | [`lib/std/`](lib/std/) | 标准库，用 Kern 写成 |
 | [`test/`](test/) | 测试，约 600 个文件，用 LLVM 的 `lit` 运行 |
 | [`ports/`](ports/) | 移植的库 |
+| [`docs/tutorial.md`](docs/tutorial.md) | 入门教程，写给会一点 C++ 的人 |
 | [`docs/spec.md`](docs/spec.md) | 语言规范，每条规则附理由 |
 | [`docs/audit/`](docs/audit/) | 和 C++ 标准逐条对照的记录 |
 | [`docs/development.md`](docs/development.md) | 编译、测试、源码结构 |

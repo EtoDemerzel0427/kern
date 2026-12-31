@@ -936,6 +936,7 @@ bool TypedChecker::instantiate(Candidates &C, Operands &Args) {
                 Failure.Range);
         if (Failure.NoteDecl)
           S.note(T->getNameLoc(), "'" + T->getName() + "' is declared here");
+        noteWholeRange(C, T, Args);
         return false;
       }
       if (Failure.Reached != Sema::DeductionFailure::Count) {

@@ -1,0 +1,42 @@
+import std;
+
+export struct PathCount {
+    std::string path;
+    int64_t requests = 0;
+    int64_t bytes = 0;
+};
+
+/// Counts the requests of each path.
+export class Summary {
+public:
+    void add(const Request& request) {
+        PathCount& count = counts_[request.path];
+        count.path = request.path;
+        count.requests += 1;
+        count.bytes += request.bytes;
+        if (request.status >= 400) {
+            failed_ += 1;
+        }
+    }
+
+    int64_t failed() const { return failed_; }
+
+    /// The paths with the most requests, at most n of them.
+    std::vector<PathCount> top(size_t n) const {
+        std::vector<PathCount> all;
+        for (const auto& [path, count] : counts_) {
+            all.push_back(count);
+        }
+        std::sort(all, [](const PathCount& a, const PathCount& b) {
+            return a.requests != b.requests ? a.requests > b.requests : a.path < b.path;
+        });
+        if (all.size() > n) {
+            all.resize(n);
+        }
+        return all;
+    }
+
+private:
+    std::unordered_map<std::string, PathCount> counts_;
+    int64_t failed_ = 0;
+};

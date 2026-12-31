@@ -1,0 +1,34 @@
+import std;
+import log;
+
+std::io_result<log::Summary> read_log(std::string_view path) {
+    std::buffered_reader in{try std::file::open(path)};
+    log::Summary summary;
+    std::string line;
+    for (int32_t number = 1; try in.read_line(line); number += 1) {
+        std::expected<log::Request, log::ParseError> request = log::parse_request(line);
+        if (request) {
+            summary.add(*request);
+        } else {
+            std::println(std::stderr, "{}:{}: skipped: {}", path, number, line);
+        }
+    }
+    return summary;
+}
+
+int32_t main(int32_t argc, const char** argv) {
+    if (argc != 2) {
+        std::println(std::stderr, "usage: logstat FILE");
+        return 2;
+    }
+    std::io_result<log::Summary> summary = read_log(argv[1]);
+    if (!summary) {
+        std::println(std::stderr, "error: {}", summary.error());
+        return 1;
+    }
+    for (const log::PathCount& count : summary->top(3)) {
+        std::println("{:>4} {:>8}  {}", count.requests, count.bytes, count.path);
+    }
+    std::println("{} failed", summary->failed());
+    return 0;
+}

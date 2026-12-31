@@ -151,6 +151,8 @@ build/bin/kernc examples/words.kn -o words && ./words README.md
 
 On Linux, get LLVM 23 from [apt.llvm.org](https://apt.llvm.org) and add `-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm`; [.github/workflows/ci.yml](.github/workflows/ci.yml) has every step.
 
+Then look at [examples/logstat](examples/logstat/), a small program of two modules that reads a log and counts; the [tutorial](docs/tutorial.md) (in Chinese) writes it step by step.
+
 ## How the compiler works
 
 ```mermaid
@@ -183,6 +185,7 @@ flowchart TB
 | [`lib/std/`](lib/std/) | The standard library, in Kern |
 | [`test/`](test/) | The tests, about 600 files, run with LLVM's `lit` |
 | [`ports/`](ports/) | The ported libraries |
+| [`docs/tutorial.md`](docs/tutorial.md) | A tutorial for people who know some C++ (in Chinese); its program is [`examples/logstat/`](examples/logstat/) |
 | [`docs/spec.md`](docs/spec.md) | The language and the reasons for its rules (Chinese) |
 | [`docs/audit/`](docs/audit/) | The comparison with the C++ standard, clause by clause (Chinese) |
 | [`docs/development.md`](docs/development.md) | Building, testing, the source tree (Chinese) |

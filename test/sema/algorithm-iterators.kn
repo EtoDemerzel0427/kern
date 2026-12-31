@@ -1,0 +1,25 @@
+// An algorithm called as C++ calls it, with two iterators: what is said ends
+// with how Kern has it.
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+import std;
+
+struct Table { std::vector<int32_t> rows; };
+
+int32_t main() {
+    std::vector<int32_t> v = {3, 1, 2};
+    Table t{v};
+    // CHECK: :[[#@LINE+2]]:5: error: cannot call 'std::sort'
+    // CHECK: :[[#@LINE+1]]:15: note: the algorithms of Kern take the range itself, not two iterators; write 'v' for these two arguments
+    std::sort(v.begin(), v.end());
+    // CHECK: :[[#@LINE+2]]:5: error: 'reverse' takes 1 argument, but 2 were given
+    // CHECK: note: the algorithms of Kern take the range itself, not two iterators; write 't.rows' for these two arguments
+    std::reverse(t.rows.begin(), t.rows.end());
+    // CHECK: error: cannot call 'std::find'
+    // CHECK: note: the algorithms of Kern take the range itself
+    std::find(v.begin(), v.end(), 3);
+    // Not of the same range: nothing to say about it.
+    // CHECK: error: cannot call 'std::sort'
+    // CHECK-NOT: the range itself
+    std::sort(v.begin(), t.rows.end());
+    return 0;
+}

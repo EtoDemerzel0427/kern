@@ -1,0 +1,42 @@
+import std;
+
+export struct Request {
+    std::string path;
+    int32_t status;
+    int64_t bytes;
+};
+
+export enum class ParseError { missing_field, bad_number };
+
+/// Takes the text up to the next space off the front of rest.
+constexpr std::expected<std::string_view, ParseError> next_field(std::string_view& rest) {
+    size_t end = rest.find(' ').value_or(rest.size());
+    if (end == 0) {
+        return std::unexpected(ParseError::missing_field);
+    }
+    std::string_view field = rest.substr(0, end);
+    rest.remove_prefix(std::min(end + 1, rest.size()));
+    return field;
+}
+
+constexpr std::expected<int64_t, ParseError> parse_number(std::string_view text) {
+    int64_t value = 0;
+    const char* end = text.data() + text.size();
+    std::from_chars_result result = std::from_chars(text.data(), end, value);
+    if (!result || result.ptr != end) {
+        return std::unexpected(ParseError::bad_number);
+    }
+    return value;
+}
+
+export constexpr std::expected<Request, ParseError> parse_request(std::string_view line) {
+    try next_field(line);  // the method
+    std::string_view path = try next_field(line);
+    int64_t status = try parse_number(try next_field(line));
+    int64_t bytes = try parse_number(try next_field(line));
+    return Request{std::string{path}, int32_t(status), bytes};
+}
+
+static_assert(parse_request("GET /a.html 200 5120")->bytes == 5120);
+static_assert(parse_request("GET /a.html 200").error() == ParseError::missing_field);
+static_assert(parse_request("GET /a.html ok 5120").error() == ParseError::bad_number);
