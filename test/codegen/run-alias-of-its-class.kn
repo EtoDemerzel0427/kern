@@ -1,0 +1,42 @@
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s
+
+// An alias names a class whose members are declared with the alias.
+// Naming a class behind a pointer or in the type of a function does not
+// look inside it.
+
+import std;
+
+using Make = Shape*(*)(int32_t n);
+using Visit = int32_t(Shape);
+
+struct Entry {
+    Make make = nullptr;
+};
+
+class Shape {
+public:
+    static void add(Make m) { entry.make = m; }
+    static Shape* create(int32_t n);
+    int32_t visit(Visit* f) const { return f(*this); }
+
+    static constinit Entry entry{};
+    int32_t sides = 0;
+};
+
+constinit Shape only{};
+
+Shape* Shape::create(int32_t n) {
+    only.sides = n;
+    return &only;
+}
+
+int32_t twice(Shape s) { return s.sides * 2; }
+
+int32_t main() {
+    Shape::add(&Shape::create);
+    Shape* s = Shape::entry.make(4);
+    std::print("{} {}\n", s->sides, s->visit(&twice));
+    // CHECK: 4 8
+    return 0;
+}

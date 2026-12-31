@@ -938,8 +938,11 @@ QualType Sema::resolveType(const TypeRepr *T, bool AllowAuto,
   QualType Result = resolveTypeOnly(T, AllowAuto);
   // "S{}", "S(x)" in an expression: S is complete first. One made from a
   // template may only be named, as an argument or behind a pointer; what
-  // creates an object of it asks (requireComplete).
-  if (Result && (Unevaluated || Body) && Result->isRecord() &&
+  // creates an object of it asks (requireComplete). An alias only names
+  // it too: the members of S may be declared with the alias.
+  bool InExpression =
+      Unevaluated || (Body && !llvm::isa_and_nonnull<AliasDecl>(Resolving));
+  if (InExpression && Result && Result->isRecord() &&
       Result->getRecordDecl()->isMade())
     requireComplete(Result, nullptr);
   if (!Result || !Result->isFunction())

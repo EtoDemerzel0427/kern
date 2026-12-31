@@ -1141,7 +1141,8 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
   // A function made from a template belongs to no module in particular:
   // every module that uses one has a copy, and the linker keeps one
   // (spec §8.1).
-  if (F->isMadeByUsers() && (F->getBody() || F->isSynthesized()))
+  if (F->isMadeByUsers() &&
+      (F->getBody() || F->isSynthesized() || F->isClosureConversion()))
     Fn->setLinkage(llvm::Function::LinkOnceODRLinkage);
   if (F->isNoreturn()) {
     // std::panic and the like. Cold: the code that leads to a call is

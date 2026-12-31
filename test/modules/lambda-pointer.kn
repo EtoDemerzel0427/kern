@@ -1,0 +1,7 @@
+// A lambda in a function template, turned into a function pointer: two
+// modules that use the same instantiation both have the function the
+// pointer points to, and the linker keeps one (spec §8.1).
+
+// RUN: %kernc %S/Inputs/lambda-pointer -o %t
+// RUN: %t | FileCheck %s
+// CHECK: 2 3

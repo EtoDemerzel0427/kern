@@ -1,0 +1,9 @@
+using Fn = int32_t(*)(int32_t);
+
+export template <typename T>
+int32_t apply(T x) {
+    Fn f = [](int32_t v) { return v + int32_t(sizeof(T)); };
+    return f(int32_t(x));
+}
+
+export int32_t first() { return apply(int8_t(1)); }
