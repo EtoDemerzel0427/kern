@@ -58,9 +58,57 @@ Three C++ libraries have been ported, and checked against the originals:
 | [Box2D 2.4](ports/box2d/) | The simulation gives the same bits |
 | [tinyxml2](ports/tinyxml2/) | All 517 of its checks pass |
 
-Their speed is close to what clang makes of the C++; each port's README has the numbers.
+## Numbers
 
-Compiling the LevelDB library from scratch took 0.41 s of CPU time at `-O0` and 2.3 s at `-O2`; clang took 6.1 s and 7.4 s for the C++ (Apple M2 Pro). Most of that comes from having no headers: the standard library is read once, not once per file.
+Measured on an Apple M2 Pro. Kern and clang use the same LLVM 23, both at `-O2` unless a row says otherwise. Smaller is better everywhere. The numbers are from the development of each part, not from one run on one day.
+
+**The ported libraries.** Kern's bounds checks and assertions are on.
+
+| | Kern | clang |
+|---|---|---|
+| LevelDB, random read | 0.73 µs | 0.77 µs |
+| LevelDB, random seek | 0.92 µs | 0.95 µs |
+| LevelDB, sequential read, per entry | 0.056 µs | 0.049 µs |
+| Box2D, pyramid of 40 rows, 600 steps | 0.809 s | 0.807 s |
+| Box2D, falling shapes | 1.103 s | 1.057 s |
+| tinyxml2, parse 145 KB | 0.40 ms | 0.42 ms |
+
+LevelDB in C++ is built with `NDEBUG`, so without its assertions; with them its sequential read takes 0.059 µs. All rows, and GCC for the last two libraries, are in the README of each port.
+
+**The standard library**
+
+| | Kern | libc++ |
+|---|---|---|
+| `unordered_map`/`unordered_set`: find among 100,000 integers | 2.3 ns | 8.8 ns |
+| The same, insert | 15.3 ns | 38.9 ns |
+| `flat_map`: find among 100,000 | 23 ns | 40 ns |
+| `std::sort`, 1,000,000 random integers | 31 ms | 60 ms |
+| `println("{}", i)` to a file, 10,000,000 times | 0.35 s | 0.60 s |
+| Reading a file of 3,000,000 lines, one by one | 0.07 s | 0.13 s |
+| `deque`, random index (Kern checks it, libc++ does not) | 1.2 ns | 1.0 ns |
+| `std::stable_sort`, 1,000,000 integers | 12 ms | 4.4 ms |
+
+The hash table is faster mostly because it is a different one: open addressing, so inserting can move elements and pointers to them do not stay valid. The last two rows are where Kern is slower. [docs/spec.md](docs/spec.md) §4.5 has the full tables, with libstdc++.
+
+**Compiling**
+
+| | Kern | clang |
+|---|---|---|
+| Hello world with `println`, `-O0` | 0.08 s | 0.39 s |
+| The LevelDB library from scratch, `-O0`, CPU time | 0.41 s | 6.1 s |
+| The same at `-O2` | 2.3 s | 7.4 s |
+| The same after an edit to one file, `-O0` / `-O2` | 0.25 / 0.58 s | |
+
+Most of the difference comes from having no headers: a module is read once, not once per file. The first row has the standard library in Kern's cache; without it, it takes 0.19 s.
+
+**Size of the program**, stripped, unused code removed
+
+| | Kern | clang, libc++ shared | clang, libc++ static |
+|---|---|---|---|
+| Hello world with `println` | 101 KB | 121 KB | 679 KB |
+| LevelDB with a test program | 456 KB | 239 KB | 691 KB |
+
+A Kern program contains the parts of the standard library it uses. With a shared libc++ they are in the system's file and not counted, so the static column is the closer comparison.
 
 ## Try it
 
