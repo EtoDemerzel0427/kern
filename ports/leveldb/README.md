@@ -6,7 +6,7 @@
 |---|---|
 | `leveldb/*.kn` | `include/leveldb`、`util`、`table`、`db`、`helpers/memenv` 里的头文件和 `.cc`，合成一个，文件开头写着是哪几个 |
 | `leveldb/crc32c/crc32c.kn` | `util/crc32c.h`、`util/crc32c.cc`，单独一个子模块，对应原来的命名空间 `crc32c` |
-| `leveldb/posix.kn` | 新写的：用到的系统调用、结构体和常量，按 macOS 的头文件 |
+| `leveldb/posix.kn` | 新写的：用到的系统调用、结构体和常量，按 macOS 和 Linux 的头文件 |
 | `tests/*.kn` | 同名的 `*_test.cc`；`testing.kn` 代替 `testutil.h` 和 googletest |
 | `scenario.kn`、`scenario.cc` | 新写的：同一段程序的 Kern 版和 C++ 版，用来对照 |
 | `expected.txt` | `scenario.cc` 链接原来的库，得到的输出 |

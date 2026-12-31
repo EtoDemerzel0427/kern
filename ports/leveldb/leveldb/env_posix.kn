@@ -574,7 +574,7 @@ class PosixEnv : public Env {
       const DirectoryEntry* entry = readdir(dir);
       if (entry == nullptr) break;
       result->push_back(
-          std::string{entry->d_name.data(), size_t(entry->d_namlen)});
+          std::string{std::string_view{entry->d_name.data()}});
     }
     closedir(dir);
     return Status::OK();
