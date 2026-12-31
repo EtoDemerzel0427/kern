@@ -1,0 +1,199 @@
+// RUN: %kernc -O0 %s -o %t.O0 && %t.O0 | FileCheck %s
+// RUN: %kernc -O2 %s -o %t.O2 && %t.O2 | FileCheck %s
+
+// std::sort and std::nth_element on every type of number and on small
+// structs, for all sizes to 70 (the sorting networks, the merge from both
+// ends and the first partitions) and a few larger ones, in several shapes.
+// The result has to be in order and have the elements that were there.
+import std;
+
+constinit uint64_t state = 88172645463325252;
+
+uint64_t next() {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
+}
+
+struct Item {
+    int32_t key;
+    uint32_t id;
+};
+
+/// The value of element i of n: random, few values, in order, in reverse,
+/// in order but for a few, and rising then falling.
+template <typename T>
+T make(size_t shape, size_t i, size_t n) {
+    uint64_t x = 0;
+    if (shape == 0) {
+        x = next() >> 7;
+    } else if (shape == 1) {
+        x = next() % 3;
+    } else if (shape == 2) {
+        x = uint64_t(i);
+    } else if (shape == 3) {
+        x = uint64_t(n - i);
+    } else if (shape == 4) {
+        x = next() % 16 == 0 ? next() % 1000 : uint64_t(i);
+    } else {
+        x = uint64_t(i < n / 2 ? i : n - i);
+    }
+    if constexpr (std::is_same_v<T, float> || std::is_same_v<T, double>) {
+        // Some below zero, and both zeros.
+        return T(int64_t(x) - 2) * T(next() % 2 == 0 ? 0.5 : -0.5);
+    } else {
+        return T(x);
+    }
+}
+
+/// A sum that does not depend on the order; for each value its own bits.
+template <typename T>
+uint64_t mix(const std::vector<T>& v) {
+    uint64_t sum = 0;
+    for (T x : v) {
+        uint64_t bits = 0;
+        if constexpr (std::is_same_v<T, float>) {
+            bits = std::bit_cast<uint32_t>(x);
+        } else if constexpr (std::is_same_v<T, double>) {
+            bits = std::bit_cast<uint64_t>(x);
+        } else {
+            bits = uint64_t(x);
+        }
+        bits = (bits ^ bits >> 31) * 0x9e3779b97f4a7c15;
+        sum += bits ^ bits >> 29;
+    }
+    return sum;
+}
+
+template <typename T>
+void check_size(size_t n) {
+    for (size_t shape = 0; shape < 6; ++shape) {
+        std::vector<T> source;
+        for (size_t i = 0; i < n; ++i) {
+            source.push_back(make<T>(shape, i, n));
+        }
+        uint64_t before = mix(source);
+        std::vector<T> up = source;
+        std::sort(up);
+        std::assert(std::is_sorted(up) && mix(up) == before);
+        std::vector<T> down = source;
+        std::sort(down, std::greater{});
+        std::assert(std::is_sorted(down, std::greater{}) && mix(down) == before);
+        std::vector<T> own = source;
+        std::sort(own, [](T a, T b) { return b < a; });
+        std::assert(own == down && mix(own) == before);
+        if (n > 0) {
+            size_t k = size_t(next()) % n;
+            std::nth_element(source, source.begin() + ptrdiff_t(k));
+            std::assert(source[k] == up[k] && mix(source) == before);
+        }
+    }
+}
+
+template <typename T>
+void check(std::string_view name) {
+    for (size_t n = 0; n <= 70; ++n) {
+        check_size<T>(n);
+    }
+    for (size_t n : std::array<size_t, 4>{128, 129, 1000, 3000}) {
+        check_size<T>(n);
+    }
+    std::println("{}", name);
+}
+
+void check_items() {
+    for (size_t n : std::array<size_t, 6>{5, 23, 24, 100, 1000, 5000}) {
+        for (size_t shape = 0; shape < 6; ++shape) {
+            std::vector<Item> v;
+            for (size_t i = 0; i < n; ++i) {
+                v.push_back(Item{make<int32_t>(shape, i, n), uint32_t(i)});
+            }
+            std::vector<Item> w = v;
+            std::sort(v, [](const Item& a, const Item& b) { return a.key < b.key; });
+            std::sort(w, std::less{}, [](const Item& x) { return x.key; });
+            std::vector<uint32_t> ids;
+            for (size_t i = 0; i < n; ++i) {
+                std::assert(i == 0 || v[i - 1].key <= v[i].key);
+                std::assert(v[i].key == w[i].key);
+                ids.push_back(v[i].id);
+            }
+            std::sort(ids);
+            for (size_t i = 0; i < n; ++i) {
+                std::assert(ids[i] == uint32_t(i));
+            }
+        }
+    }
+    std::println("items");
+}
+
+/// Comparisons that are no order: the elements are all still there.
+void check_no_order() {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    for (size_t n : std::array<size_t, 7>{2, 9, 17, 18, 32, 33, 2000}) {
+        std::vector<double> v;
+        std::vector<int32_t> w;
+        std::vector<Item> items;
+        for (size_t i = 0; i < n; ++i) {
+            v.push_back(next() % 3 == 0 ? nan : double(next() % 100));
+            w.push_back(int32_t(next() % 100));
+            items.push_back(Item{int32_t(next() % 100), uint32_t(i)});
+        }
+        uint64_t before = mix(v);
+        std::vector<double> down = v;
+        std::sort(v);
+        std::sort(down, std::greater{});
+        std::assert(mix(v) == before && mix(down) == before);
+        uint64_t before_w = mix(w);
+        std::sort(w, [](int32_t a, int32_t b) { return a <= b; });
+        std::assert(mix(w) == before_w);
+        std::sort(w, [](int32_t a, int32_t b) { return (a * 7 + b * 5) % 3 == 0; });
+        std::assert(mix(w) == before_w);
+        std::sort(items, [](const Item& a, const Item& b) { return a.key <= b.key; });
+        uint64_t ids = 0;
+        for (const Item& x : items) {
+            ids += uint64_t(x.id);
+        }
+        std::assert(ids == uint64_t(n * (n - 1) / 2));
+    }
+    std::println("no order");
+}
+
+constexpr bool in_constant() {
+    std::vector<int32_t> v;
+    std::vector<double> d;
+    for (int32_t i = 0; i < 100; ++i) {
+        v.push_back(i * 7919 % 211 - 100);
+        d.push_back(double(i * 7919 % 211 - 100) / 4.0);
+    }
+    std::sort(v);
+    std::sort(d, std::greater{});
+    return std::is_sorted(v) && std::is_sorted(d, std::greater{});
+}
+static_assert(in_constant());
+
+int32_t main() {
+    // CHECK: int8
+    check<int8_t>("int8");
+    // CHECK-NEXT: uint8
+    check<uint8_t>("uint8");
+    // CHECK-NEXT: int16
+    check<int16_t>("int16");
+    // CHECK-NEXT: int32
+    check<int32_t>("int32");
+    // CHECK-NEXT: uint32
+    check<uint32_t>("uint32");
+    // CHECK-NEXT: int64
+    check<int64_t>("int64");
+    // CHECK-NEXT: uint64
+    check<uint64_t>("uint64");
+    // CHECK-NEXT: float
+    check<float>("float");
+    // CHECK-NEXT: double
+    check<double>("double");
+    // CHECK-NEXT: items
+    check_items();
+    // CHECK-NEXT: no order
+    check_no_order();
+    return 0;
+}

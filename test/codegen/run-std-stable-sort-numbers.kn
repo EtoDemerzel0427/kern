@@ -1,0 +1,159 @@
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+// std::stable_sort goes by the bytes of the key when it is a number in its
+// own order. A comparison written as a lambda still merges, so the two are
+// checked against each other, for every type of number, in both orders and
+// at sizes around where the radix sort begins.
+import std;
+
+constinit uint64_t state = 88172645463325252;
+
+uint64_t next() {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
+}
+
+template <typename K>
+struct Item {
+    K key;
+    uint32_t id;
+};
+
+/// A random key: from all of K, or from a few values around zero.
+template <typename K>
+K make(bool few) {
+    if constexpr (std::is_same_v<K, float> || std::is_same_v<K, double>) {
+        constexpr K infinity = std::numeric_limits<K>::infinity();
+        std::array<K, 8> special = {K(0.0), K(-0.0), K(1.5), K(-1.5), infinity, -infinity,
+                                    std::numeric_limits<K>::denorm_min(),
+                                    std::numeric_limits<K>::lowest()};
+        if (few) {
+            return special[size_t(next() % 8)];
+        }
+        if constexpr (sizeof(K) == 4) {
+            float x = std::bit_cast<float>(uint32_t(next() >> 32));
+            return x == x ? x : 0.0f;
+        } else {
+            double x = std::bit_cast<double>(next());
+            return x == x ? x : 0.0;
+        }
+    } else {
+        return few ? K(K(next() % 5) - K(2)) : K(next() >> 7);
+    }
+}
+
+template <typename K>
+void check(std::string_view name) {
+    size_t sorts = 0;
+    for (size_t n : std::array<size_t, 9>{0, 1, 47, 48, 95, 96, 161, 1000, 5000}) {
+        for (bool few : std::array<bool, 2>{false, true}) {
+            std::vector<Item<K>> items;
+            std::vector<K> keys;
+            for (size_t i = 0; i < n; ++i) {
+                K k = make<K>(few);
+                items.push_back(Item<K>{k, uint32_t(i)});
+                keys.push_back(k);
+            }
+            auto key = [](const Item<K>& x) { return x.key; };
+            std::vector<Item<K>> up = items;
+            std::vector<Item<K>> up_merged = items;
+            std::stable_sort(up, std::less{}, key);
+            std::stable_sort(up_merged, [](K a, K b) { return a < b; }, key);
+            std::vector<Item<K>> down = items;
+            std::vector<Item<K>> down_merged = items;
+            std::stable_sort(down, std::greater{}, key);
+            std::stable_sort(down_merged, [](K a, K b) { return a > b; }, key);
+            for (size_t i = 0; i < n; ++i) {
+                std::assert(up[i].id == up_merged[i].id);
+                std::assert(up[i].key == up_merged[i].key);
+                std::assert(down[i].id == down_merged[i].id);
+            }
+            // Plain numbers, in a vector and in a deque; and sorted ones.
+            std::deque<K> queue;
+            queue.insert_range(queue.end(), keys);
+            std::stable_sort(keys);
+            std::stable_sort(queue);
+            for (size_t i = 0; i < n; ++i) {
+                std::assert(keys[i] == up[i].key && queue[i] == up[i].key);
+            }
+            std::stable_sort(keys);
+            std::assert(std::is_sorted(keys));
+            sorts += 7;
+        }
+    }
+    std::println("{}: {} sorts", name, sorts);
+}
+
+/// In a constant too.
+constexpr bool in_constant() {
+    std::vector<int32_t> v;
+    for (int32_t i = 0; i < 200; ++i) {
+        v.push_back(i * 7919 % 211 - 100);
+    }
+    std::stable_sort(v);
+    return std::is_sorted(v) && v.size() == 200;
+}
+static_assert(in_constant());
+
+int32_t main() {
+    // CHECK: int8: 126 sorts
+    check<int8_t>("int8");
+    // CHECK-NEXT: uint8: 126 sorts
+    check<uint8_t>("uint8");
+    // CHECK-NEXT: int16: 126 sorts
+    check<int16_t>("int16");
+    // CHECK-NEXT: uint16: 126 sorts
+    check<uint16_t>("uint16");
+    // CHECK-NEXT: int32: 126 sorts
+    check<int32_t>("int32");
+    // CHECK-NEXT: uint32: 126 sorts
+    check<uint32_t>("uint32");
+    // CHECK-NEXT: int64: 126 sorts
+    check<int64_t>("int64");
+    // CHECK-NEXT: uint64: 126 sorts
+    check<uint64_t>("uint64");
+    // CHECK-NEXT: float: 126 sorts
+    check<float>("float");
+    // CHECK-NEXT: double: 126 sorts
+    check<double>("double");
+
+    // With NaN there is no order, and still nothing is lost.
+    std::vector<double> odd;
+    for (size_t i = 0; i < 1000; ++i) {
+        odd.push_back(i % 3 == 0 ? std::numeric_limits<double>::quiet_NaN() : double(i));
+    }
+    std::stable_sort(odd);
+    size_t nans = 0;
+    double sum = 0.0;
+    for (double x : odd) {
+        if (x == x) {
+            sum += x;
+        } else {
+            ++nans;
+        }
+    }
+    // CHECK-NEXT: 334 NaN, 332667
+    std::println("{} NaN, {}", nans, sum);
+
+    std::vector<char> text;
+    for (char c : std::string_view{"the quick brown fox jumps over the lazy dog and then the dog"}) {
+        text.push_back(c);
+    }
+    std::stable_sort(text, std::greater{});
+    // CHECK-NEXT: zyxwvuuttttsrrqpooooonnnmlkjihhhhggfeeeeedddcbaa
+    std::println("{}", std::string_view{text.data(), 48});
+
+    // Every char, against the order of <.
+    std::vector<char> all;
+    for (uint32_t i = 0; i < 256; ++i) {
+        all.push_back(char(uint8_t(i * 167 % 256)));
+    }
+    std::vector<char> merged = all;
+    std::stable_sort(all);
+    std::stable_sort(merged, [](char a, char b) { return a < b; });
+    // CHECK-NEXT: chars: true
+    std::println("chars: {}", all == merged);
+    return 0;
+}

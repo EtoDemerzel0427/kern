@@ -188,7 +188,7 @@ constexpr void sort_keys_and_values(KS& keys, VS& values, const C& comp) {
         for (size_t k = n; k > 1; k /= 2) {
             ++bad_allowed;
         }
-        pdqsort_<true>(order.data(), order.data() + n, before, bad_allowed, true);
+        pdqsort_<true, false>(order.data(), order.data() + n, before, bad_allowed, true);
     } else {
         std::sort(order, [&comp](const placed_key<typename KS::value_type>& a, const placed_key<typename KS::value_type>& b) -> bool {
             return comp(a.key, b.key) || (!comp(b.key, a.key) && a.place < b.place);

@@ -62,33 +62,48 @@ Three C++ libraries have been ported, and checked against the originals:
 
 Measured on an Apple M2 Pro. Kern and clang use the same LLVM 23, both at `-O2` unless a row says otherwise. Smaller is better everywhere. The numbers are from the development of each part, not from one run on one day.
 
-**The ported libraries.** Kern's bounds checks and assertions are on.
+Kern always checks indexes and assertions; there is no switch to turn that off. C++ usually runs without checks, so it is measured both ways: *checked* is with libc++'s hardened mode and, for LevelDB, its assertions; *unchecked* is a plain release build.
+
+**LevelDB**, microseconds for each operation
+
+| | Kern | C++ checked | C++ unchecked |
+|---|---|---|---|
+| Random read | 0.74 | 0.79 | 0.77 |
+| Random seek | 0.93 | 0.96 | 0.95 |
+| Sequential read, per entry | 0.057 | 0.059 | 0.048 |
+| Backward read, per entry | 0.141 | 0.144 | 0.131 |
+| Random write | 3.25 | 3.40 | 3.33 |
+
+Writing waits for the disk and varies by 10% or more from run to run.
+
+**Box2D and tinyxml2**
 
 | | Kern | clang |
 |---|---|---|
-| LevelDB, random read | 0.73 µs | 0.77 µs |
-| LevelDB, random seek | 0.92 µs | 0.95 µs |
-| LevelDB, sequential read, per entry | 0.056 µs | 0.049 µs |
 | Box2D, pyramid of 40 rows, 600 steps | 0.809 s | 0.807 s |
 | Box2D, falling shapes | 1.103 s | 1.057 s |
 | tinyxml2, parse 145 KB | 0.40 ms | 0.42 ms |
 
-LevelDB in C++ is built with `NDEBUG`, so without its assertions; with them its sequential read takes 0.059 µs. All rows, and GCC for the last two libraries, are in the README of each port.
+The libraries' own assertions are off on both sides. The C++ uses plain arrays and pointers, which the hardened mode does not check, so there is one column for it. All rows, and GCC, are in the README of each port.
 
-**The standard library**
+**The standard library**, against libc++
 
-| | Kern | libc++ |
-|---|---|---|
-| `unordered_map`/`unordered_set`: find among 100,000 integers | 2.3 ns | 8.8 ns |
-| The same, insert | 15.3 ns | 38.9 ns |
-| `flat_map`: find among 100,000 | 23 ns | 40 ns |
-| `std::sort`, 1,000,000 random integers | 31 ms | 60 ms |
-| `println("{}", i)` to a file, 10,000,000 times | 0.35 s | 0.60 s |
-| Reading a file of 3,000,000 lines, one by one | 0.07 s | 0.13 s |
-| `deque`, random index (Kern checks it, libc++ does not) | 1.2 ns | 1.0 ns |
-| `std::stable_sort`, 1,000,000 integers | 12 ms | 4.4 ms |
+| | Kern | libc++ checked | libc++ unchecked |
+|---|---|---|---|
+| `unordered_map`, find among 100,000 integers | 4.8 ns | 9.5 ns | 9.4 ns |
+| `unordered_map`, insert 100,000, each | 12.9 ns | 45.9 ns | 46.5 ns |
+| `flat_map`, find among 100,000 | 24 ns | 41 ns | 41 ns |
+| `std::sort`, 1,000,000 random `int32_t` | 15 ms | 19 ms | 19 ms |
+| `std::sort`, 1,000,000 structs by an `int32_t` field | 19 ms | 52 ms | 50 ms |
+| `std::sort`, 100,000 strings | 12.5 ms | 11.9 ms | 11.9 ms |
+| `std::stable_sort`, 1,000,000 random `int32_t` | 3.1 ms | 12.1 ms | 12.1 ms |
+| `std::stable_sort`, 1,000,000 structs by an `int32_t` field | 3.9 ms | 47.7 ms | 48.1 ms |
+| `vector`, random index | 0.46 ns | 0.46 ns | 0.45 ns |
+| `deque`, random index | 0.54 ns | 0.54 ns | 0.49 ns |
+| `println("{}", i)` to a file, each | 32 ns | 56 ns | 56 ns |
+| Reading a file line by line, each line | 15 ns | 38 ns | 38 ns |
 
-The hash table is faster mostly because it is a different one: open addressing, so inserting can move elements and pointers to them do not stay valid. The last two rows are where Kern is slower. [docs/spec.md](docs/spec.md) §4.5 has the full tables, with libstdc++.
+[bench/std/run.py](bench/std/run.py) measures this table. The hash table is a different one, with open addressing: inserting can move elements, so pointers to them do not stay valid. `stable_sort` sorts by the bytes of the key when the key is a number; libc++ does that only when the elements themselves are numbers.
 
 **Compiling**
 

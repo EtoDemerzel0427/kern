@@ -1179,14 +1179,12 @@ std::priority_queue<int32_t, std::vector<int32_t>, std::greater> smallest;
   | 随机下标读（Kern 检查，libc++ 不检查） | 1.2 ns | 1.0 ns |
   | 拷贝 100 万个 | 0.11 ms | 0.42 ms |
   | 在第 10 万个的位置插入一个 | 7.6 µs | 7.3 µs |
-  | `std::sort` 100 万个随机数 | 31 ms | 60 ms |
   | `queue`，放一个取一个 | 1.0 ns | 1.7 ns |
   | `priority_queue<uint32_t>` 放 100 万个，每个 | 8.9 ns | 9.0 ns |
   | 再全部取出，每个 | 48 ns | 53 ns |
   | `make_heap` 加 `sort_heap`，10 万个 `string` | 15.0 ms | 13.8 ms |
-  | `std::stable_sort` 100 万个 `int32_t` | 12 ms | 4.4 ms |
 
-  随机下标读慢约 15%，多了一次边界检查。最后两行也比 libc++ 慢：`string` 的一行慢约 9%，原因没有细查；`stable_sort` 是因为 libc++ 对整数用基数排序（下面一节）。
+  随机下标读慢约 15%，多了一次边界检查。最后一行也比 libc++ 慢约 9%，原因没有细查。排序的速度见下面一节。
 - 测试：`test/audit/lib-queues.kn`（和 clang 对照）、`test/codegen/run-std-deque-edits.kn`（随机改 1.5 万轮，加上 6 万次队列操作，结果和 libc++ 相同）、`test/codegen/run-std-deque-checks.kn`。
 
 #### 算法（M7）
@@ -1236,12 +1234,13 @@ v.erase(end, v.end());
 - **条件写在 `requires` 上**，不满足时在调用的地方报错，并说明是哪一条：对 `const vector` 排序是 "cannot assign to a const object"，元素没有 `<` 是 "'a < b' is not valid"，比较函数只收一个参数是 "'operator()' takes 1 argument, but 2 were given"。`std::less` 本身也有约束，和 `std::ranges::less` 一样。C++ 的 `std::sort(v.begin(), v.end())` 没有约束，错误报在 libstdc++ 内部几十行深的地方；`std::ranges::sort` 和这里一样。所有算法都有这样的约束。
 - 除了 `fold_left`、`copy` 和不看元素的值的那些（`fill`、`generate`、`iota`、`reverse`、`rotate`、`swap_ranges`），都接受投影，看两段的接受两个。`equal` 可以带比较和两个投影，两边都知道元素个数而且不相等时，一个也不比。
 - **给出迭代器的算法**（`find`、`min_element`、`lower_bound`、`remove_if`、`is_heap_until` 这些）接受有名字的容器，和 `span`、`string_view` 这样只是指着元素的临时对象（concept `std::borrowed_range`）：`std::find(s.substr(1), '=')` 可以。自己写的这种类要说明一下：`template <> constexpr bool std::enable_borrowed_range<View> = true;`。
-- **比较不是一个次序时**（写成 `<=`，或者用 `<` 比较有 NaN 的 `double`），`sort` 以后元素的顺序不定，但一个不少，也不会读写范围外面；C++ 里是 UB，libc++ 会死循环或者越界。前提是对同样两个元素每次回答一样；`sort` 用随机数来比较仍然可能越界，`stable_sort` 和堆的算法连这个也不怕。代价是分区的第一次扫描和插入排序多比较一次位置，随机的数据上量不出来，已经有序的数组慢约 10%（100 万个 `int32_t` 不到 0.1 ms）。
-- `sort` 是 pdqsort（pattern-defeating quicksort，Orson Peters），libc++ 的 `std::sort`、Rust 的 `sort_unstable`、Go 的 `sort.Sort` 都是它：三数取中（大于 128 个元素时九数取中）选枢轴；分区时发现这一段本来就有序，就用一次最多挪 8 步的插入排序收尾，所以有序和几乎有序的输入是 O(n)；枢轴等于这一段前面那个元素时，把所有和它相等的一次分到左边，k 种不同值的输入是 O(n log k)；分得很偏就打乱几个元素，偏了 log2(n) 次就改用堆排序，最坏 O(n log n)。用默认的 `std::less`、元素可平凡拷贝时，分区不在比较结果上分支（BlockQuicksort），随机顺序下不会有一半的分支预测失败，这一条和 libc++ 一样只对默认比较开：自定义的比较可能有副作用或者很贵，按块先比再换不划算。
+- **比较不是一个次序时**（写成 `<=`，或者用 `<` 比较有 NaN 的 `double`），`sort` 以后元素的顺序不定，但一个不少，也不会读写范围外面；C++ 里是 UB，libc++ 会死循环或者越界。前提是对同样两个元素每次回答一样；`sort` 用随机数来比较仍然可能越界，`stable_sort` 和堆的算法连这个也不怕。代价是分区的第一次扫描和插入排序多比较一次位置，量不出来。
+- `sort` 是 pdqsort（pattern-defeating quicksort，Orson Peters），libc++ 的 `std::sort`、Rust 的 `sort_unstable`、Go 的 `sort.Sort` 都是它：三数取中（大于 128 个元素时九数取中）选枢轴；分区时发现这一段本来就有序，就用一次最多挪 8 步的插入排序收尾，所以有序和几乎有序的输入是 O(n)；枢轴等于这一段前面那个元素时，把所有和它相等的一次分到左边，k 种不同值的输入是 O(n log k)；分得很偏就打乱几个元素，偏了 log2(n) 次就改用堆排序，最坏 O(n log n)。元素可平凡拷贝、不超过 16 字节时，分区不在比较结果上分支：每个元素固定搬一次，比较的结果只用来移动分界（Orson Peters 的 branchless Lomuto，Rust 的 `sort_unstable` 也用），随机顺序下不会有一半的分支预测失败；每个元素还是只比较一次，所以自定义的比较也这样做。32 个以内的数字（默认次序或 `std::greater`，没有投影）用排序网络加两头同时进行的归并，也没有这样的分支；`float`、`double` 这时先变成次序相同的整数，所以有 NaN 也不丢元素。别的类型 24 个以内用插入排序。整个范围已经有序或者整个倒序，开头数一遍就做完。
 - `stable_sort` 是归并排序，缓冲区和范围一样大（`std::allocate`），每层归并每个元素只搬一次，128 个以内的可平凡拷贝元素用插入排序。相等的元素保持原来的顺序。分配不到内存时程序停止；libstdc++ 这时退回 O(n log² n) 的原地归并。
+- **键是数字时 `stable_sort` 用基数排序**：投影得到的键是整数、`char`、`float` 或 `double`，比较是 `std::less` 或 `std::greater`，元素可平凡拷贝、不超过 16 字节。按键的每个字节把元素分到 256 组，从低到高，有几个字节就搬几遍，所有键都相同的字节跳过；已经有序时数一遍就返回。负数、浮点数先变成次序相同的无符号数，`-0.0` 和 `0.0` 算相等。元素少（`int32_t` 少于 96 个，`uint64_t` 少于 160 个）时仍然用插入排序或归并，因为计数的开销和元素个数无关。libc++ 只在元素本身是数字、没有投影时这样做；`std::stable_sort(people, std::less{}, [](const Person& p) { return p.age; })` 这种写法，Kern 也能用上。每个元素的投影会调用几次，次数和比较排序时不同。
 - `pop_heap` 先让空位一路降到底，每层只比较一次，再把末尾的元素从那里往上移（Floyd）：末尾的元素一般很小，照普通做法每层要比较两次。和 libc++ 一样。
 - `nth_element` 用 `sort` 的分区，每次只进一边，相等的元素一次分开，分得太偏时改用堆，最坏 O(n log n)；C++ 标准只要求平均 O(n)。`partial_sort` 要的个数不到总数的 1/32 时用堆，否则先 `nth_element` 再排前面那段。`partition` 对 16 字节以内的可平凡拷贝元素不在答案上分支。`rotate` 不分配内存；`stable_partition` 和 `inplace_merge` 要一块缓冲。
-- 量过（Apple M2 Pro，`-O2`，500 万个随机 `int32_t`）：`std::sort` 约 120 ms，libc++ 约 110 ms；元素是 8 字节的结构、自定义比较时两边都在 270–300 ms。`stable_sort` 排 `int32_t` 约 240 ms，libc++ 约 115 ms：libc++ 对默认比较的整数改用基数排序，Kern 没有做；结构加自定义比较时两边一样（约 270 ms）。原来的内省排序（libstdc++ 的做法）排 `int32_t` 要 300 ms，和照抄到 C++ 里的同一份代码一样快，慢在算法不在编译器，所以换成了 pdqsort。
+- 量过（Apple M2 Pro，`-O2`，100 万个随机的，`bench/std/run.py`）：`sort` 排 `int32_t` 15 ms，libc++ 19 ms；8 字节的结构、自定义比较，`sort` 19 ms，libc++ 50 ms。`stable_sort` 排 `int32_t` 3.1 ms，libc++ 12 ms；按一个 `int32_t` 字段排 8 字节的结构 3.9 ms，libc++ 48 ms；自定义比较时两边一样（约 45 ms）。
 - 新加的这些和 libc++ 比（`-O2`，100 万个随机 `int32_t`，毫秒，取 15 次里最快的）：
 
     | | Kern | libc++ |

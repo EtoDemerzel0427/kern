@@ -672,10 +672,12 @@ export template <typename R, typename F>
 //   - shuffles a few elements when a split is badly unbalanced, and after
 //     log2(n) such splits gives the part to heapsort, so the worst case
 //     is O(n log n);
-//   - for "std::less" on trivially copyable elements, partitions without
-//     branches on the comparison (Edelkamp and Weiss's BlockQuicksort), which
-//     a random order would otherwise mispredict half of the time.
-// Insertion sort for parts of fewer than 24 elements.
+//   - partitions elements that are cheap to move without branches on the
+//     comparison (partition_cyclic_), which a random order would mispredict
+//     half of the time.
+// Parts of up to 32 numbers go to sort_few_numbers_, others of fewer than
+// 24 elements to an insertion sort. A range that is in order, or in
+// reverse, is seen before all that.
 //
 // A comparison that is no order ("<=", or "<" on NaNs) leaves the elements
 // in some order, but none is lost and nothing outside of the range is
@@ -1004,122 +1006,66 @@ constexpr I partition_right_(I begin, I end, L& less, bool& already) {
     return pivot_pos;
 }
 
-/// Swaps the elements at the offsets the block partition found: num of
-/// them on each side.
-template <typename I>
-constexpr void swap_offsets_(I first, I last, const uint8_t* left, const uint8_t* right,
-                   size_t num, bool use_swaps) {
-    if (use_swaps) {
-        // As many on both sides: a rotation would leave one in place.
-        for (size_t i = 0; i < num; ++i) {
-            std::swap(*(first + ptrdiff_t(left[i])), *(last - ptrdiff_t(right[i])));
-        }
-        return;
+/// Moves the elements of [first, last) that `goes_left` is true for to the
+/// front and gives where the others begin. No branch depends on an answer:
+/// a hole goes through the range, and at each element x the first of the
+/// others goes into the hole, x where that was, and x's place is the new
+/// hole; if x goes left, the others now begin one further on (Orson
+/// Peters, "Branchless Lomuto Partitioning", 2023). goes_left may take a
+/// T&, as a comparison may.
+template <typename I, typename F>
+constexpr I partition_cyclic_(I first, I last, F goes_left) {
+    if (first == last) {
+        return first;
     }
-    if (num == 0) {
-        return;
+    auto held = *first;
+    I others = first;
+    I hole = first;
+    for (I cur = first + 1; cur != last; ++cur) {
+        auto x = *cur;
+        *hole = *others;
+        *others = x;
+        others += ptrdiff_t(goes_left(x));
+        hole = cur;
     }
-    // One rotation through all of them: two moves per pair instead of
-    // three.
-    I l = first + ptrdiff_t(left[0]);
-    I r = last - ptrdiff_t(right[0]);
-    auto held = std::move(*l);
-    *l = std::move(*r);
-    for (size_t i = 1; i < num; ++i) {
-        l = first + ptrdiff_t(left[i]);
-        *r = std::move(*l);
-        r = last - ptrdiff_t(right[i]);
-        *l = std::move(*r);
-    }
-    *r = std::move(held);
+    *hole = *others;
+    *others = held;
+    return others + ptrdiff_t(goes_left(held));
 }
 
-/// partition_right_ without a branch on the outcome of a comparison:
-/// blocks of 64 elements are compared first on each side, writing down
-/// the offsets of those on the wrong side, and then swapped in pairs.
+/// partition_right_ without a branch on the outcome of a comparison.
 template <typename I, typename L>
 constexpr I partition_right_branchless_(I begin, I end, L& less, bool& already) {
-    auto pivot = std::move(*begin);
-    I first = begin;
+    auto pivot = *begin;
+    // What is on its side already, so that sorted input is seen to be.
+    I first = begin + 1;
+    while (first != end && less(*first, pivot)) {
+        ++first;
+    }
     I last = end;
-    do {
-        ++first;
-    } while (first != end && less(*first, pivot));
-    if (first - 1 == begin) {
-        while (first < last) {
-            --last;
-            if (less(*last, pivot)) {
-                break;
-            }
-        }
-    } else {
-        do {
-            --last;
-        } while (!less(*last, pivot));
+    while (first != last && !less(*(last - 1), pivot)) {
+        --last;
     }
-    already = first >= last;
-    if (!already) {
-        std::swap(*first, *last);
-        ++first;
-        std::array<uint8_t, 64> left{};
-        std::array<uint8_t, 64> right{};
-        I left_base = first;
-        I right_base = last;
-        size_t num_l = 0;
-        size_t num_r = 0;
-        size_t start_l = 0;
-        size_t start_r = 0;
-        while (first < last) {
-            // Fill only the sides that have run out of offsets; at the
-            // end, what is left is split between them.
-            size_t unknown = size_t(last - first);
-            size_t left_split = num_l == 0 ? (num_r == 0 ? unknown / 2 : unknown) : 0;
-            size_t right_split = num_r == 0 ? unknown - left_split : 0;
-            size_t left_count = left_split >= 64 ? 64 : left_split;
-            size_t right_count = right_split >= 64 ? 64 : right_split;
-            for (size_t i = 0; i < left_count; ++i) {
-                left[num_l] = uint8_t(i);
-                num_l += size_t(!less(*first, pivot));
-                ++first;
-            }
-            for (size_t i = 0; i < right_count; ++i) {
-                right[num_r] = uint8_t(i + 1);
-                --last;
-                num_r += size_t(less(*last, pivot));
-            }
-            size_t num = num_l < num_r ? num_l : num_r;
-            swap_offsets_(left_base, right_base, left.data() + start_l,
-                          right.data() + start_r, num, num_l == num_r);
-            num_l -= num;
-            num_r -= num;
-            start_l += num;
-            start_r += num;
-            if (num_l == 0) {
-                start_l = 0;
-                left_base = first;
-            }
-            if (num_r == 0) {
-                start_r = 0;
-                right_base = last;
-            }
-        }
-        // What one side has left over goes to the far end of the other.
-        while (num_l > 0) {
-            --num_l;
-            --last;
-            std::swap(*(left_base + ptrdiff_t(left[start_l + num_l])), *last);
-            first = last;
-        }
-        while (num_r > 0) {
-            --num_r;
-            std::swap(*(right_base - ptrdiff_t(right[start_r + num_r])), *first);
-            ++first;
-            last = first;
-        }
-    }
-    I pivot_pos = first - 1;
-    *begin = std::move(*pivot_pos);
-    *pivot_pos = std::move(pivot);
+    already = first == last;
+    I others = partition_cyclic_(first, last, [&less, &pivot](auto& x) -> bool {
+        return less(x, pivot);
+    });
+    I pivot_pos = others - 1;
+    *begin = *pivot_pos;
+    *pivot_pos = pivot;
+    return pivot_pos;
+}
+
+/// partition_left_ in the same way.
+template <typename I, typename L>
+constexpr I partition_left_branchless_(I begin, I end, L& less) {
+    auto pivot = *begin;
+    I others = partition_cyclic_(begin + 1, end, [&less, &pivot](auto& x) -> bool {
+        return !less(pivot, x);
+    });
+    I pivot_pos = others - 1;
+    *begin = *pivot_pos;
+    *pivot_pos = pivot;
     return pivot_pos;
 }
 
@@ -1206,11 +1152,194 @@ constexpr void break_pattern_(I begin, I pivot_pos, I end) {
     }
 }
 
-template <bool Branchless, typename I, typename L>
+/// The unsigned number with the size of K whose order is that of K under C,
+/// less or greater.
+template <typename C, typename K>
+constexpr auto number_key_(K k) {
+    if constexpr (std::is_same_v<C, greater>) {
+        auto key = number_key_<less>(k);
+        return decltype(key)(~key);
+    } else if constexpr (std::is_same_v<K, float>) {
+        // Below zero a larger magnitude comes first, so all bits are
+        // flipped; above, the sign bit is set. -0.0 + 0.0 is 0.0, which
+        // it is equivalent to.
+        uint32_t bits = std::bit_cast<uint32_t>(k + 0.0f);
+        return bits >> 31 != 0 ? ~bits : bits | uint32_t(1) << 31;
+    } else if constexpr (std::is_same_v<K, double>) {
+        uint64_t bits = std::bit_cast<uint64_t>(k + 0.0);
+        return bits >> 63 != 0 ? ~bits : bits | uint64_t(1) << 63;
+    } else if constexpr (std::is_same_v<K, char>) {
+        return uint8_t(k);
+    } else if constexpr (signed_integral<K>) {
+        using U = std::make_unsigned_t<K>;
+        return U(U(k) ^ U(U(1) << (sizeof(K) * 8 - 1)));
+    } else {
+        return k;
+    }
+}
+
+/// The types that number_key_ takes.
+template <typename T>
+constexpr bool is_number_ = integral<T> || std::is_same_v<T, char> ||
+                            std::is_same_v<T, float> || std::is_same_v<T, double>;
+
+//===--- Few numbers ------------------------------------------------------===//
+//
+// Parts of up to 32 numbers are sorted without a branch on a comparison as
+// well: the first 9 or 13 of each half by a sorting network, a fixed list of
+// pairs to put in order, the rest of the half by insertion, and the halves
+// are merged from both ends at once (as in Rust's sort_unstable). Merging
+// so needs a real order, so floating-point numbers become integers with the
+// same order for the time, where NaN has a place too.
+
+/// A signed integer whose order is that of the floating-point number, with
+/// -0.0 before 0.0; other numbers as they are.
+template <typename T>
+constexpr auto ordered_bits_(T x) {
+    if constexpr (std::is_same_v<T, float>) {
+        int32_t bits = std::bit_cast<int32_t>(x);
+        return bits ^ int32_t(uint32_t(bits >> 31) >> 1);
+    } else if constexpr (std::is_same_v<T, double>) {
+        int64_t bits = std::bit_cast<int64_t>(x);
+        return bits ^ int64_t(uint64_t(bits >> 63) >> 1);
+    } else {
+        return x;
+    }
+}
+template <typename T, typename K>
+constexpr T from_ordered_bits_(K x) {
+    if constexpr (std::is_same_v<T, float>) {
+        return std::bit_cast<float>(x ^ int32_t(uint32_t(x >> 31) >> 1));
+    } else if constexpr (std::is_same_v<T, double>) {
+        return std::bit_cast<double>(x ^ int64_t(uint64_t(x >> 63) >> 1));
+    } else {
+        return x;
+    }
+}
+
+/// Sorts the first 9 of v.
+template <typename T, typename L>
+constexpr void network9_(T* v, L& less) {
+    auto order = [v, &less](size_t i, size_t j) {
+        T a = v[i];
+        T b = v[j];
+        bool swap = less(b, a);
+        v[i] = swap ? b : a;
+        v[j] = swap ? a : b;
+    };
+    order(0, 3); order(1, 7); order(2, 5); order(4, 8); order(0, 7); order(2, 4);
+    order(3, 8); order(5, 6); order(0, 2); order(1, 3); order(4, 5); order(7, 8);
+    order(1, 4); order(3, 6); order(5, 7); order(0, 1); order(2, 4); order(3, 5);
+    order(6, 8); order(2, 3); order(4, 5); order(6, 7); order(1, 2); order(3, 4);
+    order(5, 6);
+}
+
+/// Sorts the first 13 of v.
+template <typename T, typename L>
+constexpr void network13_(T* v, L& less) {
+    auto order = [v, &less](size_t i, size_t j) {
+        T a = v[i];
+        T b = v[j];
+        bool swap = less(b, a);
+        v[i] = swap ? b : a;
+        v[j] = swap ? a : b;
+    };
+    order(0, 12); order(1, 10); order(2, 9); order(3, 7); order(5, 11); order(6, 8);
+    order(1, 6); order(2, 3); order(4, 11); order(7, 9); order(8, 10); order(0, 4);
+    order(1, 2); order(3, 6); order(7, 8); order(9, 10); order(11, 12); order(4, 6);
+    order(5, 9); order(8, 11); order(10, 12); order(0, 5); order(3, 8); order(4, 7);
+    order(6, 11); order(9, 10); order(0, 1); order(2, 5); order(6, 9); order(7, 8);
+    order(10, 11); order(1, 3); order(2, 4); order(5, 6); order(9, 10); order(1, 2);
+    order(3, 4); order(5, 7); order(6, 8); order(2, 3); order(4, 5); order(6, 7);
+    order(8, 9); order(3, 4); order(5, 6);
+}
+
+/// Merges the sorted halves of the n elements at v and gives them to put,
+/// with their places: the smaller half of the result from the front, the
+/// larger from the back.
+template <typename T, typename F, typename L>
+constexpr void merge_both_ends_(const T* v, size_t n, F put, L& less) {
+    size_t half = n / 2;
+    const T* a = v;
+    const T* b = v + half;
+    const T* a_last = v + half - 1;
+    const T* b_last = v + n - 1;
+    for (size_t i = 0; i < half; ++i) {
+        bool from_b = less(*b, *a);
+        put(i, from_b ? *b : *a);
+        b += ptrdiff_t(from_b);
+        a += ptrdiff_t(!from_b);
+        bool from_a = less(*b_last, *a_last);
+        put(n - 1 - i, from_a ? *a_last : *b_last);
+        a_last -= ptrdiff_t(from_a);
+        b_last -= ptrdiff_t(!from_a);
+    }
+    if (n % 2 != 0) {
+        // One is left, in either half.
+        put(half, a <= a_last ? *a : *b);
+    }
+}
+
+/// Sorts up to 32 numbers.
+template <typename I, typename L>
+constexpr void sort_few_numbers_(I first, size_t n, L& less) {
+    using T = remove_cvref_t<decltype(*first)>;
+    using K = decltype(ordered_bits_(*first));
+    if (n < 2) {
+        return;
+    }
+    std::array<K, 32> room{};
+    K* v = room.data();
+    for (size_t i = 0; i < n; ++i) {
+        v[i] = ordered_bits_(first[ptrdiff_t(i)]);
+    }
+    auto put = [first](size_t i, K x) {
+        first[ptrdiff_t(i)] = from_ordered_bits_<T>(x);
+    };
+    auto sort_part = [&less](K* part, size_t size) {
+        size_t sorted = 1;
+        if (size >= 13) {
+            network13_(part, less);
+            sorted = 13;
+        } else if (size >= 9) {
+            network9_(part, less);
+            sorted = 9;
+        }
+        for (size_t i = sorted; i < size; ++i) {
+            K held = part[i];
+            size_t j = i;
+            while (j > 0 && less(held, part[j - 1])) {
+                part[j] = part[j - 1];
+                --j;
+            }
+            part[j] = held;
+        }
+    };
+    if (n < 18) {
+        sort_part(v, n);
+        for (size_t i = 0; i < n; ++i) {
+            put(i, v[i]);
+        }
+        return;
+    }
+    size_t half = n / 2;
+    sort_part(v, half);
+    sort_part(v + half, n - half);
+    merge_both_ends_(v, n, put, less);
+}
+
+/// Branchless: elements are cheap to move, so partition without branches.
+/// Numbers: they are numbers and `less` is their own order, or its reverse.
+template <bool Branchless, bool Numbers, typename I, typename L>
 constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmost) {
     while (true) {
         size_t size = size_t(end - begin);
-        if (size < 24) {
+        if constexpr (Numbers) {
+            if (size <= 32) {
+                sort_few_numbers_(begin, size, less);
+                return;
+            }
+        } else if (size < 24) {
             identity same;
             insertion_sort_(begin, size, less, same);
             return;
@@ -1221,7 +1350,11 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
         // Equal to the element before the part, which is not after any of
         // its elements: all those equal to it go left, and are done.
         if (!leftmost && !less(*(begin - 1), *begin)) {
-            begin = partition_left_(begin, end, less) + 1;
+            if constexpr (Branchless) {
+                begin = partition_left_branchless_(begin, end, less) + 1;
+            } else {
+                begin = partition_left_(begin, end, less) + 1;
+            }
             continue;
         }
 
@@ -1251,7 +1384,7 @@ constexpr void pdqsort_(I begin, I end, L& less, size_t bad_allowed, bool leftmo
         }
 
         // The left side separately, the right one here.
-        pdqsort_<Branchless>(begin, pivot_pos, less, bad_allowed, leftmost);
+        pdqsort_<Branchless, Numbers>(begin, pivot_pos, less, bad_allowed, leftmost);
         begin = pivot_pos + 1;
         leftmost = false;
     }
@@ -1267,15 +1400,13 @@ constexpr size_t bad_splits_allowed_(size_t n) {
     return allowed;
 }
 
-/// Whether to partition without branches: only where a comparison is cheap
-/// and has no effects, the default one on elements that are plain bytes,
-/// as in libc++.
-template <typename T, typename C, typename P>
-constexpr bool sorts_without_branches_ = std::is_trivially_copyable_v<T> &&
-    std::is_same_v<C, less> && std::is_same_v<P, identity>;
-template <typename R, typename C, typename P>
+/// Whether to partition without branches on the comparison: where moving
+/// an element costs less than a branch that was predicted wrong.
+template <typename T>
+constexpr bool sorts_without_branches_ = std::is_trivially_copyable_v<T> && sizeof(T) <= 16;
+template <typename R>
 constexpr bool without_branches_ =
-    sorts_without_branches_<remove_cvref_t<decltype(*declval<R&>().begin())>, C, P>;
+    sorts_without_branches_<remove_cvref_t<decltype(*declval<R&>().begin())>>;
 
 template <typename I, typename C, typename P>
 constexpr void sort_(I first, size_t n, C& comp, P& proj) {
@@ -1286,8 +1417,30 @@ constexpr void sort_(I first, size_t n, C& comp, P& proj) {
     auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
         return comp(proj(a), proj(b));
     };
-    pdqsort_<sorts_without_branches_<T, C, P>>(first, first + ptrdiff_t(n), before,
-                                               bad_splits_allowed_(n), true);
+    // All in order, or all in reverse, is common and quickly seen.
+    size_t run = 1;
+    if (before(first[1], first[0])) {
+        do {
+            ++run;
+        } while (run < n && before(first[ptrdiff_t(run)], first[ptrdiff_t(run - 1)]));
+        if (run == n) {
+            for (size_t i = 0; i < n / 2; ++i) {
+                std::swap(first[ptrdiff_t(i)], first[ptrdiff_t(n - 1 - i)]);
+            }
+            return;
+        }
+    } else {
+        do {
+            ++run;
+        } while (run < n && !before(first[ptrdiff_t(run)], first[ptrdiff_t(run - 1)]));
+        if (run == n) {
+            return;
+        }
+    }
+    constexpr bool numbers = std::is_same_v<P, identity> && is_number_<T> &&
+                             (std::is_same_v<C, less> || std::is_same_v<C, greater>);
+    pdqsort_<sorts_without_branches_<T>, numbers>(first, first + ptrdiff_t(n), before,
+                                                  bad_splits_allowed_(n), true);
 }
 
 /// Sorts the elements; equivalent ones end up in no particular order.
@@ -1326,7 +1479,12 @@ constexpr void select_(I begin, I nth, I end, L& less, size_t bad_allowed) {
         }
         choose_pivot_(begin, end, less);
         if (!leftmost && !less(*(begin - 1), *begin)) {
-            I last = partition_left_(begin, end, less);
+            I last = begin;
+            if constexpr (Branchless) {
+                last = partition_left_branchless_(begin, end, less);
+            } else {
+                last = partition_left_(begin, end, less);
+            }
             if (nth <= last) {
                 return; // among those equal to the pivot
             }
@@ -1379,7 +1537,7 @@ constexpr void nth_element(R&& r, place_in_range_<R> nth, C comp, P proj,
     auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
         return comp(proj(a), proj(b));
     };
-    select_<without_branches_<R, C, P>>(first, nth, first + ptrdiff_t(n), before,
+    select_<without_branches_<R>>(first, nth, first + ptrdiff_t(n), before,
                                         bad_splits_allowed_(n));
 }
 export template <typename R, typename C>
@@ -1413,7 +1571,7 @@ constexpr void partial_sort(R&& r, place_in_range_<R> middle, C comp, P proj,
             auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
                 return comp(proj(a), proj(b));
             };
-            select_<without_branches_<R, C, P>>(first, middle, first + ptrdiff_t(n), before,
+            select_<without_branches_<R>>(first, middle, first + ptrdiff_t(n), before,
                                                 bad_splits_allowed_(n));
         }
         sort_(first, wanted, comp, proj);
@@ -1545,9 +1703,99 @@ constexpr void stable_sort_into_(I first, size_t n, T* out, L& less) {
     merge_construct_(first, first + ptrdiff_t(half), first + ptrdiff_t(half), first + ptrdiff_t(n), out, less);
 }
 
+// Numbers in their own order need no comparisons: a radix sort puts the
+// elements into 256 groups by the lowest byte of the key, then by the next
+// one, and so on, and keeps the order inside a group each time. It takes
+// one pass for a byte of the key, whatever n is, and has no branches to
+// predict. It is what libc++ does for a range of numbers; here the key may
+// also be a number that the projection takes from a small element, and the
+// element goes along with it.
+
+/// Whether stable_sort can go by the bytes of the key: it is a number, in
+/// the order of less or greater, and moving an element is cheap.
+template <typename T, typename K, typename C>
+constexpr bool sorts_by_radix_ =
+    is_number_<K> &&
+    (std::is_same_v<C, less> || std::is_same_v<C, greater>) &&
+    std::is_trivially_copyable_v<T> && sizeof(T) <= 16;
+
+/// From how many elements the radix sort is the faster one: its counts take
+/// the same time for any n.
+template <typename K>
+constexpr size_t radix_from_ = sizeof(K) * 16 + 32;
+
+/// One pass: moves the n elements from `from` to `to`, by the byte of the
+/// key at `shift`. `starts` has where each group begins.
+template <typename C, typename From, typename To, typename P>
+constexpr void radix_pass_(From from, size_t n, To to, P& proj, size_t shift, size_t* starts) {
+    for (size_t i = 0; i < n; ++i) {
+        auto key = number_key_<C>(proj(from[ptrdiff_t(i)]));
+        size_t byte = size_t(key >> shift) & 255;
+        size_t place = starts[byte];
+        starts[byte] = place + 1;
+        std::construct_at(&to[ptrdiff_t(place)], from[ptrdiff_t(i)]);
+    }
+}
+
+template <typename C, typename I, typename P>
+constexpr void radix_sort_(I first, size_t n, P& proj) {
+    using T = remove_cvref_t<decltype(*first)>;
+    constexpr size_t bytes = sizeof(number_key_<C>(proj(*first)));
+    // How many keys have each value of each byte, in one look at them all.
+    array<size_t, bytes * 256> counts{};
+    size_t* count = counts.data();
+    bool sorted = true;
+    auto last = number_key_<C>(proj(*first));
+    for (size_t i = 0; i < n; ++i) {
+        auto key = number_key_<C>(proj(first[ptrdiff_t(i)]));
+        sorted = sorted && key >= last;
+        last = key;
+        for (size_t b = 0; b < bytes; ++b) {
+            count[b * 256 + (size_t(key >> (b * 8)) & 255)] += 1;
+        }
+    }
+    if (sorted) {
+        return;
+    }
+    T* buffer = std::allocate<T>(n);
+    bool in_buffer = false;
+    for (size_t b = 0; b < bytes; ++b) {
+        size_t* starts = count + b * 256;
+        // A byte that is the same in every key changes nothing.
+        if (starts[size_t(last >> (b * 8)) & 255] == n) {
+            continue;
+        }
+        size_t sum = 0;
+        for (size_t v = 0; v < 256; ++v) {
+            size_t here = starts[v];
+            starts[v] = sum;
+            sum += here;
+        }
+        if (in_buffer) {
+            radix_pass_<C>(buffer, n, first, proj, b * 8, starts);
+        } else {
+            radix_pass_<C>(first, n, buffer, proj, b * 8, starts);
+        }
+        in_buffer = !in_buffer;
+    }
+    if (in_buffer) {
+        for (size_t i = 0; i < n; ++i) {
+            first[ptrdiff_t(i)] = buffer[i];
+        }
+    }
+    std::deallocate(buffer, n);
+}
+
 template <typename I, typename C, typename P>
 constexpr void stable_sort_(I first, size_t n, C& comp, P& proj) {
     using T = remove_cvref_t<decltype(*first)>;
+    using K = remove_cvref_t<decltype(proj(*first))>;
+    if constexpr (sorts_by_radix_<T, K, C>) {
+        if (n >= radix_from_<K>) {
+            radix_sort_<C>(first, n, proj);
+            return;
+        }
+    }
     auto before = [&comp, &proj](auto&& a, auto&& b) -> bool {
         return comp(proj(a), proj(b));
     };

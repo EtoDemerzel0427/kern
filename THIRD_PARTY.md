@@ -18,4 +18,5 @@ Altered versions, translated to Kern. Each keeps its own license.
 | Digits for a precision and their tables, `lib/std/charconv.kn` | Ryu printf by [Ulf Adams](https://github.com/ulfjack/ryu), Apache License 2.0; the tables have the same numbers as those of LLVM's libc++, Apache License 2.0 with LLVM Exceptions |
 | Reading floating-point numbers, `lib/std/from_chars.kn` | The algorithm of Daniel Lemire, "Number Parsing at a Gigabyte per Second" |
 | `std::sort`, `lib/std/algorithm.kn` | Pattern-defeating quicksort by [Orson Peters](https://github.com/orlp/pdqsort), zlib license |
+| Partitioning and small sorts without branches, `lib/std/algorithm.kn` | Branchless Lomuto partitioning by Orson Peters; the arrangement of the small sort and its networks as in Rust's [`sort_unstable`](https://github.com/rust-lang/rust), Apache License 2.0 or MIT |
 | Properties of characters, `lib/std/unicode_data.kn` | Generated from the Unicode Character Database 17.0.0, © Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt) |
