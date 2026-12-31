@@ -1,0 +1,74 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_growable_stack.h.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+/// Items that start out with no value, like the array of the original.
+export template <typename T, int32_t N>
+union b2StackItems
+{
+	b2StackItems() {}
+
+	std::array<T, size_t(N)> items;
+};
+
+/// This is a growable LIFO stack with an initial capacity of N.
+/// If the stack size exceeds the initial capacity, the heap is used
+/// to increase the size of the stack.
+export template <typename T, int32_t N>
+class b2GrowableStack
+{
+public:
+	b2GrowableStack()
+	{
+		m_stack = m_array.items.data();
+		m_count = 0;
+		m_capacity = N;
+	}
+
+	~b2GrowableStack()
+	{
+		if (m_stack != m_array.items.data())
+		{
+			b2Free(m_stack);
+			m_stack = nullptr;
+		}
+	}
+
+	void Push(const T& element)
+	{
+		if (m_count == m_capacity)
+		{
+			T* old = m_stack;
+			m_capacity *= 2;
+			m_stack = static_cast<T*>(b2Alloc(m_capacity * int32_t(sizeof(T))));
+			memcpy(m_stack, old, size_t(m_count) * sizeof(T));
+			if (old != m_array.items.data())
+			{
+				b2Free(old);
+			}
+		}
+
+		m_stack[m_count] = element;
+		++m_count;
+	}
+
+	T Pop()
+	{
+		b2Assert(m_count > 0);
+		--m_count;
+		return m_stack[m_count];
+	}
+
+	int32_t GetCount()
+	{
+		return m_count;
+	}
+
+private:
+	T* m_stack = nullptr;
+	b2StackItems<T, N> m_array;
+	int32_t m_count = 0;
+	int32_t m_capacity = 0;
+};

@@ -1,0 +1,557 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_contact.h and src/dynamics/b2_contact.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+/// Friction mixing law. The idea is to allow either fixture to drive the friction to zero.
+/// For example, anything slides on ice.
+export float b2MixFriction(float friction1, float friction2)
+{
+	return sqrtf(friction1 * friction2);
+}
+
+/// Restitution mixing law. The idea is allow for anything to bounce off an inelastic surface.
+/// For example, a superball bounces on anything.
+export float b2MixRestitution(float restitution1, float restitution2)
+{
+	return restitution1 > restitution2 ? restitution1 : restitution2;
+}
+
+/// Restitution mixing law. This picks the lowest value.
+export float b2MixRestitutionThreshold(float threshold1, float threshold2)
+{
+	return threshold1 < threshold2 ? threshold1 : threshold2;
+}
+
+export using b2ContactCreateFcn = b2Contact*(*)(	b2Fixture* fixtureA, int32_t indexA,
+										b2Fixture* fixtureB, int32_t indexB,
+										b2BlockAllocator* allocator);
+export using b2ContactDestroyFcn = void(*)(b2Contact* contact, b2BlockAllocator* allocator);
+
+export struct b2ContactRegister
+{
+	b2ContactCreateFcn createFcn;
+	b2ContactDestroyFcn destroyFcn;
+	bool primary = false;
+};
+
+/// A contact edge is used to connect bodies and contacts together
+/// in a contact graph where each body is a node and each contact
+/// is an edge. A contact edge belongs to a doubly linked list
+/// maintained in each attached body. Each contact has two contact
+/// nodes, one for each attached body.
+export struct b2ContactEdge
+{
+	b2Body* other = nullptr;			///< provides quick access to the other body attached.
+	b2Contact* contact = nullptr;		///< the contact
+	b2ContactEdge* prev = nullptr;	///< the previous contact edge in the body's contact list
+	b2ContactEdge* next = nullptr;	///< the next contact edge in the body's contact list
+};
+
+/// The class manages contact between two shapes. A contact exists for each overlapping
+/// AABB in the broad-phase (except if filtered). Therefore a contact object may exist
+/// that has no contact points.
+export class b2Contact
+{
+public:
+
+	/// Get the contact manifold. Do not modify the manifold unless you understand the
+	/// internals of Box2D.
+	b2Manifold* GetManifold();
+	const b2Manifold* GetManifold() const;
+
+	/// Get the world manifold.
+	void GetWorldManifold(b2WorldManifold* worldManifold) const;
+
+	/// Is this contact touching?
+	bool IsTouching() const;
+
+	/// Enable/disable this contact. This can be used inside the pre-solve
+	/// contact listener. The contact is only disabled for the current
+	/// time step (or sub-step in continuous collisions).
+	void SetEnabled(bool flag);
+
+	/// Has this contact been disabled?
+	bool IsEnabled() const;
+
+	/// Get the next contact in the world's contact list.
+	b2Contact* GetNext();
+	const b2Contact* GetNext() const;
+
+	/// Get fixture A in this contact.
+	b2Fixture* GetFixtureA();
+	const b2Fixture* GetFixtureA() const;
+
+	/// Get the child primitive index for fixture A.
+	int32_t GetChildIndexA() const;
+
+	/// Get fixture B in this contact.
+	b2Fixture* GetFixtureB();
+	const b2Fixture* GetFixtureB() const;
+
+	/// Get the child primitive index for fixture B.
+	int32_t GetChildIndexB() const;
+
+	/// Override the default friction mixture. You can call this in b2ContactListener::PreSolve.
+	/// This value persists until set or reset.
+	void SetFriction(float friction);
+
+	/// Get the friction.
+	float GetFriction() const;
+
+	/// Reset the friction mixture to the default value.
+	void ResetFriction();
+
+	/// Override the default restitution mixture. You can call this in b2ContactListener::PreSolve.
+	/// The value persists until you set or reset.
+	void SetRestitution(float restitution);
+
+	/// Get the restitution.
+	float GetRestitution() const;
+
+	/// Reset the restitution to the default value.
+	void ResetRestitution();
+
+	/// Override the default restitution velocity threshold mixture. You can call this in b2ContactListener::PreSolve.
+	/// The value persists until you set or reset.
+	void SetRestitutionThreshold(float threshold);
+
+	/// Get the restitution threshold.
+	float GetRestitutionThreshold() const;
+
+	/// Reset the restitution threshold to the default value.
+	void ResetRestitutionThreshold();
+
+	/// Set the desired tangent speed for a conveyor belt behavior. In meters per second.
+	void SetTangentSpeed(float speed);
+
+	/// Get the desired tangent speed. In meters per second.
+	float GetTangentSpeed() const;
+
+	/// Evaluate this contact with your own manifold and transforms.
+	virtual void Evaluate(b2Manifold* manifold, const b2Transform& xfA, const b2Transform& xfB) = 0;
+
+protected:
+	friend class b2ContactManager;
+	friend class b2World;
+	friend class b2ContactSolver;
+	friend class b2Body;
+	friend class b2Fixture;
+
+	// Flags stored in m_flags
+	// Used when crawling contact graph when forming islands.
+	static constexpr uint32_t e_islandFlag		= 0x0001;
+
+	// Set when the shapes are touching.
+	static constexpr uint32_t e_touchingFlag		= 0x0002;
+
+	// This contact can be disabled (by user)
+	static constexpr uint32_t e_enabledFlag		= 0x0004;
+
+	// This contact needs filtering because a fixture filter was changed.
+	static constexpr uint32_t e_filterFlag		= 0x0008;
+
+	// This bullet contact had a TOI event
+	static constexpr uint32_t e_bulletHitFlag		= 0x0010;
+
+	// This contact has a valid TOI in m_toi
+	static constexpr uint32_t e_toiFlag			= 0x0020;
+
+	/// Flag this contact for filtering. Filtering will occur the next time step.
+	void FlagForFiltering();
+
+	static void AddType(b2ContactCreateFcn createFcn, b2ContactDestroyFcn destroyFcn,
+						b2Shape::Type typeA, b2Shape::Type typeB);
+	static void InitializeRegisters();
+	static b2Contact* Create(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB, b2BlockAllocator* allocator);
+	static void Destroy(b2Contact* contact, b2Shape::Type typeA, b2Shape::Type typeB, b2BlockAllocator* allocator);
+	static void Destroy(b2Contact* contact, b2BlockAllocator* allocator);
+
+	b2Contact() {}
+	b2Contact(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB);
+
+	void Update(b2ContactListener* listener);
+
+	static constinit std::array<std::array<b2ContactRegister, 4>, 4> s_registers{};
+	static constinit bool s_initialized = false;
+
+	uint32_t m_flags = 0;
+
+	// World pool and list pointers.
+	b2Contact* m_prev = nullptr;
+	b2Contact* m_next = nullptr;
+
+	// Nodes for connecting bodies.
+	b2ContactEdge m_nodeA;
+	b2ContactEdge m_nodeB;
+
+	b2Fixture* m_fixtureA = nullptr;
+	b2Fixture* m_fixtureB = nullptr;
+
+	int32_t m_indexA = 0;
+	int32_t m_indexB = 0;
+
+	b2Manifold m_manifold;
+
+	int32_t m_toiCount = 0;
+	float m_toi = 0.0f;
+
+	float m_friction = 0.0f;
+	float m_restitution = 0.0f;
+	float m_restitutionThreshold = 0.0f;
+
+	float m_tangentSpeed = 0.0f;
+};
+
+b2Manifold* b2Contact::GetManifold()
+{
+	return &m_manifold;
+}
+
+const b2Manifold* b2Contact::GetManifold() const
+{
+	return &m_manifold;
+}
+
+void b2Contact::GetWorldManifold(b2WorldManifold* worldManifold) const
+{
+	const b2Body* bodyA = m_fixtureA->GetBody();
+	const b2Body* bodyB = m_fixtureB->GetBody();
+	const b2Shape* shapeA = m_fixtureA->GetShape();
+	const b2Shape* shapeB = m_fixtureB->GetShape();
+
+	worldManifold->Initialize(&m_manifold, bodyA->GetTransform(), shapeA->m_radius, bodyB->GetTransform(), shapeB->m_radius);
+}
+
+void b2Contact::SetEnabled(bool flag)
+{
+	if (flag)
+	{
+		m_flags |= e_enabledFlag;
+	}
+	else
+	{
+		m_flags &= ~e_enabledFlag;
+	}
+}
+
+bool b2Contact::IsEnabled() const
+{
+	return (m_flags & e_enabledFlag) == e_enabledFlag;
+}
+
+bool b2Contact::IsTouching() const
+{
+	return (m_flags & e_touchingFlag) == e_touchingFlag;
+}
+
+b2Contact* b2Contact::GetNext()
+{
+	return m_next;
+}
+
+const b2Contact* b2Contact::GetNext() const
+{
+	return m_next;
+}
+
+b2Fixture* b2Contact::GetFixtureA()
+{
+	return m_fixtureA;
+}
+
+const b2Fixture* b2Contact::GetFixtureA() const
+{
+	return m_fixtureA;
+}
+
+b2Fixture* b2Contact::GetFixtureB()
+{
+	return m_fixtureB;
+}
+
+int32_t b2Contact::GetChildIndexA() const
+{
+	return m_indexA;
+}
+
+const b2Fixture* b2Contact::GetFixtureB() const
+{
+	return m_fixtureB;
+}
+
+int32_t b2Contact::GetChildIndexB() const
+{
+	return m_indexB;
+}
+
+void b2Contact::FlagForFiltering()
+{
+	m_flags |= e_filterFlag;
+}
+
+void b2Contact::SetFriction(float friction)
+{
+	m_friction = friction;
+}
+
+float b2Contact::GetFriction() const
+{
+	return m_friction;
+}
+
+void b2Contact::ResetFriction()
+{
+	m_friction = b2MixFriction(m_fixtureA->m_friction, m_fixtureB->m_friction);
+}
+
+void b2Contact::SetRestitution(float restitution)
+{
+	m_restitution = restitution;
+}
+
+float b2Contact::GetRestitution() const
+{
+	return m_restitution;
+}
+
+void b2Contact::ResetRestitution()
+{
+	m_restitution = b2MixRestitution(m_fixtureA->m_restitution, m_fixtureB->m_restitution);
+}
+
+void b2Contact::SetRestitutionThreshold(float threshold)
+{
+	m_restitutionThreshold = threshold;
+}
+
+float b2Contact::GetRestitutionThreshold() const
+{
+	return m_restitutionThreshold;
+}
+
+void b2Contact::ResetRestitutionThreshold()
+{
+	m_restitutionThreshold = b2MixRestitutionThreshold(m_fixtureA->m_restitutionThreshold, m_fixtureB->m_restitutionThreshold);
+}
+
+void b2Contact::SetTangentSpeed(float speed)
+{
+	m_tangentSpeed = speed;
+}
+
+float b2Contact::GetTangentSpeed() const
+{
+	return m_tangentSpeed;
+}
+
+void b2Contact::InitializeRegisters()
+{
+	AddType(b2CircleContact::Create, b2CircleContact::Destroy, b2Shape::Type::e_circle, b2Shape::Type::e_circle);
+	AddType(b2PolygonAndCircleContact::Create, b2PolygonAndCircleContact::Destroy, b2Shape::Type::e_polygon, b2Shape::Type::e_circle);
+	AddType(b2PolygonContact::Create, b2PolygonContact::Destroy, b2Shape::Type::e_polygon, b2Shape::Type::e_polygon);
+	AddType(b2EdgeAndCircleContact::Create, b2EdgeAndCircleContact::Destroy, b2Shape::Type::e_edge, b2Shape::Type::e_circle);
+	AddType(b2EdgeAndPolygonContact::Create, b2EdgeAndPolygonContact::Destroy, b2Shape::Type::e_edge, b2Shape::Type::e_polygon);
+	AddType(b2ChainAndCircleContact::Create, b2ChainAndCircleContact::Destroy, b2Shape::Type::e_chain, b2Shape::Type::e_circle);
+	AddType(b2ChainAndPolygonContact::Create, b2ChainAndPolygonContact::Destroy, b2Shape::Type::e_chain, b2Shape::Type::e_polygon);
+}
+
+void b2Contact::AddType(b2ContactCreateFcn createFcn, b2ContactDestroyFcn destoryFcn,
+						b2Shape::Type type1, b2Shape::Type type2)
+{
+	b2Assert(0 <= int32_t(type1) && int32_t(type1) < int32_t(b2Shape::Type::e_typeCount));
+	b2Assert(0 <= int32_t(type2) && int32_t(type2) < int32_t(b2Shape::Type::e_typeCount));
+
+	s_registers[size_t(type1)][size_t(type2)].createFcn = createFcn;
+	s_registers[size_t(type1)][size_t(type2)].destroyFcn = destoryFcn;
+	s_registers[size_t(type1)][size_t(type2)].primary = true;
+
+	if (type1 != type2)
+	{
+		s_registers[size_t(type2)][size_t(type1)].createFcn = createFcn;
+		s_registers[size_t(type2)][size_t(type1)].destroyFcn = destoryFcn;
+		s_registers[size_t(type2)][size_t(type1)].primary = false;
+	}
+}
+
+b2Contact* b2Contact::Create(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB, b2BlockAllocator* allocator)
+{
+	if (s_initialized == false)
+	{
+		InitializeRegisters();
+		s_initialized = true;
+	}
+
+	b2Shape::Type type1 = fixtureA->GetType();
+	b2Shape::Type type2 = fixtureB->GetType();
+
+	b2Assert(0 <= int32_t(type1) && int32_t(type1) < int32_t(b2Shape::Type::e_typeCount));
+	b2Assert(0 <= int32_t(type2) && int32_t(type2) < int32_t(b2Shape::Type::e_typeCount));
+
+	b2ContactCreateFcn createFcn = s_registers[size_t(type1)][size_t(type2)].createFcn;
+	if (createFcn != nullptr)
+	{
+		if (s_registers[size_t(type1)][size_t(type2)].primary)
+		{
+			return createFcn(fixtureA, indexA, fixtureB, indexB, allocator);
+		}
+		else
+		{
+			return createFcn(fixtureB, indexB, fixtureA, indexA, allocator);
+		}
+	}
+	else
+	{
+		return nullptr;
+	}
+}
+
+void b2Contact::Destroy(b2Contact* contact, b2BlockAllocator* allocator)
+{
+	b2Assert(s_initialized == true);
+
+	b2Fixture* fixtureA = contact->m_fixtureA;
+	b2Fixture* fixtureB = contact->m_fixtureB;
+
+	if (contact->m_manifold.pointCount > 0 &&
+		fixtureA->IsSensor() == false &&
+		fixtureB->IsSensor() == false)
+	{
+		fixtureA->GetBody()->SetAwake(true);
+		fixtureB->GetBody()->SetAwake(true);
+	}
+
+	b2Shape::Type typeA = fixtureA->GetType();
+	b2Shape::Type typeB = fixtureB->GetType();
+
+	b2Assert(0 <= int32_t(typeA) && int32_t(typeA) < int32_t(b2Shape::Type::e_typeCount));
+	b2Assert(0 <= int32_t(typeB) && int32_t(typeB) < int32_t(b2Shape::Type::e_typeCount));
+
+	b2ContactDestroyFcn destroyFcn = s_registers[size_t(typeA)][size_t(typeB)].destroyFcn;
+	destroyFcn(contact, allocator);
+}
+
+b2Contact::b2Contact(b2Fixture* fA, int32_t indexA, b2Fixture* fB, int32_t indexB)
+{
+	m_flags = e_enabledFlag;
+
+	m_fixtureA = fA;
+	m_fixtureB = fB;
+
+	m_indexA = indexA;
+	m_indexB = indexB;
+
+	m_manifold.pointCount = 0;
+
+	m_prev = nullptr;
+	m_next = nullptr;
+
+	m_nodeA.contact = nullptr;
+	m_nodeA.prev = nullptr;
+	m_nodeA.next = nullptr;
+	m_nodeA.other = nullptr;
+
+	m_nodeB.contact = nullptr;
+	m_nodeB.prev = nullptr;
+	m_nodeB.next = nullptr;
+	m_nodeB.other = nullptr;
+
+	m_toiCount = 0;
+
+	m_friction = b2MixFriction(m_fixtureA->m_friction, m_fixtureB->m_friction);
+	m_restitution = b2MixRestitution(m_fixtureA->m_restitution, m_fixtureB->m_restitution);
+	m_restitutionThreshold = b2MixRestitutionThreshold(m_fixtureA->m_restitutionThreshold, m_fixtureB->m_restitutionThreshold);
+
+	m_tangentSpeed = 0.0f;
+}
+
+// Update the contact manifold and touching status.
+// Note: do not assume the fixture AABBs are overlapping or are valid.
+void b2Contact::Update(b2ContactListener* listener)
+{
+	b2Manifold oldManifold = m_manifold;
+
+	// Re-enable this contact.
+	m_flags |= e_enabledFlag;
+
+	bool touching = false;
+	bool wasTouching = (m_flags & e_touchingFlag) == e_touchingFlag;
+
+	bool sensorA = m_fixtureA->IsSensor();
+	bool sensorB = m_fixtureB->IsSensor();
+	bool sensor = sensorA || sensorB;
+
+	b2Body* bodyA = m_fixtureA->GetBody();
+	b2Body* bodyB = m_fixtureB->GetBody();
+	const b2Transform& xfA = bodyA->GetTransform();
+	const b2Transform& xfB = bodyB->GetTransform();
+
+	// Is this contact a sensor?
+	if (sensor)
+	{
+		const b2Shape* shapeA = m_fixtureA->GetShape();
+		const b2Shape* shapeB = m_fixtureB->GetShape();
+		touching = b2TestOverlap(shapeA, m_indexA, shapeB, m_indexB, xfA, xfB);
+
+		// Sensors don't generate manifolds.
+		m_manifold.pointCount = 0;
+	}
+	else
+	{
+		Evaluate(&m_manifold, xfA, xfB);
+		touching = m_manifold.pointCount > 0;
+
+		// Match old contact ids to new contact ids and copy the
+		// stored impulses to warm start the solver.
+		for (int32_t i = 0; i < m_manifold.pointCount; ++i)
+		{
+			b2ManifoldPoint* mp2 = m_manifold.points.data() + i;
+			mp2->normalImpulse = 0.0f;
+			mp2->tangentImpulse = 0.0f;
+			b2ContactID id2 = mp2->id;
+
+			for (int32_t j = 0; j < oldManifold.pointCount; ++j)
+			{
+				b2ManifoldPoint* mp1 = oldManifold.points.data() + j;
+
+				if (mp1->id.key == id2.key)
+				{
+					mp2->normalImpulse = mp1->normalImpulse;
+					mp2->tangentImpulse = mp1->tangentImpulse;
+					break;
+				}
+			}
+		}
+
+		if (touching != wasTouching)
+		{
+			bodyA->SetAwake(true);
+			bodyB->SetAwake(true);
+		}
+	}
+
+	if (touching)
+	{
+		m_flags |= e_touchingFlag;
+	}
+	else
+	{
+		m_flags &= ~e_touchingFlag;
+	}
+
+	if (wasTouching == false && touching == true && listener != nullptr)
+	{
+		listener->BeginContact(this);
+	}
+
+	if (wasTouching == true && touching == false && listener != nullptr)
+	{
+		listener->EndContact(this);
+	}
+
+	if (sensor == false && touching && listener != nullptr)
+	{
+		listener->PreSolve(this, &oldManifold);
+	}
+}

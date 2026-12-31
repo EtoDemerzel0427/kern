@@ -1,0 +1,1083 @@
+import std;
+import box2d;
+
+// The tests of Box2D 2.4.2 in Kern. The first part is the library's own
+// unit tests, the scenes after them are new. Prints exactly what the same
+// program in C++ prints (expected.txt).
+
+using box2d::b2AABB;
+using box2d::b2Abs;
+using box2d::b2AngularStiffness;
+using box2d::b2BendingModel;
+using box2d::b2Body;
+using box2d::b2BodyDef;
+using box2d::b2BodyType;
+using box2d::b2ChainShape;
+using box2d::b2CircleShape;
+using box2d::b2Color;
+using box2d::b2Contact;
+using box2d::b2ContactImpulse;
+using box2d::b2ContactListener;
+using box2d::b2Distance;
+using box2d::b2DistanceInput;
+using box2d::b2DistanceJointDef;
+using box2d::b2DistanceOutput;
+using box2d::b2Dot;
+using box2d::b2Draw;
+using box2d::b2EdgeShape;
+using box2d::b2Fixture;
+using box2d::b2FixtureDef;
+using box2d::b2FrictionJointDef;
+using box2d::b2GearJointDef;
+using box2d::b2GetPointStates;
+using box2d::b2Joint;
+using box2d::b2LinearStiffness;
+using box2d::b2Manifold;
+using box2d::b2MassData;
+using box2d::b2MotorJoint;
+using box2d::b2MotorJointDef;
+using box2d::b2MouseJoint;
+using box2d::b2MouseJointDef;
+using box2d::b2PointState;
+using box2d::b2PolygonShape;
+using box2d::b2PrismaticJointDef;
+using box2d::b2PulleyJointDef;
+using box2d::b2QueryCallback;
+using box2d::b2RayCastCallback;
+using box2d::b2RevoluteJointDef;
+using box2d::b2Rope;
+using box2d::b2RopeDef;
+using box2d::b2RopeTuning;
+using box2d::b2ShapeCast;
+using box2d::b2ShapeCastInput;
+using box2d::b2ShapeCastOutput;
+using box2d::b2SimplexCache;
+using box2d::b2StretchingModel;
+using box2d::b2Sweep;
+using box2d::b2TestOverlap;
+using box2d::b2Transform;
+using box2d::b2Vec2;
+using box2d::b2WeldJointDef;
+using box2d::b2WheelJointDef;
+using box2d::b2World;
+using box2d::b2WorldManifold;
+using box2d::b2_epsilon;
+using box2d::b2_pi;
+
+extern "C" float sinf(float x);
+extern "C" float cosf(float x);
+
+// Every scene prints a hash of the bits of all positions and velocities, so
+// that a difference in one bit of one body shows.
+
+constinit int32_t gPass = 0;
+constinit int32_t gFail = 0;
+
+void Check(bool ok, std::string_view what)
+{
+	if (ok)
+	{
+		++gPass;
+	}
+	else
+	{
+		++gFail;
+		std::print("failed: {}\n", what);
+	}
+}
+
+// ---- hello_world.cpp ----
+
+void HelloWorld()
+{
+	b2Vec2 gravity{0.0f, -10.0f};
+	b2World world{gravity};
+
+	b2BodyDef groundBodyDef;
+	groundBodyDef.position.Set(0.0f, -10.0f);
+	b2Body* groundBody = world.CreateBody(&groundBodyDef);
+	b2PolygonShape groundBox;
+	groundBox.SetAsBox(50.0f, 10.0f);
+	groundBody->CreateFixture(&groundBox, 0.0f);
+
+	b2BodyDef bodyDef;
+	bodyDef.type = b2BodyType::b2_dynamicBody;
+	bodyDef.position.Set(0.0f, 4.0f);
+	b2Body* body = world.CreateBody(&bodyDef);
+	b2PolygonShape dynamicBox;
+	dynamicBox.SetAsBox(1.0f, 1.0f);
+
+	b2FixtureDef fixtureDef;
+	fixtureDef.shape = &dynamicBox;
+	fixtureDef.density = 1.0f;
+	fixtureDef.friction = 0.3f;
+	body->CreateFixture(&fixtureDef);
+
+	float timeStep = 1.0f / 60.0f;
+	b2Vec2 position = body->GetPosition();
+	float angle = body->GetAngle();
+	for (int32_t i = 0; i < 60; ++i)
+	{
+		world.Step(timeStep, 6, 2);
+		position = body->GetPosition();
+		angle = body->GetAngle();
+		std::print("{:4.2f} {:4.2f} {:4.2f}\n", position.x, position.y, angle);
+	}
+
+	Check(b2Abs(position.x) < 0.01f, "position.x");
+	Check(b2Abs(position.y - 1.01f) < 0.01f, "position.y");
+	Check(b2Abs(angle) < 0.01f, "angle");
+}
+
+// ---- collision_test.cpp ----
+
+void CollisionTest()
+{
+	const b2Vec2 center{100.0f, -50.0f};
+	const float hx = 0.5f;
+	const float hy = 1.5f;
+	const float angle1 = 0.25f;
+
+	b2PolygonShape polygon1;
+	polygon1.SetAsBox(hx, hy, center, angle1);
+
+	const float absTol = 2.0f * b2_epsilon;
+	const float relTol = 2.0f * b2_epsilon;
+
+	Check(b2Abs(polygon1.m_centroid.x - center.x) < absTol + relTol * b2Abs(center.x), "polygon1 x");
+	Check(b2Abs(polygon1.m_centroid.y - center.y) < absTol + relTol * b2Abs(center.y), "polygon1 y");
+
+	std::array<b2Vec2, 4> vertices;
+	vertices[0].Set(center.x - hx, center.y - hy);
+	vertices[1].Set(center.x + hx, center.y - hy);
+	vertices[2].Set(center.x - hx, center.y + hy);
+	vertices[3].Set(center.x + hx, center.y + hy);
+
+	b2PolygonShape polygon2;
+	polygon2.Set(vertices.data(), 4);
+
+	Check(b2Abs(polygon2.m_centroid.x - center.x) < absTol + relTol * b2Abs(center.x), "polygon2 x");
+	Check(b2Abs(polygon2.m_centroid.y - center.y) < absTol + relTol * b2Abs(center.y), "polygon2 y");
+
+	const float mass = 4.0f * hx * hy;
+	const float inertia = (mass / 3.0f) * (hx * hx + hy * hy) + mass * b2Dot(center, center);
+
+	b2MassData massData1;
+	polygon1.ComputeMass(&massData1, 1.0f);
+	Check(b2Abs(massData1.center.x - center.x) < absTol + relTol * b2Abs(center.x), "massData1 x");
+	Check(b2Abs(massData1.center.y - center.y) < absTol + relTol * b2Abs(center.y), "massData1 y");
+	Check(b2Abs(massData1.mass - mass) < 20.0f * (absTol + relTol * mass), "massData1 mass");
+	Check(b2Abs(massData1.I - inertia) < 40.0f * (absTol + relTol * inertia), "massData1 I");
+
+	b2MassData massData2;
+	polygon2.ComputeMass(&massData2, 1.0f);
+	Check(b2Abs(massData2.center.x - center.x) < absTol + relTol * b2Abs(center.x), "massData2 x");
+	Check(b2Abs(massData2.center.y - center.y) < absTol + relTol * b2Abs(center.y), "massData2 y");
+	Check(b2Abs(massData2.mass - mass) < 20.0f * (absTol + relTol * mass), "massData2 mass");
+	Check(b2Abs(massData2.I - inertia) < 40.0f * (absTol + relTol * inertia), "massData2 I");
+}
+
+// ---- joint_test.cpp ----
+
+void JointReactions()
+{
+	b2Vec2 gravity{0.0f, -10.0f};
+	b2World world{gravity};
+
+	b2BodyDef bodyDef;
+	b2Body* ground = world.CreateBody(&bodyDef);
+
+	b2CircleShape circle;
+	circle.m_radius = 1.0f;
+
+	b2FixtureDef fixtureDef;
+	// Disable collision
+	fixtureDef.filter.maskBits = 0;
+	fixtureDef.density = 1.0f;
+	fixtureDef.shape = &circle;
+
+	bodyDef.type = b2BodyType::b2_dynamicBody;
+	bodyDef.position.Set(-2.0f, 3.0f);
+	b2Body* bodyA = world.CreateBody(&bodyDef);
+	b2Body* bodyB = world.CreateBody(&bodyDef);
+	b2Body* bodyC = world.CreateBody(&bodyDef);
+
+	b2MassData massData;
+	circle.ComputeMass(&massData, fixtureDef.density);
+	const float mg = massData.mass * gravity.y;
+
+	bodyA->CreateFixture(&fixtureDef);
+	bodyB->CreateFixture(&fixtureDef);
+	bodyC->CreateFixture(&fixtureDef);
+
+	b2DistanceJointDef distanceJointDef;
+	distanceJointDef.Initialize(ground, bodyA, bodyDef.position + b2Vec2(0.0f, 4.0f), bodyDef.position);
+	distanceJointDef.minLength = distanceJointDef.length;
+	distanceJointDef.maxLength = distanceJointDef.length;
+	b2PrismaticJointDef prismaticJointDef;
+	prismaticJointDef.Initialize(ground, bodyB, bodyDef.position, b2Vec2(1.0f, 0.0f));
+	b2RevoluteJointDef revoluteJointDef;
+	revoluteJointDef.Initialize(ground, bodyC, bodyDef.position);
+
+	b2Joint* distanceJoint = world.CreateJoint(&distanceJointDef);
+	b2Joint* prismaticJoint = world.CreateJoint(&prismaticJointDef);
+	b2Joint* revoluteJoint = world.CreateJoint(&revoluteJointDef);
+
+	world.Step(1.0f / 60.0f, 6, 2);
+
+	const float tol = 1e-5f;
+	const float invTimeStep = 60.0f;
+	{
+		b2Vec2 F = distanceJoint->GetReactionForce(invTimeStep);
+		float T = distanceJoint->GetReactionTorque(invTimeStep);
+		Check(F.x == 0.0f, "distance F.x");
+		Check(b2Abs(F.y + mg) < tol, "distance F.y");
+		Check(T == 0.0f, "distance T");
+	}
+	{
+		b2Vec2 F = prismaticJoint->GetReactionForce(invTimeStep);
+		float T = prismaticJoint->GetReactionTorque(invTimeStep);
+		Check(F.x == 0.0f, "prismatic F.x");
+		Check(b2Abs(F.y + mg) < tol, "prismatic F.y");
+		Check(T == 0.0f, "prismatic T");
+	}
+	{
+		b2Vec2 F = revoluteJoint->GetReactionForce(invTimeStep);
+		float T = revoluteJoint->GetReactionTorque(invTimeStep);
+		Check(F.x == 0.0f, "revolute F.x");
+		Check(b2Abs(F.y + mg) < tol, "revolute F.y");
+		Check(T == 0.0f, "revolute T");
+	}
+}
+
+// ---- math_test.cpp ----
+
+void MathTest()
+{
+	// From issue #447
+	b2Sweep sweep{};
+	sweep.localCenter.SetZero();
+	sweep.c0.Set(-2.0f, 4.0f);
+	sweep.c.Set(3.0f, 8.0f);
+	sweep.a0 = 0.5f;
+	sweep.a = 5.0f;
+	sweep.alpha0 = 0.0f;
+
+	b2Transform transform;
+	sweep.GetTransform(&transform, 0.0f);
+	Check(transform.p.x == sweep.c0.x, "sweep c0.x");
+	Check(transform.p.y == sweep.c0.y, "sweep c0.y");
+	Check(transform.q.c == cosf(sweep.a0), "sweep cos a0");
+	Check(transform.q.s == sinf(sweep.a0), "sweep sin a0");
+
+	sweep.GetTransform(&transform, 1.0f);
+	Check(transform.p.x == sweep.c.x, "sweep c.x");
+	Check(transform.p.y == sweep.c.y, "sweep c.y");
+	Check(transform.q.c == cosf(sweep.a), "sweep cos a");
+	Check(transform.q.s == sinf(sweep.a), "sweep sin a");
+}
+
+// ---- world_test.cpp ----
+
+constinit bool begin_contact = false;
+
+class MyContactListener : public b2ContactListener
+{
+public:
+	void BeginContact(b2Contact* contact) override
+	{
+		begin_contact = true;
+	}
+};
+
+void BeginContact()
+{
+	b2World world{b2Vec2(0.0f, -10.0f)};
+	MyContactListener listener;
+	world.SetContactListener(&listener);
+
+	b2CircleShape circle;
+	circle.m_radius = 5.0f;
+
+	b2BodyDef bodyDef;
+	bodyDef.type = b2BodyType::b2_dynamicBody;
+	b2Body* bodyA = world.CreateBody(&bodyDef);
+	b2Body* bodyB = world.CreateBody(&bodyDef);
+	bodyA->CreateFixture(&circle, 0.0f);
+	bodyB->CreateFixture(&circle, 0.0f);
+	bodyA->SetTransform(b2Vec2(0.0f, 0.0f), 0.0f);
+	bodyB->SetTransform(b2Vec2(100.0f, 0.0f), 0.0f);
+
+	world.Step(1.0f / 60.0f, 6, 2);
+	Check(world.GetContactList() == nullptr, "no contact yet");
+	Check(begin_contact == false, "no BeginContact yet");
+
+	bodyB->SetTransform(b2Vec2(1.0f, 0.0f), 0.0f);
+	world.Step(1.0f / 60.0f, 6, 2);
+	Check(world.GetContactList() != nullptr, "a contact");
+	Check(begin_contact == true, "BeginContact");
+}
+
+// ---- scenes ----
+
+struct Hash
+{
+	uint32_t value = 2166136261;
+
+	void Add(uint32_t bits)
+	{
+		value = (value ^ bits) * 16777619;
+	}
+
+	void Add(float x)
+	{
+		Add(std::bit_cast<uint32_t>(x));
+	}
+
+	void Add(const b2Vec2& v)
+	{
+		Add(v.x);
+		Add(v.y);
+	}
+};
+
+void Report(std::string_view name, int32_t step, const b2World& world)
+{
+	Hash hash;
+	int32_t awake = 0;
+	for (const b2Body* b = world.GetBodyList(); b != nullptr; b = b->GetNext())
+	{
+		hash.Add(b->GetPosition());
+		hash.Add(b->GetAngle());
+		hash.Add(b->GetLinearVelocity());
+		hash.Add(b->GetAngularVelocity());
+		if (b->IsAwake())
+		{
+			++awake;
+		}
+	}
+	std::print("{} step {}: {:08x} bodies {} awake {} contacts {} proxies {} height {}\n", name, step, hash.value,
+		world.GetBodyCount(), awake, world.GetContactCount(), world.GetProxyCount(), world.GetTreeHeight());
+}
+
+/// Counts what the world tells it.
+class CountingListener : public b2ContactListener
+{
+public:
+	void BeginContact(b2Contact* contact) override
+	{
+		++begins;
+	}
+
+	void EndContact(b2Contact* contact) override
+	{
+		++ends;
+	}
+
+	void PreSolve(b2Contact* contact, const b2Manifold* oldManifold) override
+	{
+		b2WorldManifold worldManifold;
+		contact->GetWorldManifold(&worldManifold);
+		for (int32_t i = 0; i < contact->GetManifold()->pointCount; ++i)
+		{
+			hash.Add(worldManifold.points[size_t(i)]);
+			hash.Add(worldManifold.separations[size_t(i)]);
+		}
+		std::array<b2PointState, 2> state1{};
+		std::array<b2PointState, 2> state2{};
+		b2GetPointStates(state1.data(), state2.data(), oldManifold, contact->GetManifold());
+		for (int32_t i = 0; i < contact->GetManifold()->pointCount; ++i)
+		{
+			if (state2[size_t(i)] == b2PointState::b2_addState)
+			{
+				++added;
+			}
+		}
+	}
+
+	void PostSolve(b2Contact* contact, const b2ContactImpulse* impulse) override
+	{
+		for (int32_t i = 0; i < impulse->count; ++i)
+		{
+			hash.Add(impulse->normalImpulses[size_t(i)]);
+			hash.Add(impulse->tangentImpulses[size_t(i)]);
+		}
+	}
+
+	int32_t begins = 0;
+	int32_t ends = 0;
+	int32_t added = 0;
+	Hash hash;
+};
+
+void AddGround(b2World* world)
+{
+	b2BodyDef bd;
+	b2Body* ground = world->CreateBody(&bd);
+	b2EdgeShape shape;
+	shape.SetTwoSided(b2Vec2(-60.0f, 0.0f), b2Vec2(60.0f, 0.0f));
+	ground->CreateFixture(&shape, 0.0f);
+}
+
+void Pyramid(int32_t rows, int32_t steps, bool report)
+{
+	b2World world{b2Vec2(0.0f, -10.0f)};
+	AddGround(&world);
+
+	b2PolygonShape shape;
+	shape.SetAsBox(0.5f, 0.5f);
+	b2Vec2 x{-7.0f, 0.75f};
+	b2Vec2 deltaX{0.5625f, 1.25f};
+	b2Vec2 deltaY{1.125f, 0.0f};
+	for (int32_t i = 0; i < rows; ++i)
+	{
+		b2Vec2 y = x;
+		for (int32_t j = i; j < rows; ++j)
+		{
+			b2BodyDef bd;
+			bd.type = b2BodyType::b2_dynamicBody;
+			bd.position = y;
+			b2Body* body = world.CreateBody(&bd);
+			body->CreateFixture(&shape, 5.0f);
+			y += deltaY;
+		}
+		x += deltaX;
+	}
+
+	for (int32_t i = 1; i <= steps; ++i)
+	{
+		world.Step(1.0f / 60.0f, 8, 3);
+		if (report && i % 60 == 0)
+		{
+			Report("pyramid", i, world);
+		}
+	}
+	if (!report)
+	{
+		Report("big pyramid", steps, world);
+	}
+}
+
+/// Every kind of shape, falling on a chain.
+void Shapes()
+{
+	b2World world{b2Vec2(0.0f, -10.0f)};
+	CountingListener listener;
+	world.SetContactListener(&listener);
+
+	{
+		b2BodyDef bd;
+		b2Body* ground = world.CreateBody(&bd);
+		std::array<b2Vec2, 21> vs;
+		for (int32_t i = 0; i < 21; ++i)
+		{
+			float x = 20.0f - 2.0f * float(i);
+			vs[size_t(i)].Set(x, 0.02f * x * x + 0.5f * float(i % 2));
+		}
+		b2ChainShape chain;
+		chain.CreateChain(vs.data(), 21, b2Vec2(22.0f, 20.0f), b2Vec2(-22.0f, 20.0f));
+		ground->CreateFixture(&chain, 0.0f);
+
+		std::array<b2Vec2, 4> loop;
+		loop[0].Set(-1.0f, 6.0f);
+		loop[1].Set(-1.0f, 5.0f);
+		loop[2].Set(1.0f, 5.0f);
+		loop[3].Set(1.0f, 6.0f);
+		b2ChainShape box;
+		box.CreateLoop(loop.data(), 4);
+		ground->CreateFixture(&box, 0.0f);
+	}
+
+	for (int32_t i = 0; i < 90; ++i)
+	{
+		b2BodyDef bd;
+		bd.type = b2BodyType::b2_dynamicBody;
+		bd.position.Set(-8.0f + 1.7f * float(i % 10), 10.0f + 1.6f * float(i / 10));
+		bd.angle = 0.3f * float(i);
+		bd.linearVelocity.Set(0.5f * float(i % 3), -1.0f);
+		bd.linearDamping = 0.01f * float(i % 4);
+		bd.bullet = i % 7 == 0;
+		b2Body* body = world.CreateBody(&bd);
+
+		b2FixtureDef fd;
+		fd.density = 1.0f + 0.1f * float(i % 5);
+		fd.friction = 0.1f * float(i % 8);
+		fd.restitution = 0.1f * float(i % 6);
+
+		b2CircleShape circle;
+		b2PolygonShape polygon;
+		int32_t kind = i % 4;
+		if (kind == 0)
+		{
+			circle.m_radius = 0.5f;
+			circle.m_p.Set(0.1f, 0.0f);
+			fd.shape = &circle;
+		}
+		else if (kind == 1)
+		{
+			polygon.SetAsBox(0.4f, 0.6f, b2Vec2(0.1f, 0.2f), 0.5f);
+			fd.shape = &polygon;
+		}
+		else
+		{
+			std::array<b2Vec2, 8> points;
+			int32_t count = 3 + i % 6;
+			for (int32_t k = 0; k < count; ++k)
+			{
+				float angle = 2.0f * b2_pi * float(k) / float(count);
+				points[size_t(k)].Set(0.7f * cosf(angle), 0.5f * sinf(angle));
+			}
+			polygon.Set(points.data(), count);
+			fd.shape = &polygon;
+		}
+		body->CreateFixture(&fd);
+		if (kind == 3)
+		{
+			circle.m_radius = 0.3f;
+			circle.m_p.Set(0.0f, 0.8f);
+			fd.shape = &circle;
+			fd.isSensor = i % 8 == 3;
+			body->CreateFixture(&fd);
+		}
+	}
+
+	for (int32_t i = 1; i <= 600; ++i)
+	{
+		world.Step(1.0f / 60.0f, 8, 3);
+		if (i % 100 == 0)
+		{
+			Report("shapes", i, world);
+		}
+		if (i == 300)
+		{
+			// Take away every third body, and move the world.
+			int32_t n = 0;
+			b2Body* b = world.GetBodyList();
+			while (b != nullptr)
+			{
+				b2Body* next = b->GetNext();
+				if (b->GetType() == b2BodyType::b2_dynamicBody && n % 3 == 0)
+				{
+					world.DestroyBody(b);
+				}
+				++n;
+				b = next;
+			}
+			world.ShiftOrigin(b2Vec2(3.0f, -2.0f));
+		}
+	}
+	std::print("shapes: begins {} ends {} added {} hash {:08x}\n", listener.begins, listener.ends, listener.added, listener.hash.value);
+}
+
+b2Body* AddBox(b2World* world, float x, float y, float hx, float hy)
+{
+	b2BodyDef bd;
+	bd.type = b2BodyType::b2_dynamicBody;
+	bd.position.Set(x, y);
+	b2Body* body = world->CreateBody(&bd);
+	b2PolygonShape shape;
+	shape.SetAsBox(hx, hy);
+	body->CreateFixture(&shape, 2.0f);
+	return body;
+}
+
+/// Every kind of joint, with its motor, limits and springs.
+void Joints()
+{
+	b2World world{b2Vec2(0.0f, -10.0f)};
+	AddGround(&world);
+	b2Body* ground = world.GetBodyList();
+
+	// A bridge of revolute joints.
+	{
+		b2RevoluteJointDef jd;
+		b2Body* prev = ground;
+		for (int32_t i = 0; i < 20; ++i)
+		{
+			b2Body* body = AddBox(&world, -14.5f + float(i), 5.0f, 0.5f, 0.125f);
+			jd.Initialize(prev, body, b2Vec2(-15.0f + float(i), 5.0f));
+			world.CreateJoint(&jd);
+			prev = body;
+		}
+		jd.Initialize(prev, ground, b2Vec2(5.0f, 5.0f));
+		world.CreateJoint(&jd);
+	}
+
+	b2Joint* motor = nullptr;
+	b2Joint* slider = nullptr;
+	b2Body* wheel1 = AddBox(&world, 10.0f, 8.0f, 0.6f, 0.6f);
+	b2Body* wheel2 = AddBox(&world, 13.0f, 8.0f, 0.3f, 1.0f);
+	{
+		b2RevoluteJointDef jd;
+		jd.Initialize(ground, wheel1, wheel1->GetWorldCenter());
+		jd.enableMotor = true;
+		jd.motorSpeed = 2.0f;
+		jd.maxMotorTorque = 100.0f;
+		motor = world.CreateJoint(&jd);
+	}
+	{
+		b2PrismaticJointDef jd;
+		jd.Initialize(ground, wheel2, wheel2->GetWorldCenter(), b2Vec2(0.0f, 1.0f));
+		jd.lowerTranslation = -2.0f;
+		jd.upperTranslation = 3.0f;
+		jd.enableLimit = true;
+		jd.enableMotor = true;
+		jd.motorSpeed = 0.5f;
+		jd.maxMotorForce = 10.0f;
+		slider = world.CreateJoint(&jd);
+	}
+	{
+		b2GearJointDef jd;
+		jd.bodyA = wheel1;
+		jd.bodyB = wheel2;
+		jd.joint1 = motor;
+		jd.joint2 = slider;
+		jd.ratio = 0.7f;
+		world.CreateJoint(&jd);
+	}
+	{
+		b2Body* a = AddBox(&world, 20.0f, 6.0f, 0.5f, 1.0f);
+		b2Body* b = AddBox(&world, 24.0f, 6.0f, 0.7f, 1.0f);
+		b2PulleyJointDef jd;
+		jd.Initialize(a, b, b2Vec2(20.0f, 12.0f), b2Vec2(24.0f, 12.0f), b2Vec2(20.0f, 7.0f), b2Vec2(24.0f, 7.0f), 1.5f);
+		world.CreateJoint(&jd);
+	}
+	{
+		b2Body* chassis = AddBox(&world, -25.0f, 2.0f, 1.5f, 0.3f);
+		for (int32_t i = 0; i < 2; ++i)
+		{
+			b2BodyDef bd;
+			bd.type = b2BodyType::b2_dynamicBody;
+			bd.position.Set(-26.0f + 2.0f * float(i), 1.0f);
+			b2Body* wheel = world.CreateBody(&bd);
+			b2CircleShape circle;
+			circle.m_radius = 0.4f;
+			wheel->CreateFixture(&circle, 1.0f)->SetFriction(0.9f);
+
+			b2WheelJointDef jd;
+			jd.Initialize(chassis, wheel, wheel->GetPosition(), b2Vec2(0.0f, 1.0f));
+			jd.motorSpeed = -10.0f;
+			jd.maxMotorTorque = 20.0f;
+			jd.enableMotor = i == 0;
+			b2LinearStiffness(jd.stiffness, jd.damping, 4.0f, 0.7f, chassis, wheel);
+			jd.lowerTranslation = -0.25f;
+			jd.upperTranslation = 0.25f;
+			jd.enableLimit = true;
+			world.CreateJoint(&jd);
+		}
+	}
+	{
+		b2Body* prev = ground;
+		for (int32_t i = 0; i < 6; ++i)
+		{
+			b2Body* body = AddBox(&world, 30.5f + float(i), 7.0f, 0.5f, 0.125f);
+			b2WeldJointDef jd;
+			jd.Initialize(prev, body, b2Vec2(30.0f + float(i), 7.0f));
+			if (i % 2 == 1)
+			{
+				b2AngularStiffness(jd.stiffness, jd.damping, 5.0f, 0.7f, prev, body);
+			}
+			world.CreateJoint(&jd);
+			prev = body;
+		}
+	}
+	{
+		b2Body* a = AddBox(&world, -35.0f, 5.0f, 0.5f, 0.5f);
+		b2DistanceJointDef dd;
+		dd.Initialize(ground, a, b2Vec2(-38.0f, 9.0f), b2Vec2(-35.0f, 5.5f));
+		dd.minLength = 2.0f;
+		dd.maxLength = 6.0f;
+		b2LinearStiffness(dd.stiffness, dd.damping, 1.0f, 0.1f, ground, a);
+		world.CreateJoint(&dd);
+
+		b2Body* b = AddBox(&world, -42.0f, 1.0f, 0.5f, 0.5f);
+		b->SetLinearVelocity(b2Vec2(6.0f, 0.0f));
+		b->SetAngularVelocity(3.0f);
+		b2FrictionJointDef fd;
+		fd.Initialize(ground, b, b->GetWorldCenter());
+		fd.maxForce = 5.0f;
+		fd.maxTorque = 2.0f;
+		world.CreateJoint(&fd);
+
+		b2Body* c = AddBox(&world, -48.0f, 3.0f, 0.5f, 0.5f);
+		b2MotorJointDef md;
+		md.Initialize(ground, c);
+		md.maxForce = 200.0f;
+		md.maxTorque = 100.0f;
+		b2MotorJoint* target = static_cast<b2MotorJoint*>(world.CreateJoint(&md));
+		target->SetLinearOffset(b2Vec2(-46.0f, 6.0f));
+		target->SetAngularOffset(1.0f);
+	}
+	b2Body* dragged = AddBox(&world, 40.0f, 3.0f, 0.5f, 0.5f);
+	b2MouseJointDef mouseDef;
+	mouseDef.bodyA = ground;
+	mouseDef.bodyB = dragged;
+	mouseDef.target = dragged->GetPosition();
+	mouseDef.maxForce = 1000.0f * dragged->GetMass();
+	b2LinearStiffness(mouseDef.stiffness, mouseDef.damping, 5.0f, 0.7f, ground, dragged);
+	b2MouseJoint* mouse = static_cast<b2MouseJoint*>(world.CreateJoint(&mouseDef));
+
+	for (int32_t i = 1; i <= 400; ++i)
+	{
+		mouse->SetTarget(b2Vec2(40.0f + 3.0f * sinf(0.05f * float(i)), 4.0f + 2.0f * cosf(0.05f * float(i))));
+		world.Step(1.0f / 60.0f, 8, 3);
+		if (i % 100 == 0)
+		{
+			Hash hash;
+			for (b2Joint* j = world.GetJointList(); j != nullptr; j = j->GetNext())
+			{
+				hash.Add(j->GetAnchorA());
+				hash.Add(j->GetAnchorB());
+				hash.Add(j->GetReactionForce(60.0f));
+				hash.Add(j->GetReactionTorque(60.0f));
+			}
+			Report("joints", i, world);
+			std::print("joints: {} reactions {:08x}\n", world.GetJointCount(), hash.value);
+		}
+	}
+}
+
+/// Fast bodies against a thin wall: time of impact.
+void Bullets()
+{
+	b2World world{b2Vec2(0.0f, 0.0f)};
+	b2BodyDef bd;
+	b2Body* ground = world.CreateBody(&bd);
+	b2PolygonShape wall;
+	wall.SetAsBox(0.05f, 20.0f);
+	ground->CreateFixture(&wall, 0.0f);
+	for (int32_t i = 0; i < 24; ++i)
+	{
+		bd.type = b2BodyType::b2_dynamicBody;
+		bd.position.Set(-20.0f - float(i % 5), -12.0f + float(i));
+		bd.linearVelocity.Set(300.0f + 40.0f * float(i), 3.0f * float(i % 4));
+		bd.angularVelocity = 5.0f * float(i % 3);
+		bd.bullet = i % 2 == 0;
+		b2Body* body = world.CreateBody(&bd);
+		b2PolygonShape box;
+		box.SetAsBox(0.2f, 0.3f);
+		b2CircleShape circle;
+		circle.m_radius = 0.25f;
+		if (i % 3 == 0)
+		{
+			body->CreateFixture(&circle, 1.0f)->SetRestitution(0.5f);
+		}
+		else
+		{
+			body->CreateFixture(&box, 1.0f);
+		}
+	}
+	for (int32_t i = 1; i <= 60; ++i)
+	{
+		world.Step(1.0f / 60.0f, 8, 3);
+		if (i % 15 == 0)
+		{
+			Report("bullets", i, world);
+		}
+	}
+}
+
+class CountQuery : public b2QueryCallback
+{
+public:
+	bool ReportFixture(b2Fixture* fixture) override
+	{
+		++count;
+		return true;
+	}
+
+	int32_t count = 0;
+};
+
+class ClosestRay : public b2RayCastCallback
+{
+public:
+	float ReportFixture(b2Fixture* fixture, const b2Vec2& point, const b2Vec2& normal, float fraction) override
+	{
+		hit = point;
+		return fraction;
+	}
+
+	b2Vec2 hit = b2Vec2(0.0f, 0.0f);
+};
+
+/// Queries, ray casts, distances, shape casts.
+void Queries()
+{
+	b2World world{b2Vec2(0.0f, -10.0f)};
+	AddGround(&world);
+	for (int32_t i = 0; i < 200; ++i)
+	{
+		AddBox(&world, -30.0f + 3.1f * float(i % 20), 2.0f + 2.3f * float(i / 20), 0.3f + 0.05f * float(i % 7), 0.4f);
+	}
+	Hash hash;
+	int32_t found = 0;
+	for (int32_t i = 0; i < 200; ++i)
+	{
+		b2AABB aabb;
+		aabb.lowerBound.Set(-30.0f + 0.3f * float(i), 0.1f * float(i % 50));
+		aabb.upperBound = aabb.lowerBound + b2Vec2(5.0f, 4.0f);
+		CountQuery query;
+		world.QueryAABB(&query, aabb);
+		found += query.count;
+
+		ClosestRay ray;
+		float angle = 0.1f * float(i);
+		world.RayCast(&ray, b2Vec2(0.0f, 30.0f), b2Vec2(60.0f * cosf(angle), 30.0f + 60.0f * sinf(angle)));
+		hash.Add(ray.hit);
+	}
+	std::print("queries: found {} rays {:08x}\n", found, hash.value);
+
+	b2PolygonShape a;
+	a.SetAsBox(1.0f, 0.5f);
+	b2CircleShape c;
+	c.m_radius = 0.4f;
+	b2PolygonShape b;
+	b.SetAsBox(0.3f, 0.7f, b2Vec2(0.2f, 0.1f), 0.4f);
+	int32_t hits = 0;
+	int32_t overlaps = 0;
+	for (int32_t i = 0; i < 300; ++i)
+	{
+		float t = 0.021f * float(i);
+		b2Transform xfA;
+		xfA.Set(b2Vec2(0.0f, 0.0f), 0.5f * t);
+		b2Transform xfB;
+		xfB.Set(b2Vec2(3.0f * cosf(t), 2.0f * sinf(t)), t);
+
+		b2DistanceInput input;
+		input.proxyA.Set(&a, 0);
+		if (i % 2 == 0)
+		{
+			input.proxyB.Set(&b, 0);
+		}
+		else
+		{
+			input.proxyB.Set(&c, 0);
+		}
+		input.transformA = xfA;
+		input.transformB = xfB;
+		input.useRadii = true;
+		b2SimplexCache cache;
+		cache.count = 0;
+		b2DistanceOutput output;
+		b2Distance(&output, &cache, &input);
+		hash.Add(output.pointA);
+		hash.Add(output.pointB);
+		hash.Add(output.distance);
+
+		b2ShapeCastInput castInput;
+		castInput.proxyA = input.proxyA;
+		castInput.proxyB = input.proxyB;
+		// The proxy of a circle points into itself in the original too.
+		castInput.proxyA.Set(&a, 0);
+		if (i % 2 == 0)
+		{
+			castInput.proxyB.Set(&b, 0);
+		}
+		else
+		{
+			castInput.proxyB.Set(&c, 0);
+		}
+		castInput.transformA = xfA;
+		castInput.transformB = xfB;
+		castInput.translationB = -1.0f * xfB.p;
+		b2ShapeCastOutput castOutput;
+		if (b2ShapeCast(&castOutput, &castInput))
+		{
+			++hits;
+			hash.Add(castOutput.point);
+			hash.Add(castOutput.normal);
+			hash.Add(castOutput.lambda);
+		}
+		if (b2TestOverlap(&a, 0, &b, 0, xfA, xfB))
+		{
+			++overlaps;
+		}
+	}
+	std::print("distances: {:08x} hits {} overlaps {}\n", hash.value, hits, overlaps);
+}
+
+/// The soft ropes, with each model.
+void Ropes()
+{
+	constexpr int32_t N = 30;
+	std::array<b2Vec2, 30> vertices;
+	std::array<float, 30> masses = {};
+	for (int32_t i = 0; i < N; ++i)
+	{
+		vertices[size_t(i)].Set(0.25f * float(i), 20.0f);
+		masses[size_t(i)] = 1.0f;
+	}
+	masses[0] = 0.0f;
+	masses[1] = 0.0f;
+
+	for (int32_t model = 0; model < 6; ++model)
+	{
+		b2RopeTuning tuning;
+		tuning.bendHertz = 30.0f;
+		tuning.bendDamping = 4.0f;
+		tuning.bendStiffness = 1.0f;
+		tuning.bendingModel = static_cast<b2BendingModel>(model);
+		tuning.isometric = model % 2 == 0;
+		tuning.fixedEffectiveMass = model % 3 == 0;
+		tuning.damping = 0.1f;
+		tuning.stretchHertz = 30.0f;
+		tuning.stretchDamping = 4.0f;
+		tuning.stretchStiffness = 1.0f;
+		tuning.stretchingModel = model % 2 == 0 ? b2StretchingModel::b2_pbdStretchingModel : b2StretchingModel::b2_xpbdStretchingModel;
+
+		b2RopeDef def;
+		def.vertices = vertices.data();
+		def.count = N;
+		def.gravity.Set(0.0f, -10.0f);
+		def.masses = masses.data();
+		def.tuning = tuning;
+		b2Rope rope;
+		rope.Create(def);
+
+		b2Vec2 position{0.0f, 0.0f};
+		for (int32_t i = 0; i < 200; ++i)
+		{
+			position.x = 2.0f * sinf(0.03f * float(i));
+			rope.Step(1.0f / 60.0f, 6, position);
+		}
+		RopeDraw draw;
+		rope.Draw(&draw);
+		std::print("rope {}: {:08x} {}\n", model, draw.hash.value, draw.count);
+	}
+}
+
+/// What Draw hands out.
+class RopeDraw : public b2Draw
+{
+public:
+	void DrawPolygon(const b2Vec2* vertices, int32_t vertexCount, const b2Color& color) override
+	{
+		Points(vertices, vertexCount);
+	}
+
+	void DrawSolidPolygon(const b2Vec2* vertices, int32_t vertexCount, const b2Color& color) override
+	{
+		Points(vertices, vertexCount);
+	}
+
+	void DrawCircle(const b2Vec2& center, float radius, const b2Color& color) override
+	{
+		Points(&center, 1);
+	}
+
+	void DrawSolidCircle(const b2Vec2& center, float radius, const b2Vec2& axis, const b2Color& color) override
+	{
+		Points(&center, 1);
+		Points(&axis, 1);
+	}
+
+	void DrawSegment(const b2Vec2& p1, const b2Vec2& p2, const b2Color& color) override
+	{
+		Points(&p1, 1);
+		Points(&p2, 1);
+		hash.Add(color.r);
+	}
+
+	void DrawTransform(const b2Transform& xf) override
+	{
+		Points(&xf.p, 1);
+	}
+
+	void DrawPoint(const b2Vec2& p, float size, const b2Color& color) override
+	{
+		Points(&p, 1);
+	}
+
+	void Points(const b2Vec2* vertices, int32_t vertexCount)
+	{
+		for (int32_t i = 0; i < vertexCount; ++i)
+		{
+			hash.Add(vertices[i]);
+		}
+		++count;
+	}
+
+	Hash hash;
+	int32_t count = 0;
+};
+
+/// A small world drawn, and written with Dump.
+void DrawAndDump()
+{
+	b2World world{b2Vec2(0.0f, -10.0f)};
+	AddGround(&world);
+	b2Body* a = AddBox(&world, 0.0f, 3.0f, 0.5f, 0.5f);
+	b2Body* b = AddBox(&world, 1.5f, 3.0f, 0.5f, 0.25f);
+	b2CircleShape circle;
+	circle.m_radius = 0.3f;
+	circle.m_p.Set(0.0f, 0.7f);
+	b->CreateFixture(&circle, 1.0f);
+	b2RevoluteJointDef jd;
+	jd.Initialize(a, b, b2Vec2(0.75f, 3.0f));
+	jd.enableLimit = true;
+	jd.lowerAngle = -0.5f;
+	jd.upperAngle = 0.75f;
+	world.CreateJoint(&jd);
+	b2DistanceJointDef dd;
+	dd.Initialize(world.GetBodyList(), a, b2Vec2(-2.0f, 6.0f), b2Vec2(0.0f, 3.0f));
+	world.CreateJoint(&dd);
+	for (int32_t i = 0; i < 30; ++i)
+	{
+		world.Step(1.0f / 60.0f, 8, 3);
+	}
+
+	RopeDraw draw;
+	draw.SetFlags(0x001f);
+	world.SetDebugDraw(&draw);
+	world.DebugDraw();
+	std::print("draw: {:08x} {}\n", draw.hash.value, draw.count);
+	world.Dump();
+}
+
+extern "C" int32_t atoi(const char* s);
+
+/// Without an argument the tests, with a number one scene, to be timed.
+int32_t main(int32_t argc, char** argv)
+{
+	if (argc > 1)
+	{
+		int32_t which = atoi(argv[1]);
+		if (which == 0)
+		{
+			Pyramid(40, 600, false);
+		}
+		for (int32_t i = 0; which == 1 && i < 20; ++i)
+		{
+			Shapes();
+		}
+		for (int32_t i = 0; which == 2 && i < 40; ++i)
+		{
+			Joints();
+		}
+		for (int32_t i = 0; which == 3 && i < 100; ++i)
+		{
+			Queries();
+		}
+		for (int32_t i = 0; which == 4 && i < 20; ++i)
+		{
+			Ropes();
+		}
+		return 0;
+	}
+
+	HelloWorld();
+	CollisionTest();
+	JointReactions();
+	MathTest();
+	BeginContact();
+	std::print("{} passed, {} failed\n", gPass, gFail);
+	Pyramid(20, 300, true);
+	Shapes();
+	Joints();
+	Bullets();
+	Queries();
+	Ropes();
+	DrawAndDump();
+	return gFail == 0 ? 0 : 1;
+}

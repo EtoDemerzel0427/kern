@@ -1,0 +1,43 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_timer.h and src/common/b2_timer.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+struct timeval
+{
+	int64_t tv_sec = 0;
+	int32_t tv_usec = 0;
+};
+extern "C" int32_t gettimeofday(timeval* t, void* zone);
+
+/// Timer for profiling. This has platform specific code and may
+/// not work on every platform.
+export class b2Timer
+{
+public:
+
+	/// Constructor
+	b2Timer()
+	{
+		Reset();
+	}
+
+	/// Reset the timer.
+	void Reset()
+	{
+		gettimeofday(&m_start, nullptr);
+	}
+
+	/// Get the time since construction or the last reset.
+	float GetMilliseconds() const
+	{
+		timeval t;
+		gettimeofday(&t, nullptr);
+		return 1000.0f * float(t.tv_sec - m_start.tv_sec) + 0.001f * float(t.tv_usec - m_start.tv_usec);
+	}
+
+private:
+
+	timeval m_start;
+};

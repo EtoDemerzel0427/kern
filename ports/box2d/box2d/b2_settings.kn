@@ -1,0 +1,59 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_settings.h and src/common/b2_settings.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+/// @file
+/// Settings that can be overriden for your application
+///
+
+// Tunable Constants
+
+/// You can use this to change the length scale used by your game.
+/// For example for inches you could use 39.4.
+export constexpr float b2_lengthUnitsPerMeter = 1.0f;
+
+/// The maximum number of vertices on a convex polygon. You cannot increase
+/// this too much because b2BlockAllocator has a maximum object size.
+export constexpr int32_t b2_maxPolygonVertices = 8;
+
+// User data
+
+/// You can define this to inject whatever data you want in b2Body
+export struct b2BodyUserData
+{
+	/// For legacy compatibility
+	size_t pointer = 0;
+};
+
+/// You can define this to inject whatever data you want in b2Fixture
+export struct b2FixtureUserData
+{
+	/// For legacy compatibility
+	size_t pointer = 0;
+};
+
+/// You can define this to inject whatever data you want in b2Joint
+export struct b2JointUserData
+{
+	/// For legacy compatibility
+	size_t pointer = 0;
+};
+
+// Memory Allocation
+
+extern "C" void* malloc(size_t size);
+extern "C" void free(void* mem);
+
+/// Implement this function to use your own memory allocator.
+export void* b2Alloc(int32_t size)
+{
+	return malloc(size_t(size));
+}
+
+/// If you implement b2Alloc, you should also implement this function.
+export void b2Free(void* mem)
+{
+	free(mem);
+}

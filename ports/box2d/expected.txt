@@ -1,0 +1,94 @@
+0.00 4.00 0.00
+0.00 3.99 0.00
+0.00 3.98 0.00
+0.00 3.97 0.00
+0.00 3.96 0.00
+0.00 3.94 0.00
+0.00 3.92 0.00
+0.00 3.90 0.00
+0.00 3.87 0.00
+0.00 3.85 0.00
+0.00 3.82 0.00
+0.00 3.78 0.00
+0.00 3.75 0.00
+0.00 3.71 0.00
+0.00 3.67 0.00
+0.00 3.62 0.00
+0.00 3.57 0.00
+0.00 3.52 0.00
+0.00 3.47 0.00
+0.00 3.42 0.00
+0.00 3.36 0.00
+0.00 3.30 0.00
+0.00 3.23 0.00
+0.00 3.17 0.00
+0.00 3.10 0.00
+0.00 3.02 0.00
+0.00 2.95 0.00
+0.00 2.87 0.00
+0.00 2.79 0.00
+0.00 2.71 0.00
+0.00 2.62 0.00
+0.00 2.53 0.00
+0.00 2.44 0.00
+0.00 2.35 0.00
+0.00 2.25 0.00
+0.00 2.15 0.00
+0.00 2.05 0.00
+0.00 1.94 0.00
+0.00 1.83 0.00
+0.00 1.72 0.00
+0.00 1.61 0.00
+0.00 1.49 0.00
+0.00 1.37 0.00
+0.00 1.25 0.00
+0.00 1.13 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+0.00 1.01 0.00
+36 passed, 0 failed
+pyramid step 60: 38ad2d0e bodies 211 awake 210 contacts 593 proxies 211 height 10
+pyramid step 120: dff79ed5 bodies 211 awake 210 contacts 590 proxies 211 height 9
+pyramid step 180: f6f9ab85 bodies 211 awake 210 contacts 590 proxies 211 height 10
+pyramid step 240: 7a7a2f40 bodies 211 awake 210 contacts 590 proxies 211 height 9
+pyramid step 300: 2be81e09 bodies 211 awake 0 contacts 590 proxies 211 height 9
+shapes step 100: 35792ac7 bodies 91 awake 90 contacts 436 proxies 136 height 9
+shapes step 200: ffaecf0e bodies 91 awake 89 contacts 358 proxies 136 height 9
+shapes step 300: 2482f572 bodies 91 awake 89 contacts 363 proxies 136 height 8
+shapes step 400: 72c3c7dd bodies 61 awake 59 contacts 229 proxies 99 height 8
+shapes step 500: 79460eef bodies 61 awake 60 contacts 227 proxies 99 height 8
+shapes step 600: 37301b52 bodies 61 awake 0 contacts 227 proxies 99 height 8
+shapes: begins 1753 ends 1629 added 2374 hash f0d4258b
+joints step 100: 62d2cce5 bodies 38 awake 34 contacts 2 proxies 38 height 6
+joints: 37 reactions 71582c9f
+joints step 200: 2cccde28 bodies 38 awake 34 contacts 2 proxies 38 height 6
+joints: 37 reactions b6fe7c82
+joints step 300: 43e38c40 bodies 38 awake 34 contacts 3 proxies 38 height 7
+joints: 37 reactions 0ed82d08
+joints step 400: 37c718b6 bodies 38 awake 32 contacts 3 proxies 38 height 6
+joints: 37 reactions f8fc38a4
+bullets step 15: 0f2d407d bodies 25 awake 24 contacts 26 proxies 25 height 6
+bullets step 30: e79bd46f bodies 25 awake 24 contacts 10 proxies 25 height 6
+bullets step 45: 7edea281 bodies 25 awake 24 contacts 7 proxies 25 height 6
+bullets step 60: 6b4bff48 bodies 25 awake 24 contacts 4 proxies 25 height 5
+queries: found 847 rays cb464bc1
+distances: b42ffd5b hits 300 overlaps 0
+rope 0: 565958bc 88
+rope 1: 4f9830de 88
+rope 2: 62c8ecc2 88
+rope 3: 4b14682c 88
+rope 4: 561ddbe9 88
+rope 5: 99995e88 88
+draw: 68cf608d 33

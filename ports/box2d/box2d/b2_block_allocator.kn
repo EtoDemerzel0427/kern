@@ -1,0 +1,214 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_block_allocator.h and src/common/b2_block_allocator.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+export constexpr int32_t b2_blockSizeCount = 14;
+
+/// This is a small object allocator used for allocating small
+/// objects that persist for more than one time step.
+/// See: http://www.codeproject.com/useritems/Small_Block_Allocator.asp
+export class b2BlockAllocator
+{
+public:
+	b2BlockAllocator();
+	~b2BlockAllocator();
+
+	/// Allocate memory. This will use b2Alloc if the size is larger than b2_maxBlockSize.
+	void* Allocate(int32_t size);
+
+	/// Free memory. This will use b2Free if the size is larger than b2_maxBlockSize.
+	void Free(void* p, int32_t size);
+
+	void Clear();
+
+private:
+
+	b2Chunk* m_chunks = nullptr;
+	int32_t m_chunkCount = 0;
+	int32_t m_chunkSpace = 0;
+
+	std::array<b2Block*, size_t(b2_blockSizeCount)> m_freeLists = {};
+};
+
+constexpr int32_t b2_chunkSize = 16 * 1024;
+constexpr int32_t b2_maxBlockSize = 640;
+constexpr int32_t b2_chunkArrayIncrement = 128;
+
+// These are the supported object sizes. Actual allocations are rounded up the next size.
+constexpr std::array<int32_t, size_t(b2_blockSizeCount)> b2_blockSizes =
+{
+	16,		// 0
+	32,		// 1
+	64,		// 2
+	96,		// 3
+	128,	// 4
+	160,	// 5
+	192,	// 6
+	224,	// 7
+	256,	// 8
+	320,	// 9
+	384,	// 10
+	448,	// 11
+	512,	// 12
+	640,	// 13
+};
+
+// This maps an arbitrary allocation size to a suitable slot in b2_blockSizes.
+struct b2SizeMap
+{
+	constexpr b2SizeMap()
+	{
+		int32_t j = 0;
+		values[0] = 0;
+		for (int32_t i = 1; i <= b2_maxBlockSize; ++i)
+		{
+			b2Assert(j < b2_blockSizeCount);
+			if (i <= b2_blockSizes[size_t(j)])
+			{
+				values[size_t(i)] = static_cast<uint8_t>(j);
+			}
+			else
+			{
+				++j;
+				values[size_t(i)] = static_cast<uint8_t>(j);
+			}
+		}
+	}
+
+	std::array<uint8_t, size_t(b2_maxBlockSize + 1)> values = {};
+};
+
+constexpr b2SizeMap b2_sizeMap;
+
+struct b2Chunk
+{
+	int32_t blockSize = 0;
+	b2Block* blocks = nullptr;
+};
+
+struct b2Block
+{
+	b2Block* next = nullptr;
+};
+
+b2BlockAllocator::b2BlockAllocator()
+{
+	b2Assert(b2_blockSizeCount < 255);
+
+	m_chunkSpace = b2_chunkArrayIncrement;
+	m_chunkCount = 0;
+	m_chunks = static_cast<b2Chunk*>(b2Alloc(m_chunkSpace * int32_t(sizeof(b2Chunk))));
+
+	memset(m_chunks, 0, size_t(m_chunkSpace) * sizeof(b2Chunk));
+	for (b2Block*& list : m_freeLists)
+	{
+		list = nullptr;
+	}
+}
+
+b2BlockAllocator::~b2BlockAllocator()
+{
+	for (int32_t i = 0; i < m_chunkCount; ++i)
+	{
+		b2Free(m_chunks[i].blocks);
+	}
+
+	b2Free(m_chunks);
+}
+
+void* b2BlockAllocator::Allocate(int32_t size)
+{
+	if (size == 0)
+	{
+		return nullptr;
+	}
+
+	b2Assert(0 < size);
+
+	if (size > b2_maxBlockSize)
+	{
+		return b2Alloc(size);
+	}
+
+	int32_t index = b2_sizeMap.values[size_t(size)];
+	b2Assert(0 <= index && index < b2_blockSizeCount);
+
+	if (m_freeLists[size_t(index)] != nullptr)
+	{
+		b2Block* block = m_freeLists[size_t(index)];
+		m_freeLists[size_t(index)] = block->next;
+		return block;
+	}
+	else
+	{
+		if (m_chunkCount == m_chunkSpace)
+		{
+			b2Chunk* oldChunks = m_chunks;
+			m_chunkSpace += b2_chunkArrayIncrement;
+			m_chunks = static_cast<b2Chunk*>(b2Alloc(m_chunkSpace * int32_t(sizeof(b2Chunk))));
+			memcpy(m_chunks, oldChunks, size_t(m_chunkCount) * sizeof(b2Chunk));
+			memset(m_chunks + m_chunkCount, 0, size_t(b2_chunkArrayIncrement) * sizeof(b2Chunk));
+			b2Free(oldChunks);
+		}
+
+		b2Chunk* chunk = m_chunks + m_chunkCount;
+		chunk->blocks = static_cast<b2Block*>(b2Alloc(b2_chunkSize));
+		int32_t blockSize = b2_blockSizes[size_t(index)];
+		chunk->blockSize = blockSize;
+		int32_t blockCount = b2_chunkSize / blockSize;
+		b2Assert(blockCount * blockSize <= b2_chunkSize);
+		for (int32_t i = 0; i < blockCount - 1; ++i)
+		{
+			b2Block* block = reinterpret_cast<b2Block*>((reinterpret_cast<int8_t*>(chunk->blocks) + blockSize * i));
+			b2Block* next = reinterpret_cast<b2Block*>((reinterpret_cast<int8_t*>(chunk->blocks) + blockSize * (i + 1)));
+			block->next = next;
+		}
+		b2Block* last = reinterpret_cast<b2Block*>((reinterpret_cast<int8_t*>(chunk->blocks) + blockSize * (blockCount - 1)));
+		last->next = nullptr;
+
+		m_freeLists[size_t(index)] = chunk->blocks->next;
+		++m_chunkCount;
+
+		return chunk->blocks;
+	}
+}
+
+void b2BlockAllocator::Free(void* p, int32_t size)
+{
+	if (size == 0)
+	{
+		return;
+	}
+
+	b2Assert(0 < size);
+
+	if (size > b2_maxBlockSize)
+	{
+		b2Free(p);
+		return;
+	}
+
+	int32_t index = b2_sizeMap.values[size_t(size)];
+	b2Assert(0 <= index && index < b2_blockSizeCount);
+
+	b2Block* block = static_cast<b2Block*>(p);
+	block->next = m_freeLists[size_t(index)];
+	m_freeLists[size_t(index)] = block;
+}
+
+void b2BlockAllocator::Clear()
+{
+	for (int32_t i = 0; i < m_chunkCount; ++i)
+	{
+		b2Free(m_chunks[i].blocks);
+	}
+
+	m_chunkCount = 0;
+	memset(m_chunks, 0, size_t(m_chunkSpace) * sizeof(b2Chunk));
+	for (b2Block*& list : m_freeLists)
+	{
+		list = nullptr;
+	}
+}

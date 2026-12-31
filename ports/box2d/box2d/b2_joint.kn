@@ -1,0 +1,467 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_joint.h and src/dynamics/b2_joint.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+export enum class b2JointType
+
+{
+	e_unknownJoint,
+	e_revoluteJoint,
+	e_prismaticJoint,
+	e_distanceJoint,
+	e_pulleyJoint,
+	e_mouseJoint,
+	e_gearJoint,
+	e_wheelJoint,
+    e_weldJoint,
+	e_frictionJoint,
+	e_motorJoint
+};
+
+export struct b2Jacobian
+{
+	b2Vec2 linear;
+	float angularA = 0.0f;
+	float angularB = 0.0f;
+};
+
+/// A joint edge is used to connect bodies and joints together
+/// in a joint graph where each body is a node and each joint
+/// is an edge. A joint edge belongs to a doubly linked list
+/// maintained in each attached body. Each joint has two joint
+/// nodes, one for each attached body.
+export struct b2JointEdge
+{
+	b2Body* other = nullptr;			///< provides quick access to the other body attached.
+	b2Joint* joint = nullptr;			///< the joint
+	b2JointEdge* prev = nullptr;		///< the previous joint edge in the body's joint list
+	b2JointEdge* next = nullptr;		///< the next joint edge in the body's joint list
+};
+
+/// Joint definitions are used to construct joints.
+export struct b2JointDef
+{
+	b2JointDef()
+	{
+		type = b2JointType::e_unknownJoint;
+		bodyA = nullptr;
+		bodyB = nullptr;
+		collideConnected = false;
+	}
+
+	/// The joint type is set automatically for concrete joint types.
+	b2JointType type = b2JointType::e_unknownJoint;
+
+	/// Use this to attach application specific data to your joints.
+	b2JointUserData userData;
+
+	/// The first attached body.
+	b2Body* bodyA = nullptr;
+
+	/// The second attached body.
+	b2Body* bodyB = nullptr;
+
+	/// Set this flag to true if the attached bodies should collide.
+	bool collideConnected = false;
+};
+
+/// Utility to compute linear stiffness values from frequency and damping ratio
+export void b2LinearStiffness(float& stiffness, float& damping,
+	float frequencyHertz, float dampingRatio,
+	const b2Body* bodyA, const b2Body* bodyB);
+
+/// Utility to compute rotational stiffness values frequency and damping ratio
+export void b2AngularStiffness(float& stiffness, float& damping,
+	float frequencyHertz, float dampingRatio,
+	const b2Body* bodyA, const b2Body* bodyB);
+
+/// The base joint class. Joints are used to constraint two bodies together in
+/// various fashions. Some joints also feature limits and motors.
+export class b2Joint
+{
+public:
+
+	/// Get the type of the concrete joint.
+	b2JointType GetType() const;
+
+	/// Get the first body attached to this joint.
+	b2Body* GetBodyA();
+
+	/// Get the second body attached to this joint.
+	b2Body* GetBodyB();
+
+	/// Get the anchor point on bodyA in world coordinates.
+	virtual b2Vec2 GetAnchorA() const = 0;
+
+	/// Get the anchor point on bodyB in world coordinates.
+	virtual b2Vec2 GetAnchorB() const = 0;
+
+	/// Get the reaction force on bodyB at the joint anchor in Newtons.
+	virtual b2Vec2 GetReactionForce(float inv_dt) const = 0;
+
+	/// Get the reaction torque on bodyB in N*m.
+	virtual float GetReactionTorque(float inv_dt) const = 0;
+
+	/// Get the next joint the world joint list.
+	b2Joint* GetNext();
+	const b2Joint* GetNext() const;
+
+	/// Get the user data pointer.
+	b2JointUserData& GetUserData();
+	const b2JointUserData& GetUserData() const;
+
+	/// Short-cut function to determine if either body is enabled.
+	bool IsEnabled() const;
+
+	/// Get collide connected.
+	/// Note: modifying the collide connect flag won't work correctly because
+	/// the flag is only checked when fixture AABBs begin to overlap.
+	bool GetCollideConnected() const;
+
+	/// Dump this joint to the log file.
+	virtual void Dump() { b2Dump("// Dump is not supported for this joint type.\n"); }
+
+	/// Shift the origin for any points stored in world coordinates.
+	virtual void ShiftOrigin(const b2Vec2& newOrigin) { void(newOrigin);  }
+
+	/// Debug draw this joint
+	virtual void Draw(b2Draw* draw) const;
+
+protected:
+	friend class b2World;
+	friend class b2Body;
+	friend class b2Island;
+	friend class b2GearJoint;
+
+	static b2Joint* Create(const b2JointDef* def, b2BlockAllocator* allocator);
+	static void Destroy(b2Joint* joint, b2BlockAllocator* allocator);
+
+	b2Joint(const b2JointDef* def);
+
+	virtual void InitVelocityConstraints(const b2SolverData& data) = 0;
+	virtual void SolveVelocityConstraints(const b2SolverData& data) = 0;
+
+	// This returns true if the position errors are within tolerance.
+	virtual bool SolvePositionConstraints(const b2SolverData& data) = 0;
+
+	b2JointType m_type = b2JointType::e_unknownJoint;
+	b2Joint* m_prev = nullptr;
+	b2Joint* m_next = nullptr;
+	b2JointEdge m_edgeA;
+	b2JointEdge m_edgeB;
+	b2Body* m_bodyA = nullptr;
+	b2Body* m_bodyB = nullptr;
+
+	int32_t m_index = 0;
+
+	bool m_islandFlag = false;
+	bool m_collideConnected = false;
+
+	b2JointUserData m_userData;
+};
+
+b2JointType b2Joint::GetType() const
+{
+	return m_type;
+}
+
+b2Body* b2Joint::GetBodyA()
+{
+	return m_bodyA;
+}
+
+b2Body* b2Joint::GetBodyB()
+{
+	return m_bodyB;
+}
+
+b2Joint* b2Joint::GetNext()
+{
+	return m_next;
+}
+
+const b2Joint* b2Joint::GetNext() const
+{
+	return m_next;
+}
+
+b2JointUserData& b2Joint::GetUserData()
+{
+	return m_userData;
+}
+
+const b2JointUserData& b2Joint::GetUserData() const
+{
+	return m_userData;
+}
+
+bool b2Joint::GetCollideConnected() const
+{
+	return m_collideConnected;
+}
+
+void b2LinearStiffness(float& stiffness, float& damping,
+	float frequencyHertz, float dampingRatio,
+	const b2Body* bodyA, const b2Body* bodyB)
+{
+	float massA = bodyA->GetMass();
+	float massB = bodyB->GetMass();
+	float mass = 0.0f;
+	if (massA > 0.0f && massB > 0.0f)
+	{
+		mass = massA * massB / (massA + massB);
+	}
+	else if (massA > 0.0f)
+	{
+		mass = massA;
+	}
+	else
+	{
+		mass = massB;
+	}
+
+	float omega = 2.0f * b2_pi * frequencyHertz;
+	stiffness = mass * omega * omega;
+	damping = 2.0f * mass * dampingRatio * omega;
+}
+
+void b2AngularStiffness(float& stiffness, float& damping,
+	float frequencyHertz, float dampingRatio,
+	const b2Body* bodyA, const b2Body* bodyB)
+{
+	float IA = bodyA->GetInertia();
+	float IB = bodyB->GetInertia();
+	float I = 0.0f;
+	if (IA > 0.0f && IB > 0.0f)
+	{
+		I = IA * IB / (IA + IB);
+	}
+	else if (IA > 0.0f)
+	{
+		I = IA;
+	}
+	else
+	{
+		I = IB;
+	}
+
+	float omega = 2.0f * b2_pi * frequencyHertz;
+	stiffness = I * omega * omega;
+	damping = 2.0f * I * dampingRatio * omega;
+}
+
+b2Joint* b2Joint::Create(const b2JointDef* def, b2BlockAllocator* allocator)
+{
+	b2Joint* joint = nullptr;
+
+	switch (def->type)
+	{
+	case b2JointType::e_distanceJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2DistanceJoint)));
+			joint = std::construct_at(static_cast<b2DistanceJoint*>(mem), static_cast<const b2DistanceJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_mouseJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2MouseJoint)));
+			joint = std::construct_at(static_cast<b2MouseJoint*>(mem), static_cast<const b2MouseJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_prismaticJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2PrismaticJoint)));
+			joint = std::construct_at(static_cast<b2PrismaticJoint*>(mem), static_cast<const b2PrismaticJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_revoluteJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2RevoluteJoint)));
+			joint = std::construct_at(static_cast<b2RevoluteJoint*>(mem), static_cast<const b2RevoluteJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_pulleyJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2PulleyJoint)));
+			joint = std::construct_at(static_cast<b2PulleyJoint*>(mem), static_cast<const b2PulleyJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_gearJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2GearJoint)));
+			joint = std::construct_at(static_cast<b2GearJoint*>(mem), static_cast<const b2GearJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_wheelJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2WheelJoint)));
+			joint = std::construct_at(static_cast<b2WheelJoint*>(mem), static_cast<const b2WheelJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_weldJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2WeldJoint)));
+			joint = std::construct_at(static_cast<b2WeldJoint*>(mem), static_cast<const b2WeldJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_frictionJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2FrictionJoint)));
+			joint = std::construct_at(static_cast<b2FrictionJoint*>(mem), static_cast<const b2FrictionJointDef*>(def));
+		}
+		break;
+
+	case b2JointType::e_motorJoint:
+		{
+			void* mem = allocator->Allocate(int32_t(sizeof(b2MotorJoint)));
+			joint = std::construct_at(static_cast<b2MotorJoint*>(mem), static_cast<const b2MotorJointDef*>(def));
+		}
+		break;
+
+	default:
+		b2Assert(false);
+		break;
+	}
+
+	return joint;
+}
+
+void b2Joint::Destroy(b2Joint* joint, b2BlockAllocator* allocator)
+{
+	std::destroy_at(joint);
+	switch (joint->m_type)
+	{
+	case b2JointType::e_distanceJoint:
+		allocator->Free(joint, int32_t(sizeof(b2DistanceJoint)));
+		break;
+
+	case b2JointType::e_mouseJoint:
+		allocator->Free(joint, int32_t(sizeof(b2MouseJoint)));
+		break;
+
+	case b2JointType::e_prismaticJoint:
+		allocator->Free(joint, int32_t(sizeof(b2PrismaticJoint)));
+		break;
+
+	case b2JointType::e_revoluteJoint:
+		allocator->Free(joint, int32_t(sizeof(b2RevoluteJoint)));
+		break;
+
+	case b2JointType::e_pulleyJoint:
+		allocator->Free(joint, int32_t(sizeof(b2PulleyJoint)));
+		break;
+
+	case b2JointType::e_gearJoint:
+		allocator->Free(joint, int32_t(sizeof(b2GearJoint)));
+		break;
+
+	case b2JointType::e_wheelJoint:
+		allocator->Free(joint, int32_t(sizeof(b2WheelJoint)));
+		break;
+
+	case b2JointType::e_weldJoint:
+		allocator->Free(joint, int32_t(sizeof(b2WeldJoint)));
+		break;
+
+	case b2JointType::e_frictionJoint:
+		allocator->Free(joint, int32_t(sizeof(b2FrictionJoint)));
+		break;
+
+	case b2JointType::e_motorJoint:
+		allocator->Free(joint, int32_t(sizeof(b2MotorJoint)));
+		break;
+
+	default:
+		b2Assert(false);
+		break;
+	}
+}
+
+b2Joint::b2Joint(const b2JointDef* def)
+{
+	b2Assert(def->bodyA != def->bodyB);
+
+	m_type = def->type;
+	m_prev = nullptr;
+	m_next = nullptr;
+	m_bodyA = def->bodyA;
+	m_bodyB = def->bodyB;
+	m_index = 0;
+	m_collideConnected = def->collideConnected;
+	m_islandFlag = false;
+	m_userData = def->userData;
+
+	m_edgeA.joint = nullptr;
+	m_edgeA.other = nullptr;
+	m_edgeA.prev = nullptr;
+	m_edgeA.next = nullptr;
+
+	m_edgeB.joint = nullptr;
+	m_edgeB.other = nullptr;
+	m_edgeB.prev = nullptr;
+	m_edgeB.next = nullptr;
+}
+
+bool b2Joint::IsEnabled() const
+{
+	return m_bodyA->IsEnabled() && m_bodyB->IsEnabled();
+}
+
+void b2Joint::Draw(b2Draw* draw) const
+{
+	const b2Transform& xf1 = m_bodyA->GetTransform();
+	const b2Transform& xf2 = m_bodyB->GetTransform();
+	b2Vec2 x1 = xf1.p;
+	b2Vec2 x2 = xf2.p;
+	b2Vec2 p1 = GetAnchorA();
+	b2Vec2 p2 = GetAnchorB();
+
+	b2Color color{0.5f, 0.8f, 0.8f};
+
+	switch (m_type)
+	{
+	case b2JointType::e_distanceJoint:
+		draw->DrawSegment(p1, p2, color);
+		break;
+
+	case b2JointType::e_pulleyJoint:
+	{
+		const b2PulleyJoint* pulley = static_cast<const b2PulleyJoint*>(this);
+		b2Vec2 s1 = pulley->GetGroundAnchorA();
+		b2Vec2 s2 = pulley->GetGroundAnchorB();
+		draw->DrawSegment(s1, p1, color);
+		draw->DrawSegment(s2, p2, color);
+		draw->DrawSegment(s1, s2, color);
+	}
+	break;
+
+	case b2JointType::e_mouseJoint:
+	{
+		b2Color c;
+		c.Set(0.0f, 1.0f, 0.0f);
+		draw->DrawPoint(p1, 4.0f, c);
+		draw->DrawPoint(p2, 4.0f, c);
+
+		c.Set(0.8f, 0.8f, 0.8f);
+		draw->DrawSegment(p1, p2, c);
+
+	}
+	break;
+
+	default:
+		draw->DrawSegment(x1, p1, color);
+		draw->DrawSegment(p1, p2, color);
+		draw->DrawSegment(x2, p2, color);
+		break;
+}
+}

@@ -1,0 +1,153 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_common.h.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+export constexpr float b2_maxFloat = std::numeric_limits<float>::max();
+export constexpr float b2_epsilon = std::numeric_limits<float>::epsilon();
+export constexpr float b2_pi = 3.14159265359f;
+
+/// @file
+/// Global tuning constants based on meters-kilograms-seconds (MKS) units.
+///
+
+// Collision
+
+/// The maximum number of contact points between two convex shapes. Do
+/// not change this value.
+export constexpr int32_t b2_maxManifoldPoints = 2;
+
+/// This is used to fatten AABBs in the dynamic tree. This allows proxies
+/// to move by a small amount without triggering a tree adjustment.
+/// This is in meters.
+export constexpr float b2_aabbExtension = 0.1f * b2_lengthUnitsPerMeter;
+
+/// This is used to fatten AABBs in the dynamic tree. This is used to predict
+/// the future position based on the current displacement.
+/// This is a dimensionless multiplier.
+export constexpr float b2_aabbMultiplier = 4.0f;
+
+/// A small length used as a collision and constraint tolerance. Usually it is
+/// chosen to be numerically significant, but visually insignificant. In meters.
+export constexpr float b2_linearSlop = 0.005f * b2_lengthUnitsPerMeter;
+
+/// A small angle used as a collision and constraint tolerance. Usually it is
+/// chosen to be numerically significant, but visually insignificant.
+export constexpr float b2_angularSlop = 2.0f / 180.0f * b2_pi;
+
+/// The radius of the polygon/edge shape skin. This should not be modified. Making
+/// this smaller means polygons will have an insufficient buffer for continuous collision.
+/// Making it larger may create artifacts for vertex collision.
+export constexpr float b2_polygonRadius = 2.0f * b2_linearSlop;
+
+/// Maximum number of sub-steps per contact in continuous physics simulation.
+export constexpr int32_t b2_maxSubSteps = 8;
+
+// Dynamics
+
+/// Maximum number of contacts to be handled to solve a TOI impact.
+export constexpr int32_t b2_maxTOIContacts = 32;
+
+/// The maximum linear position correction used when solving constraints. This helps to
+/// prevent overshoot. Meters.
+export constexpr float b2_maxLinearCorrection = 0.2f * b2_lengthUnitsPerMeter;
+
+/// The maximum angular position correction used when solving constraints. This helps to
+/// prevent overshoot.
+export constexpr float b2_maxAngularCorrection = 8.0f / 180.0f * b2_pi;
+
+/// The maximum linear translation of a body per step. This limit is very large and is used
+/// to prevent numerical problems. You shouldn't need to adjust this. Meters.
+export constexpr float b2_maxTranslation = 2.0f * b2_lengthUnitsPerMeter;
+export constexpr float b2_maxTranslationSquared = b2_maxTranslation * b2_maxTranslation;
+
+/// The maximum angular velocity of a body. This limit is very large and is used
+/// to prevent numerical problems. You shouldn't need to adjust this.
+export constexpr float b2_maxRotation = 0.5f * b2_pi;
+export constexpr float b2_maxRotationSquared = b2_maxRotation * b2_maxRotation;
+
+/// This scale factor controls how fast overlap is resolved. Ideally this would be 1 so
+/// that overlap is removed in one time step. However using values close to 1 often lead
+/// to overshoot.
+export constexpr float b2_baumgarte = 0.2f;
+export constexpr float b2_toiBaumgarte = 0.75f;
+
+// Sleep
+
+/// The time that a body must be still before it will go to sleep.
+export constexpr float b2_timeToSleep = 0.5f;
+
+/// A body cannot sleep if its linear velocity is above this tolerance.
+export constexpr float b2_linearSleepTolerance = 0.01f * b2_lengthUnitsPerMeter;
+
+/// A body cannot sleep if its angular velocity is above this tolerance.
+export constexpr float b2_angularSleepTolerance = 2.0f / 180.0f * b2_pi;
+
+/// The assert of the original, which is off in a release build as well.
+constexpr bool b2DEBUG = false;
+constexpr void b2Assert(bool holds, std::source_location at = std::source_location::current())
+{
+	if constexpr (b2DEBUG)
+	{
+		if (!holds)
+		{
+			std::panic(c"assertion failed", at);
+		}
+	}
+}
+
+/// Dump to a file. Only one dump file allowed at a time.
+struct FILE {};
+extern "C" FILE* fopen(const char* path, const char* mode);
+extern "C" int32_t fclose(FILE* file);
+extern "C" size_t fwrite(const void* from, size_t size, size_t count, FILE* file);
+
+constinit FILE* b2_dumpFile = nullptr;
+
+export void b2OpenDump(const char* fileName)
+{
+	b2Assert(b2_dumpFile == nullptr);
+	b2_dumpFile = fopen(fileName, c"w");
+}
+
+/// The original takes a format of printf.
+export template <typename... Args>
+void b2Dump(std::format_string<Args...> format, const Args&... args)
+{
+	if (b2_dumpFile == nullptr)
+	{
+		return;
+	}
+
+	std::string text = std::format(format, args...);
+	fwrite(text.data(), 1, text.size(), b2_dumpFile);
+}
+
+export void b2CloseDump()
+{
+	fclose(b2_dumpFile);
+	b2_dumpFile = nullptr;
+}
+
+/// Version numbering scheme.
+/// See http://en.wikipedia.org/wiki/Software_versioning
+export struct b2Version
+{
+	int32_t major = 0;		///< significant changes
+	int32_t minor = 0;		///< incremental changes
+	int32_t revision = 0;		///< bug fixes
+};
+
+/// Current version. (2.4.2 still says so.)
+export constexpr b2Version b2_version{2, 4, 1};
+
+// The C library, as the original uses it.
+extern "C" float sqrtf(float x);
+extern "C" float atan2f(float y, float x);
+extern "C" float sinf(float x);
+extern "C" float cosf(float x);
+extern "C" float floorf(float x);
+extern "C" float expf(float x);
+extern "C" void* memcpy(void* to, const void* from, size_t n);
+extern "C" void* memset(void* to, int32_t value, size_t n);

@@ -21,7 +21,7 @@
 多数是照着编译错误改的写法，意思不变：
 
 - 指针和 `nullptr` 比较，字符和 `'\0'` 比较，不再直接当条件；`0` 不再当空指针。
-- 整数之间的转换写出来；没有 `U`、`L`、`f` 后缀。
+- 整数之间的转换写出来；整数没有 `U`、`L` 后缀。
 - 固定长度的数组是 `std::array`；`new`、`delete` 是 `std::allocate`、`std::construct_at`、`std::destroy_at`、`std::deallocate`。`deallocate` 要给出长度，所以 `XMLDocument` 多了一个成员 `_charBufferSize`。
 - 用 `|` 组合的标志（`StrPair::Mode`）是整数常量，其余的 `enum` 是 `enum class`。
 - `DynArray` 的 `_pool` 放在 `_mem` 前面：`_mem` 的初值来自 `_pool`，Kern 要求先声明的先有值。

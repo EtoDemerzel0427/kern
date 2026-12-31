@@ -40,6 +40,8 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 
 `ports/tinyxml2/` 是用 Kern 改写的 tinyxml2，它自带的测试也在 `check-kern` 里跑。改了哪些写法、和 C++ 版的对照、还缺什么，见 [ports/tinyxml2/README.md](ports/tinyxml2/README.md)。
 
+`ports/box2d/` 是用 Kern 改写的 Box2D 2.4.2，模拟的结果和 C++ 版逐位相同，见 [ports/box2d/README.md](ports/box2d/README.md)。
+
 ## 用法
 
 ```bash

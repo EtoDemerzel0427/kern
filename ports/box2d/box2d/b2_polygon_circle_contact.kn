@@ -1,0 +1,42 @@
+// Box2D 2.4.2 in Kern: src/dynamics/b2_polygon_circle_contact.h and src/dynamics/b2_polygon_circle_contact.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+class b2PolygonAndCircleContact : public b2Contact
+{
+public:
+	static b2Contact* Create(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB, b2BlockAllocator* allocator);
+	static void Destroy(b2Contact* contact, b2BlockAllocator* allocator);
+
+	b2PolygonAndCircleContact(b2Fixture* fixtureA, b2Fixture* fixtureB);
+
+	void Evaluate(b2Manifold* manifold, const b2Transform& xfA, const b2Transform& xfB) override;
+};
+
+b2Contact* b2PolygonAndCircleContact::Create(b2Fixture* fixtureA, int32_t, b2Fixture* fixtureB, int32_t, b2BlockAllocator* allocator)
+{
+	void* mem = allocator->Allocate(int32_t(sizeof(b2PolygonAndCircleContact)));
+	return std::construct_at(static_cast<b2PolygonAndCircleContact*>(mem), fixtureA, fixtureB);
+}
+
+void b2PolygonAndCircleContact::Destroy(b2Contact* contact, b2BlockAllocator* allocator)
+{
+	std::destroy_at(static_cast<b2PolygonAndCircleContact*>(contact));
+	allocator->Free(contact, int32_t(sizeof(b2PolygonAndCircleContact)));
+}
+
+b2PolygonAndCircleContact::b2PolygonAndCircleContact(b2Fixture* fixtureA, b2Fixture* fixtureB)
+: b2Contact(fixtureA, 0, fixtureB, 0)
+{
+	b2Assert(m_fixtureA->GetType() == b2Shape::Type::e_polygon);
+	b2Assert(m_fixtureB->GetType() == b2Shape::Type::e_circle);
+}
+
+void b2PolygonAndCircleContact::Evaluate(b2Manifold* manifold, const b2Transform& xfA, const b2Transform& xfB)
+{
+	b2CollidePolygonAndCircle(	manifold,
+								static_cast<b2PolygonShape*>(m_fixtureA->GetShape()), xfA,
+								static_cast<b2CircleShape*>(m_fixtureB->GetShape()), xfB);
+}

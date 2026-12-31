@@ -1,0 +1,45 @@
+// Box2D 2.4.2 in Kern: src/dynamics/b2_chain_circle_contact.h and src/dynamics/b2_chain_circle_contact.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+class b2ChainAndCircleContact : public b2Contact
+{
+public:
+	static b2Contact* Create(	b2Fixture* fixtureA, int32_t indexA,
+								b2Fixture* fixtureB, int32_t indexB, b2BlockAllocator* allocator);
+	static void Destroy(b2Contact* contact, b2BlockAllocator* allocator);
+
+	b2ChainAndCircleContact(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB);
+
+	void Evaluate(b2Manifold* manifold, const b2Transform& xfA, const b2Transform& xfB) override;
+};
+
+b2Contact* b2ChainAndCircleContact::Create(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB, b2BlockAllocator* allocator)
+{
+	void* mem = allocator->Allocate(int32_t(sizeof(b2ChainAndCircleContact)));
+	return std::construct_at(static_cast<b2ChainAndCircleContact*>(mem), fixtureA, indexA, fixtureB, indexB);
+}
+
+void b2ChainAndCircleContact::Destroy(b2Contact* contact, b2BlockAllocator* allocator)
+{
+	std::destroy_at(static_cast<b2ChainAndCircleContact*>(contact));
+	allocator->Free(contact, int32_t(sizeof(b2ChainAndCircleContact)));
+}
+
+b2ChainAndCircleContact::b2ChainAndCircleContact(b2Fixture* fixtureA, int32_t indexA, b2Fixture* fixtureB, int32_t indexB)
+: b2Contact(fixtureA, indexA, fixtureB, indexB)
+{
+	b2Assert(m_fixtureA->GetType() == b2Shape::Type::e_chain);
+	b2Assert(m_fixtureB->GetType() == b2Shape::Type::e_circle);
+}
+
+void b2ChainAndCircleContact::Evaluate(b2Manifold* manifold, const b2Transform& xfA, const b2Transform& xfB)
+{
+	b2ChainShape* chain = static_cast<b2ChainShape*>(m_fixtureA->GetShape());
+	b2EdgeShape edge;
+	chain->GetChildEdge(&edge, m_indexA);
+	b2CollideEdgeAndCircle(	manifold, &edge, xfA,
+							static_cast<b2CircleShape*>(m_fixtureB->GetShape()), xfB);
+}

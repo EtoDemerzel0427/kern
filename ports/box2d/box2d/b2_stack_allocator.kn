@@ -1,0 +1,113 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_stack_allocator.h and src/common/b2_stack_allocator.cpp.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+export constexpr int32_t b2_stackSize = 100 * 1024;	// 100k
+export constexpr int32_t b2_maxStackEntries = 32;
+
+export struct b2StackEntry
+{
+	char* data = nullptr;
+	int32_t size = 0;
+	bool usedMalloc = false;
+};
+
+// This is a stack allocator used for fast per step allocations.
+// You must nest allocate/free pairs. The code will assert
+// if you try to interleave multiple allocate/free pairs.
+/// The memory of the stack. A union with a constructor that does nothing
+/// starts out with no value, like the array of the original.
+export union b2StackMemory
+{
+	b2StackMemory() {}
+
+	std::array<char, size_t(b2_stackSize)> bytes;
+};
+
+export class b2StackAllocator
+{
+public:
+	b2StackAllocator();
+	~b2StackAllocator();
+
+	void* Allocate(int32_t size);
+	void Free(void* p);
+
+	int32_t GetMaxAllocation() const;
+
+private:
+
+	b2StackMemory m_data;
+	int32_t m_index = 0;
+
+	int32_t m_allocation = 0;
+	int32_t m_maxAllocation = 0;
+
+	std::array<b2StackEntry, size_t(b2_maxStackEntries)> m_entries;
+	int32_t m_entryCount = 0;
+};
+
+b2StackAllocator::b2StackAllocator()
+{
+	m_index = 0;
+	m_allocation = 0;
+	m_maxAllocation = 0;
+	m_entryCount = 0;
+}
+
+b2StackAllocator::~b2StackAllocator()
+{
+	b2Assert(m_index == 0);
+	b2Assert(m_entryCount == 0);
+}
+
+void* b2StackAllocator::Allocate(int32_t size)
+{
+	b2Assert(m_entryCount < b2_maxStackEntries);
+
+	b2StackEntry* entry = m_entries.data() + m_entryCount;
+	entry->size = size;
+	if (m_index + size > b2_stackSize)
+	{
+		entry->data = static_cast<char*>(b2Alloc(size));
+		entry->usedMalloc = true;
+	}
+	else
+	{
+		entry->data = m_data.bytes.data() + m_index;
+		entry->usedMalloc = false;
+		m_index += size;
+	}
+
+	m_allocation += size;
+	m_maxAllocation = b2Max(m_maxAllocation, m_allocation);
+	++m_entryCount;
+
+	return entry->data;
+}
+
+void b2StackAllocator::Free(void* p)
+{
+	b2Assert(m_entryCount > 0);
+	b2StackEntry* entry = m_entries.data() + m_entryCount - 1;
+	b2Assert(p == entry->data);
+	if (entry->usedMalloc)
+	{
+		b2Free(p);
+	}
+	else
+	{
+		m_index -= entry->size;
+	}
+	m_allocation -= entry->size;
+	--m_entryCount;
+
+	p = nullptr;
+}
+
+int32_t b2StackAllocator::GetMaxAllocation() const
+{
+	return m_maxAllocation;
+}

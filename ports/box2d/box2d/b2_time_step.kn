@@ -1,0 +1,51 @@
+// Box2D 2.4.2 in Kern: include/box2d/b2_time_step.h.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2019 Erin Catto. MIT License, see ../LICENSE.txt.
+
+import std;
+
+/// Profiling data. Times are in milliseconds.
+export struct b2Profile
+{
+	float step = 0.0f;
+	float collide = 0.0f;
+	float solve = 0.0f;
+	float solveInit = 0.0f;
+	float solveVelocity = 0.0f;
+	float solvePosition = 0.0f;
+	float broadphase = 0.0f;
+	float solveTOI = 0.0f;
+};
+
+/// This is an internal structure.
+export struct b2TimeStep
+{
+	float dt = 0.0f;			// time step
+	float inv_dt = 0.0f;		// inverse time step (0 if dt == 0).
+	float dtRatio = 0.0f;	// dt * inv_dt0
+	int32_t velocityIterations = 0;
+	int32_t positionIterations = 0;
+	bool warmStarting = false;
+};
+
+/// This is an internal structure.
+export struct b2Position
+{
+	b2Vec2 c;
+	float a = 0.0f;
+};
+
+/// This is an internal structure.
+export struct b2Velocity
+{
+	b2Vec2 v;
+	float w = 0.0f;
+};
+
+/// Solver Data
+export struct b2SolverData
+{
+	b2TimeStep step;
+	b2Position* positions = nullptr;
+	b2Velocity* velocities = nullptr;
+};
