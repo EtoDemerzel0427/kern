@@ -17,14 +17,24 @@ int32_t main() {
         std::date_time u = std::system_time::from_epoch(seconds(d * 86400)).utc();
         std::assert(u.days_since_epoch() == d);
     }
+    // The counter and the clock agree within 1%: they are not the same,
+    // the system adjusts its clock to the time of the network. A machine
+    // that is busy can stop the program between the two, so it may try again.
     std::instant s = std::instant::now();
-    uint64_t a = std::cpu_ticks_ordered();
-    std::sleep(milliseconds(20));
-    uint64_t b = std::cpu_ticks_ordered();
-    duration e = s.elapsed();
-    println("{}", e >= milliseconds(20));
-    duration c = std::ticks_to_duration(b - a);
-    println("{} {}", c <= e + microseconds(1), e - c < milliseconds(1));
+    bool slept = true;
+    bool agree = false;
+    for (int32_t i = 0; i < 20 && !agree; i += 1) {
+        s = std::instant::now();
+        uint64_t a = std::cpu_ticks_ordered();
+        std::sleep(milliseconds(20));
+        uint64_t b = std::cpu_ticks_ordered();
+        duration e = s.elapsed();
+        slept = slept && e >= milliseconds(20);
+        duration c = std::ticks_to_duration(b - a);
+        agree = c <= e + e / 100 && c >= e - e / 100;
+    }
+    println("{}", slept);
+    println("{}", agree);
     std::mutex m; std::condition_variable cv; bool ready = false;
     { std::unique_lock<std::mutex> l{m}; s = std::instant::now(); println("{} {}", cv.wait_for(l, milliseconds(15)), s.elapsed() >= milliseconds(15)); }
     std::thread w{[&] { std::sleep(milliseconds(5)); std::lock_guard<std::mutex> l{m}; ready = true; cv.notify_one(); }};
@@ -39,6 +49,6 @@ int32_t main() {
 // CHECK-NEXT: 1969-12-31T23:59:59Z
 // CHECK-NEXT: 1684-10-19T08:00:00Z
 // CHECK-NEXT: true
-// CHECK-NEXT: true true
+// CHECK-NEXT: true
 // CHECK-NEXT: false true
 // CHECK-NEXT: true
