@@ -114,7 +114,12 @@ public:
     }
 
     constexpr size_t size() const {
-        return is_long() ? rep_.heap.size : 23 - size_t(uint8_t(rep_.local.unchecked(23)));
+        if consteval {
+            return is_long() ? rep_.heap.size : 23 - size_t(uint8_t(rep_.local.unchecked(23)));
+        }
+        // The last byte once, for both: below zero for one on the heap.
+        int64_t last = int64_t(int8_t(uint8_t(reinterpret_cast<const char*>(this)[23])));
+        return last < 0 ? rep_.heap.size : size_t(23 - last);
     }
     constexpr size_t length() const { return size(); }
     constexpr bool empty() const { return size() == 0; }
@@ -360,10 +365,11 @@ public:
         }
         set_size(written);
     }
+    /// Exchanges the 24 bytes, whatever is in them.
     constexpr void swap(string& other) {
-        string held = std::move(other);
-        other = std::move(*this);
-        *this = std::move(held);
+        string_rep_ held = rep_;
+        rep_ = other.rep_;
+        other.rep_ = held;
     }
 
     constexpr string substr(size_t pos, size_t count,
@@ -447,7 +453,7 @@ private:
         if consteval {
             return std::is_within_lifetime(&rep_.heap);
         }
-        return (uint8_t(reinterpret_cast<const char*>(this)[23]) & 0x80) != 0;
+        return int8_t(uint8_t(reinterpret_cast<const char*>(this)[23])) < 0;
     }
     constexpr string_view view() const { return string_view{data(), size()}; }
 
@@ -461,7 +467,15 @@ private:
         data()[n] = '\0';
     }
     /// An empty string in the object, whatever the members held.
-    constexpr void forget() { rep_ = string_rep_{}; }
+    constexpr void forget() {
+        if consteval {
+            rep_ = string_rep_{};
+        } else {
+            // The two bytes that make it empty; the others may stay.
+            reinterpret_cast<char*>(this)[0] = '\0';
+            reinterpret_cast<char*>(this)[23] = char(23);
+        }
+    }
     /// Gives the block back, if there is one; the members are stale.
     constexpr void release() {
         if (is_long()) {
@@ -576,6 +590,9 @@ private:
 
     string_rep_ rep_;
 };
+
+/// Without the three moves of the other std::swap.
+export constexpr void swap(string& a, string& b) { a.swap(b); }
 
 // memcpy and memmove of characters. While compiling they go one at a
 // time, and memmove through a block of its own: which of two addresses

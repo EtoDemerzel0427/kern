@@ -95,7 +95,7 @@ The libraries' own assertions are off on both sides. The C++ uses plain arrays a
 | `flat_map`, find among 100,000 | 24 ns | 41 ns | 41 ns |
 | `std::sort`, 1,000,000 random `int32_t` | 15 ms | 19 ms | 19 ms |
 | `std::sort`, 1,000,000 structs by an `int32_t` field | 19 ms | 52 ms | 50 ms |
-| `std::sort`, 100,000 strings | 12.5 ms | 11.9 ms | 11.9 ms |
+| `std::sort`, 100,000 strings | 12.0 ms | 12.0 ms | 11.7 ms |
 | `std::stable_sort`, 1,000,000 random `int32_t` | 3.1 ms | 12.1 ms | 12.1 ms |
 | `std::stable_sort`, 1,000,000 structs by an `int32_t` field | 3.9 ms | 47.7 ms | 48.1 ms |
 | `vector`, random index | 0.46 ns | 0.46 ns | 0.45 ns |

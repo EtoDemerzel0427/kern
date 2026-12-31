@@ -95,7 +95,7 @@ Kern 总是检查下标和断言，没有关掉的开关。C++ 平时不检查�
 | `flat_map`，在 10 万个键里查找 | 24 ns | 41 ns | 41 ns |
 | `std::sort`，100 万个随机 `int32_t` | 15 ms | 19 ms | 19 ms |
 | `std::sort`，100 万个结构体，按一个 `int32_t` 字段 | 19 ms | 52 ms | 50 ms |
-| `std::sort`，10 万个字符串 | 12.5 ms | 11.9 ms | 11.9 ms |
+| `std::sort`，10 万个字符串 | 12.0 ms | 12.0 ms | 11.7 ms |
 | `std::stable_sort`，100 万个随机 `int32_t` | 3.1 ms | 12.1 ms | 12.1 ms |
 | `std::stable_sort`，100 万个结构体，按一个 `int32_t` 字段 | 3.9 ms | 47.7 ms | 48.1 ms |
 | `vector` 随机下标 | 0.46 ns | 0.46 ns | 0.45 ns |
