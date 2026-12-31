@@ -45,6 +45,10 @@ public:
   /// (kir::DebugInfo).
   void keepDebugInfo();
 
+  /// Calls of std::debug_assert do nothing, and what they check is not
+  /// computed.
+  void leaveOutDebugAsserts();
+
   /// For the next lowerConstant: the value is computed for
   /// a use of default code at Loc, in function Fn (or the constructor the
   /// compiler would write for class Implicit), which is what

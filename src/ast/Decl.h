@@ -756,6 +756,9 @@ public:
   /// An operator function is an ordinary function with a special name.
   llvm::StringRef getOperatorSpelling() const;
   bool isOperator() const { return !getOperatorSpelling().empty(); }
+  /// std::debug_assert, whose calls -fno-debug-assert leaves out together
+  /// with their arguments.
+  bool isDebugAssert() const;
   /// Marked 'implicit' (spec §5.2): a constructor with one parameter, or
   /// a conversion operator, that converts without being asked.
   bool isConverting() const { return IsConverting; }

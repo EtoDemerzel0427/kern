@@ -1363,6 +1363,41 @@ TypedChecker::Choice TypedChecker::resolve(Candidates &C, Operands &Args) {
   return Result;
 }
 
+void TypedChecker::checkNoEffect(hir::Expr *E) {
+  auto Changes = [&] {
+    switch (E->K) {
+    case hir::Kind::Assign:
+    case hir::Kind::AssignClass:
+    case hir::Kind::Step:
+    case hir::Kind::Try:
+      return true;
+    case hir::Kind::Call: {
+      // A class's own: "+=", but not "==" and "<=".
+      llvm::StringRef Op = cast<hir::Call>(E)->F->getOperatorSpelling();
+      return Op == "++" || Op == "--" ||
+             (Op.ends_with("=") &&
+              !llvm::is_contained({"==", "!=", "<=", ">="}, Op));
+    }
+    default:
+      return false;
+    }
+  };
+  if (E->Written && Changes()) {
+    S.error(E->loc(),
+            E->K == hir::Kind::Try
+                ? "the condition of 'std::debug_assert' cannot return from "
+                  "the function"
+                : "the condition of 'std::debug_assert' cannot change "
+                  "anything",
+            E->range());
+    S.note(E->loc(), "it is not computed when kernc is given "
+                     "-fno-debug-assert; do this before the call, or use "
+                     "'std::assert', which always computes it");
+    return;
+  }
+  hir::forEachPart(E, [&](hir::Expr *&Part) { checkNoEffect(Part); });
+}
+
 hir::Call *TypedChecker::makeCall(const Choice &Chosen, hir::Expr *Object,
                                   Expr *E, const RecordDecl *Naming) {
   const FunctionDecl *F = Chosen.F;
@@ -1916,6 +1951,8 @@ Operand TypedChecker::call(CallExpr *E) {
   if (!Virtual && Found.F->isPure())
     S.noteCalledPure(Found.F, E->getLoc());
   Call->Site = E->getSiteLoc(/*CallsObject=*/false);
+  if (Found.F->isDebugAssert())
+    checkNoEffect(Call->Args[0]);
   return typed(Call, E);
 }
 

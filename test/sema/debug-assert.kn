@@ -1,0 +1,44 @@
+// What std::debug_assert checks may not change anything, because
+// -fno-debug-assert leaves it out; everything else about it is checked with
+// and without the option.
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+// RUN: not %kernc -fno-debug-assert %s -o %t 2>&1 | FileCheck %s
+import std;
+
+struct Count {
+    int32_t n = 0;
+    Count& operator+=(int32_t m) { n += m; return *this; }
+    bool operator==(const Count& other) const { return n == other.n; }
+};
+std::expected<bool, int32_t> ask() { return true; }
+
+constexpr int32_t small(int32_t n) {
+    std::debug_assert(n < 10);
+    return n;
+}
+
+std::expected<int32_t, int32_t> f(int32_t n) {
+    // CHECK: :[[@LINE+2]]:{{[0-9]+}}: error: the condition of 'std::debug_assert' cannot change anything
+    // CHECK: note: it is not computed when kernc is given -fno-debug-assert; do this before the call, or use 'std::assert', which always computes it
+    std::debug_assert(++n > 0);
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: the condition of 'std::debug_assert' cannot change anything
+    std::debug_assert((n = 4) == 4);
+    Count c;
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: the condition of 'std::debug_assert' cannot change anything
+    std::debug_assert((c += 1) == c);
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: the condition of 'std::debug_assert' cannot return from the function
+    std::debug_assert(try ask());
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: {{.*}}'int32_t'
+    std::debug_assert(n);
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: {{.*}}'missing'
+    std::debug_assert(missing > 0);
+    // What only looks like it, and a lambda that changes its own variables.
+    std::debug_assert(c == c && n <= 4 && n != 5);
+    std::debug_assert([n] {
+        int32_t sum = 0;
+        for (int32_t i = 0; i < n; ++i) { sum += i; }
+        return sum >= 0;
+    }());
+    return n;
+}
+// CHECK-NOT: error:

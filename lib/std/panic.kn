@@ -215,6 +215,19 @@ export constexpr void assert(bool ok, const char* text = __builtin_argument_text
     }
 }
 
+/// The same for a check that costs too much to stay in a finished program,
+/// or that is about a mistake nothing bad comes of. It checks too, unless
+/// the program is compiled with -fno-debug-assert: then the call does
+/// nothing and ok is not computed, though it still has to be right. So ok
+/// may not change anything; writing '=', '++' or 'try' in it is an error.
+export constexpr void debug_assert(bool ok,
+        const char* text = __builtin_argument_text(ok),
+        source_location at = source_location::current()) {
+    if (!ok) {
+        fail_assert(text, at);
+    }
+}
+
 [[noreturn]] constexpr void fail_assert(const char* text, source_location at) {
     flush_before_stop_();
     write_place(at);

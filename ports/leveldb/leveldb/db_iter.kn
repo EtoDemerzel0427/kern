@@ -44,12 +44,12 @@ class DBIter : public Iterator {
   ~DBIter() override { Delete(iter_); }
   bool Valid() const override { return valid_; }
   Slice key() const override {
-    std::assert(valid_);
+    std::debug_assert(valid_);
     return (direction_ == Direction::kForward) ? ExtractUserKey(iter_->key())
                                                : saved_key_;
   }
   Slice value() const override {
-    std::assert(valid_);
+    std::debug_assert(valid_);
     return (direction_ == Direction::kForward) ? iter_->value() : saved_value_;
   }
   Status status() const override {
@@ -122,7 +122,7 @@ bool DBIter::ParseKey(ParsedInternalKey* ikey) {
 }
 
 void DBIter::Next() {
-  std::assert(valid_);
+  std::debug_assert(valid_);
 
   if (direction_ == Direction::kReverse) {  // Switch directions?
     direction_ = Direction::kForward;
@@ -190,7 +190,7 @@ void DBIter::FindNextUserEntry(bool skipping, std::string* skip) {
 }
 
 void DBIter::Prev() {
-  std::assert(valid_);
+  std::debug_assert(valid_);
 
   if (direction_ == Direction::kForward) {  // Switch directions?
     // iter_ is pointing at the current entry.  Scan backwards until

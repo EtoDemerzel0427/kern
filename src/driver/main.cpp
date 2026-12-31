@@ -131,6 +131,11 @@ llvm::cl::opt<bool> NoStrictAliasing(
     llvm::cl::desc("Do not optimize on the rule that an object is only "
                    "accessed as its own type"));
 
+llvm::cl::opt<bool> NoDebugAssert(
+    "fno-debug-assert",
+    llvm::cl::desc("Leave out the checks of std::debug_assert; those of "
+                   "std::assert stay"));
+
 // For testing the compiler: shows reads of an object's storage after its
 // end (CodeGenOptions::PoisonEnded).
 llvm::cl::opt<bool> PoisonEnded(
@@ -294,6 +299,8 @@ int main(int argc, char **argv) {
     WorkingDir = ("-in-" + Dir).str();
     Program.keepDebugInfo();
   }
+  if (NoDebugAssert)
+    Program.leaveOutDebugAsserts();
   // Object files are kept between builds when the result is a linked
   // program. Every other mode needs the syntax tree of every module.
   // --cache-dir asks for the cache even after --no-cache.
@@ -304,6 +311,7 @@ int main(int argc, char **argv) {
         "O" + std::to_string(OptLevel) +
             (NoStrictAliasing ? "-no-strict-aliasing" : "") +
             (PoisonEnded ? "-poison-ended" : "") +
+            (NoDebugAssert ? "-no-debug-assert" : "") +
             (NoLTO && OptLevel > 0 ? "-no-lto" : "") + (DebugInfo ? "-g" : ""),
         // A constraint that cannot be computed within the
         // limits does not hold.

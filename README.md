@@ -62,17 +62,17 @@ Three C++ libraries have been ported, and checked against the originals:
 
 Measured on an Apple M2 Pro. Kern and clang use the same LLVM 23, both at `-O2` unless a row says otherwise. Smaller is better everywhere. The numbers are from the development of each part, not from one run on one day.
 
-Kern always checks indexes and assertions; there is no switch to turn that off. C++ usually runs without checks, so it is measured both ways: *checked* is with libc++'s hardened mode and, for LevelDB, its assertions; *unchecked* is a plain release build.
+Kern always checks indexes and `std::assert`; there is no switch to turn that off. Only `std::debug_assert`, meant for checks in hot code, can be left out of a release, with `-fno-debug-assert`. C++ usually runs without checks, so it is measured both ways: *checked* is with libc++'s hardened mode and, for LevelDB, its assertions; *unchecked* is a plain release build.
 
 **LevelDB**, microseconds for each operation
 
-| | Kern | C++ checked | C++ unchecked |
-|---|---|---|---|
-| Random read | 0.74 | 0.79 | 0.77 |
-| Random seek | 0.93 | 0.96 | 0.95 |
-| Sequential read, per entry | 0.057 | 0.059 | 0.048 |
-| Backward read, per entry | 0.141 | 0.144 | 0.131 |
-| Random write | 3.25 | 3.40 | 3.33 |
+| | Kern | C++ checked | Kern `-fno-debug-assert` | C++ unchecked |
+|---|---|---|---|---|
+| Random read | 0.73 | 0.78 | 0.73 | 0.77 |
+| Random seek | 0.92 | 0.96 | 0.93 | 0.93 |
+| Sequential read, per entry | 0.056 | 0.059 | 0.047 | 0.050 |
+| Backward read, per entry | 0.143 | 0.145 | 0.130 | 0.132 |
+| Random write | 3.27 | 3.35 | 3.25 | 3.29 |
 
 Writing waits for the disk and varies by 10% or more from run to run.
 

@@ -615,7 +615,8 @@ static llvm::StringRef insteadOfMacro(llvm::StringRef Name) {
              "; the system is 'std::target::os'")
       .Cases({"__aarch64__", "__arm64__", "__x86_64__"},
              "; the processor is 'std::target::arch'")
-      .Case("NDEBUG", "; 'std::assert' always checks")
+      .Case("NDEBUG", "; 'std::assert' always checks, and 'std::debug_assert' "
+                      "does unless kernc is given -fno-debug-assert")
       .Case("_Pragma", "; Kern has no preprocessor")
       .Case("assert", "; Kern's is 'std::assert', of 'import std;'")
       .Default("");

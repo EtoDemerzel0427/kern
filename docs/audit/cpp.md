@@ -24,7 +24,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 ## 有意和 C++ 不同的
 
 - 没有指令和宏（§2.5）。
-- **`std::assert` 总是检查**，没有 `NDEBUG`。
+- **`std::assert` 总是检查**，没有 `NDEBUG`；能关掉的是 `std::debug_assert`。
 - 条件必须是 `bool`（§7.1）：`assert(p)` 写成 `std::assert(p != nullptr)`；`assert(p && "说明")` 写成第二个参数（assert-bool）。
 - **没有 `__DATE__`、`__TIME__`**：同样的代码编译出同样的程序，缓存才说得通。
 

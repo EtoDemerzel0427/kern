@@ -1,0 +1,55 @@
+// std::debug_assert (spec §2.5): it checks as std::assert does, at every
+// optimization level. With -fno-debug-assert the call does nothing and the
+// condition is not computed; std::assert is not touched.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --check-prefix=ON
+// RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=FAIL
+// RUN: %kernc -O2 %s -o %t.opt && %t.opt | FileCheck %s --check-prefix=ON
+// RUN: not --crash %t.opt 1 2>&1 | FileCheck %s --check-prefix=FAIL
+// RUN: %kernc -fno-debug-assert %s -o %t.off
+// RUN: %t.off | FileCheck %s --check-prefix=OFF
+// RUN: %t.off 1 | FileCheck %s --check-prefix=OFF
+// RUN: not --crash %t.off 1 2 2>&1 | FileCheck %s --check-prefix=ALWAYS
+//
+// The two kinds of object files are kept apart in the cache.
+// RUN: rm -rf %t.cache
+// RUN: %kernc --cache-dir=%t.cache %s -o %t.c && %t.c | FileCheck %s --check-prefix=ON
+// RUN: %kernc --cache-dir=%t.cache -fno-debug-assert %s -o %t.c && %t.c | FileCheck %s --check-prefix=OFF
+import std;
+
+constinit int32_t computed = 0;
+bool costly(int32_t n) {
+    computed += 1;
+    return n < 2;
+}
+template <typename T> void check(T n) { std::debug_assert(costly(int32_t(n)), c"too large"); }
+
+struct Noisy {
+    int32_t n;
+    ~Noisy() { computed += 10; }
+    bool fine() const { return n > 0; }
+};
+
+// Leaving it out leaves out the temporaries of the condition too.
+int32_t half(int32_t n) {
+    std::debug_assert(Noisy{n}.fine());
+    return n / 2;
+}
+constexpr int32_t twice(int32_t n) {
+    std::debug_assert(n < 100);
+    return n * 2;
+}
+static_assert(twice(4) == 8);
+
+int32_t main(int32_t argc, char** argv) {
+    check(1);
+    check(int64_t(1));
+    int32_t h = half(argc + 7);
+    // ON: computed 12, 4
+    // OFF: computed 0, {{4|5}}
+    std::println("computed {}, {}", computed, h);
+    // FAIL: run-debug-assert.kn:[[@LINE+1]]:5: assertion failed: argc < 2 && costly(argc){{$}}
+    std::debug_assert(argc < 2 && costly(argc));
+    // ALWAYS: assertion failed: argc < 3
+    std::assert(argc < 3);
+    return 0;
+}

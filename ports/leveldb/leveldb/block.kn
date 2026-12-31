@@ -75,21 +75,21 @@ export class Block {
     bool Valid() const override { return current_ < restarts_; }
     Status status() const override { return status_; }
     Slice key() const override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       return key_;
     }
     Slice value() const override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       return value_;
     }
 
     void Next() override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       ParseNextKey();
     }
 
     void Prev() override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
 
       // Scan backwards to a restart point before current_
       const uint32_t original = current_;

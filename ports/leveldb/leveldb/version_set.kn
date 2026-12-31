@@ -108,11 +108,11 @@ export class Version {
       index_ = uint32_t(flist_->empty() ? 0 : flist_->size() - 1);
     }
     void Next() override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       index_++;
     }
     void Prev() override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       if (index_ == 0) {
         index_ = uint32_t(flist_->size());  // Marks as invalid
       } else {
@@ -120,11 +120,11 @@ export class Version {
       }
     }
     Slice key() const override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       return (*flist_)[index_]->largest.Encode();
     }
     Slice value() const override {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       EncodeFixed64(value_buf_.data(), (*flist_)[index_]->number);
       EncodeFixed64(value_buf_.data() + 8, (*flist_)[index_]->file_size);
       return Slice(value_buf_.data(), sizeof(value_buf_));
@@ -422,10 +422,9 @@ export class VersionSet {
         std::vector<FileMetaData*>* files = &v->files_[size_t(level)];
         if (level > 0 && !files->empty()) {
           // Must not overlap
-          if constexpr (kCheckOrder)
-            std::assert(vset_->icmp_.Compare(
-                            (*files)[files->size() - 1]->largest, f->smallest) <
-                        0);
+          std::debug_assert(
+              vset_->icmp_.Compare((*files)[files->size() - 1]->largest,
+                                   f->smallest) < 0);
         }
         f->refs++;
         files->push_back(f);

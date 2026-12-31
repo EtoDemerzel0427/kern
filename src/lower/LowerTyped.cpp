@@ -438,6 +438,8 @@ Value Lowerer::Impl::argument(const hir::Expr *E) {
 
 Value Lowerer::Impl::call(const hir::Call *E, Value Dest) {
   const FunctionDecl *F = E->F;
+  if (LeaveOutDebugAsserts && F->isDebugAssert())
+    return {};
   llvm::SmallVector<Value, 8> Args;
   if (returnsIndirectly(F))
     Args.push_back(Dest);

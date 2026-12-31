@@ -676,6 +676,11 @@ std::string kern::ModuleDecl::getName() const {
   return Name;
 }
 
+bool kern::FunctionDecl::isDebugAssert() const {
+  return getName() == "debug_assert" && !getParent() && getModule() &&
+         getModule()->getNamespace() == "std";
+}
+
 const kern::ModuleDecl *kern::FunctionDecl::getOwningModule() const {
   return Parent ? Parent->getNamingModule() : getModule();
 }

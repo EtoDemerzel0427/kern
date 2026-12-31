@@ -91,7 +91,7 @@ class SkipList {
     Node* x = FindGreaterOrEqual(key, prev.data());
 
     // Our data structure does not allow duplicate insertion
-    if constexpr (kCheckOrder) std::assert(x == nullptr || !Equal(key, x->key));
+    std::debug_assert(x == nullptr || !Equal(key, x->key));
 
     int32_t height = RandomHeight();
     if (height > GetMaxHeight()) {
@@ -137,14 +137,14 @@ class SkipList {
     // Returns the key at the current position.
     // REQUIRES: Valid()
     const Key& key() const {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       return node_->key;
     }
 
     // Advances to the next position.
     // REQUIRES: Valid()
     void Next() {
-      std::assert(Valid());
+      std::debug_assert(Valid());
       node_ = node_->Next(0);
     }
 
@@ -153,7 +153,7 @@ class SkipList {
     void Prev() {
       // Instead of using explicit "prev" links, we just search for the
       // last node that falls before key.
-      std::assert(Valid());
+      std::debug_assert(Valid());
       node_ = list_->FindLessThan(node_->key);
       if (node_ == list_->head_) {
         node_ = nullptr;
@@ -249,9 +249,7 @@ class SkipList {
     Node* x = head_;
     int32_t level = GetMaxHeight() - 1;
     while (true) {
-      if constexpr (kCheckOrder) {
-        std::assert(x == head_ || compare_(x->key, key) < 0);
-      }
+      std::debug_assert(x == head_ || compare_(x->key, key) < 0);
       Node* next = x->Next(level);
       if (next == nullptr || compare_(next->key, key) >= 0) {
         if (level == 0) {

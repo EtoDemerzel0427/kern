@@ -1083,6 +1083,7 @@ kern::Lowerer::Lowerer(ASTContext &Ctx, const llvm::SourceMgr &SM)
     : P(std::make_unique<Impl>(Ctx, SM, OnPlace)) {}
 
 void kern::Lowerer::keepDebugInfo() { P->KeepDebugInfo = true; }
+void kern::Lowerer::leaveOutDebugAsserts() { P->LeaveOutDebugAsserts = true; }
 
 void kern::Lowerer::setUseSite(llvm::SMLoc Loc, const FunctionDecl *Fn,
                                const RecordDecl *Implicit) {

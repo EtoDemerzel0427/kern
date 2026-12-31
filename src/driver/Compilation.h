@@ -101,6 +101,9 @@ public:
     Lower.keepDebugInfo();
   }
 
+  /// kernc -fno-debug-assert.
+  void leaveOutDebugAsserts() { Lower.leaveOutDebugAsserts(); }
+
   /// The KIR of a module: the functions it defines, then every function
   /// made from a template that they call, directly or through one
   /// another. Each body became KIR when it was checked; this only puts

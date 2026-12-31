@@ -211,15 +211,22 @@ clang 的头文件模型是文件粒度：改一个头文件，包含它的所�
 | 函数式宏 | 函数模板，由编译器决定是否内联 |
 | `#ifdef __APPLE__`、`__linux__`、`__aarch64__` | 函数体里写 `if constexpr (std::target::os == std::os::macos)`。v0 不支持按平台切换整个声明 |
 | `__FILE__`、`__LINE__`、`__func__` | `std::source_location`（C++20），作为默认实参或默认成员初始值时是使用处的位置（§10） |
-| `assert` 宏 | `std::assert(cond)`，报出位置和条件的原文 |
+| `assert` 宏 | `std::assert(cond)`，报出位置和条件的原文；发布时可以关掉的是 `std::debug_assert(cond)` |
 | `#error` | `static_assert(cond, "...")` |
 | `#pragma once` | 不用写，一个文件只读一次 |
 | `__DATE__`、`__TIME__` | 没有：同样的代码编译出同样的程序 |
 | X-macro | 等以后有了反射再说 |
 
 - **`std::assert(cond)`** 是标准库里的普通函数，要 `import std;`。`cond` 必须是 `bool`。不成立时打印 `main.kn:12:16: assertion failed: n > 0`，前面是调用的位置，后面是条件的原文（去掉注释，空白合成一个空格，和宏的 `#` 一样），然后 `abort()`。第二个参数可以换成自己的说明：`std::assert(p != nullptr, c"p 没有指向任何东西")`，代替 C++ 的 `assert(p && "...")`。编译期执行时不成立是错误："computing it fails the assertion: n > 0"。
-  - **总是检查**，没有 `NDEBUG` 那样的开关，和 `[]` 的边界检查一样（§4.5）。C++ 里定义了 `NDEBUG`，条件就根本不求值，写在里面的副作用跟着消失。代价是发布版也付检查的时间；太贵的检查自己写 `if`。
+  - **总是检查**，没有 `NDEBUG` 那样的开关，和 `[]` 的边界检查一样（§4.5）。C++ 里定义了 `NDEBUG`，条件就根本不求值，写在里面的副作用跟着消失。代价是发布版也付检查的时间；太贵的检查用下面的 `std::debug_assert`。
   - 实现：第二个参数的默认值是 `__builtin_argument_text(ok)`，编译器在调用处把它换成实参 `ok` 的原文，和 `source_location` 的位置一样是调用方的。只给标准库用。
+- **`std::debug_assert(cond)`** 用法和 `std::assert` 一样，默认也检查，给 kernc 加 `-fno-debug-assert` 才关掉。用在很热或很贵的检查上（迭代器每一步的 `Valid()`、要遍历整个容器的检查），错了会越界或写坏数据的地方仍用 `std::assert`。哪些能关由写代码的人逐条决定，C++ 的 `NDEBUG` 是一个开关全关。
+  - **不跟优化级别走**：`-O2` 不会关掉它，程序做什么不随 `-O` 变（Rust 的 `debug_assert!` 默认只在不优化时检查）。
+  - 关掉以后条件不求值，但名字和类型照样检查；编译器也不假设条件成立，所以条件不成立时程序照常往下走，不是未定义行为。编译期执行时也不检查。
+  - 条件里直接写赋值、`++`、`--` 或 `try` 是错误，不管关没关，因为关掉后程序会变样。**查不出的**是调用的函数有副作用（`std::debug_assert(set.insert(x).second)`），和 C++ 一样要自己当心。
+  - 对整个程序起作用，包括导入的包；目标文件的缓存按有没有这个选项分开。
+  - 测量（LevelDB 的移植，`-O2`）：关掉后遍历快 10% 到 16%，其余操作没有差别。
+  - 测试：`test/codegen/run-debug-assert.kn`、`test/sema/debug-assert.kn`。
 - **`std::target`**：`std::target::os` 是 `std::os::macos`、`linux`、`other` 之一，`std::target::arch` 是 `std::arch::aarch64`、`x86_64`、`other` 之一，都是 `constexpr`。现在只能编译给自己所在的机器，所以就是编译器运行的平台。没选中的分支不生成代码，里面调用的 `extern "C"` 函数不存在也能链接；名字和类型还是要对（和 C++ 的 `if constexpr` 一样，不是 `#ifdef`）。
 - 写了预处理指令，每条报一个错，说出 Kern 的写法，整条跳过；从 `#if` 到 `#endif` 只报一次，中间的代码照常检查。用了 `__FILE__`、`__LINE__`、`__APPLE__`、`assert` 这些名字，报错里也说出对应的写法。
 

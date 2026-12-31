@@ -56,7 +56,7 @@ class MergingIterator : public Iterator {
   }
 
   void Next() override {
-    std::assert(Valid());
+    std::debug_assert(Valid());
 
     // Ensure that all children are positioned after key().
     // If we are moving in the forward direction, it is already
@@ -82,7 +82,7 @@ class MergingIterator : public Iterator {
   }
 
   void Prev() override {
-    std::assert(Valid());
+    std::debug_assert(Valid());
 
     // Ensure that all children are positioned before key().
     // If we are moving in the reverse direction, it is already
@@ -111,12 +111,12 @@ class MergingIterator : public Iterator {
   }
 
   Slice key() const override {
-    std::assert(Valid());
+    std::debug_assert(Valid());
     return current_->key();
   }
 
   Slice value() const override {
-    std::assert(Valid());
+    std::debug_assert(Valid());
     return current_->value();
   }
 

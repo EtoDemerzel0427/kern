@@ -78,7 +78,7 @@ class BytewiseComparatorImpl : public Comparator {
           diff_byte + 1 < static_cast<uint8_t>(limit[diff_index])) {
         (*start)[diff_index] = char(diff_byte + 1);
         start->resize(diff_index + 1);
-        if constexpr (kCheckOrder) std::assert(Compare(*start, limit) < 0);
+        std::debug_assert(Compare(*start, limit) < 0);
       }
     }
   }

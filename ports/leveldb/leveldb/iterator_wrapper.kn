@@ -31,11 +31,11 @@ export class IteratorWrapper {
   // Iterator interface methods
   bool Valid() const { return valid_; }
   Slice key() const {
-    std::assert(Valid());
+    std::debug_assert(Valid());
     return key_;
   }
   Slice value() const {
-    std::assert(Valid());
+    std::debug_assert(Valid());
     return iter_->value();
   }
   // Methods below require iter() != nullptr

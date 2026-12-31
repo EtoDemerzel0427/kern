@@ -147,8 +147,7 @@ void TableBuilder::Add(const Slice& key, const Slice& value) {
   std::assert(!r->closed);
   if (!ok()) return;
   if (r->num_entries > 0) {
-    if constexpr (kCheckOrder)
-      std::assert(r->options.comparator->Compare(key, Slice(r->last_key)) > 0);
+    std::debug_assert(r->options.comparator->Compare(key, Slice(r->last_key)) > 0);
   }
 
   if (r->pending_index_entry) {

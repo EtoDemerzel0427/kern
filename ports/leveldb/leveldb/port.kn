@@ -5,11 +5,6 @@
 
 import std;
 
-/// Whether the checks that call a comparator run: they find mistakes in
-/// LevelDB itself, and each one costs as much as the work it checks. The
-/// other asserts are always on, as in every Kern program.
-export constexpr bool kCheckOrder = false;
-
 // Memory. LevelDB hands out pointers whose owner is said in a comment, so
 // this port has functions for C++'s new and delete, not std::unique_ptr.
 

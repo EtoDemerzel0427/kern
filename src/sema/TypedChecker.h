@@ -370,6 +370,9 @@ private:
   /// Adds the functions the templates make for these arguments.
   bool instantiate(Candidates &C, Operands &Args);
   /// Object is null if there is none; it goes through Naming, "o.B::f()".
+  /// What std::debug_assert checks may not be there to change something:
+  /// with -fno-debug-assert it is not computed.
+  void checkNoEffect(hir::Expr *Condition);
   hir::Call *makeCall(const Choice &Chosen, hir::Expr *Object, Expr *E,
                       const RecordDecl *Naming = nullptr);
   /// Made, if wanted, is what was chosen.

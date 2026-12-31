@@ -78,6 +78,7 @@ public:
   UseSite NextSite;
 
   bool KeepDebugInfo = false;
+  bool LeaveOutDebugAsserts = false;
 
   std::unique_ptr<kir::Function> lower(const FunctionDecl *F,
                                        const hir::Body &FunctionCode);
