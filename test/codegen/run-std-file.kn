@@ -1,0 +1,146 @@
+// std::file, std::read_file and the buffered reader and writer (spec
+// §4.5).
+// RUN: rm -rf %t.dir && mkdir %t.dir
+// RUN: %kernc %s -o %t && %t %t.dir | FileCheck %s --match-full-lines
+// RUN: rm -rf %t.dir && mkdir %t.dir
+// RUN: %kernc -O2 %s -o %t2 && %t2 %t.dir | FileCheck %s --match-full-lines
+import std;
+
+std::io_result<void> whole(std::string_view dir) {
+    std::string a = std::format("{}/a.txt", dir);
+    try std::write_file(a, "one\r\ntwo\n\nla\rst");
+    try std::append_file(a, "!");
+    std::println("{}", (try std::read_file(a)).size());
+    // CHECK: 16
+    std::buffered_reader in{try std::file::open(a)};
+    std::string line = "old";
+    while (try in.read_line(line))
+        std::println("<{}>", line.size());
+    std::println("{} {}", try in.read_line(line), line.size());
+    // CHECK-NEXT: <3>
+    // CHECK-NEXT: <3>
+    // CHECK-NEXT: <0>
+    // CHECK-NEXT: <6>
+    // CHECK-NEXT: false 0
+    try std::write_file(a, "");
+    std::buffered_reader none{try std::file::open(a)};
+    std::println("{} {}", try none.read_line(line), (try std::read_file(a)).empty());
+    // CHECK-NEXT: false true
+    return std::io_result<void>{};
+}
+
+// Lines around the 64 KB of the buffer: a "\r\n" that is cut in two, a
+// line longer than it.
+std::io_result<void> long_lines(std::string_view dir) {
+    std::string path = std::format("{}/long", dir);
+    std::string text{size_t(65535), 'x'};
+    text += "\r\n";
+    text += std::string{size_t(200000), 'y'};
+    text += "\nend\n";
+    try std::write_file(path, text);
+    std::buffered_reader in{try std::file::open(path)};
+    std::string line;
+    while (try in.read_line(line))
+        std::println("{} {}", line.size(), line.back());
+    // CHECK-NEXT: 65535 x
+    // CHECK-NEXT: 200000 y
+    // CHECK-NEXT: 3 d
+    std::buffered_reader again{try std::file::open(path)};
+    void(try again.read_line(line));
+    std::array<char, 5> piece{};
+    size_t n = try again.read(piece);
+    std::println("{} {} {}", n, piece[4], (try again.read_all()) == text.substr(65542));
+    // CHECK-NEXT: 5 y true
+
+    std::buffered_writer out{try std::file::create(path)};
+    for (int32_t i = 0; i < 30000; i += 1)
+        try out.println("line {}", i);
+    try out.print("{}", text);
+    try out.close();
+    std::string back = try std::read_file(path);
+    std::println("{} {} {}", back.size(), back.starts_with("line 0\nline 1\n"),
+                 back.ends_with(text));
+    // CHECK-NEXT: 584432 true true
+    {
+        std::buffered_writer moved{try std::file::create(path)};
+        try moved.write("kept");
+        std::buffered_writer last{std::move(moved)};
+        try last.write(" and written");
+    }
+    std::println("{}", try std::read_file(path));
+    // CHECK-NEXT: kept and written
+    return std::io_result<void>{};
+}
+
+std::io_result<void> positions(std::string_view dir) {
+    std::string path = std::format("{}/at", dir);
+    std::file f = try std::file::create_new(path);
+    try f.write("0123456789");
+    try f.write_at(2, "ab");
+    std::println("{} {} {}", try f.size(), try f.position(), f.is_open());
+    // CHECK-NEXT: 10 10 true
+    try f.sync();
+    try f.close();
+    std::println("{}", f.is_open());
+    // CHECK-NEXT: false
+    std::file both = try std::file::open_read_write(path);
+    try both.seek(8);
+    std::array<char, 4> room{};
+    size_t n = try both.read(room);
+    size_t m = try both.read(room);
+    std::println("{} {} {}", n, room[1], m);
+    // CHECK-NEXT: 2 9 0
+    std::println("{}", try both.read_at(1, room));
+    // CHECK-NEXT: 4
+    std::println("{}", std::string_view{room.data(), 4});
+    // CHECK-NEXT: 1ab4
+    both = try std::file::append(path);
+    try both.write("!");
+    std::println("{}", try std::read_file(path));
+    // CHECK-NEXT: 01ab456789!
+    return std::io_result<void>{};
+}
+
+template <typename T>
+void show(const std::io_result<T>& r) {
+    std::println("{} {}", int32_t(r.error().reason()), r.error());
+}
+
+int32_t main(int32_t argc, const char** argv) {
+    std::string dir = std::string{std::string_view{argv[1]}};
+    for (auto* test : {whole, long_lines, positions}) {
+        std::io_result<void> r = test(dir);
+        if (!r)
+            std::println("FAILED: {}", r.error());
+    }
+    show(std::read_file("no/such/file"));
+    // CHECK-NEXT: 0 cannot open 'no/such/file': No such file or directory
+    show(std::file::create_new(std::format("{}/at", dir)));
+    // CHECK-NEXT: 2 cannot open '{{.*}}/at': File exists
+    show(std::write_file(dir, "x"));
+    // CHECK-NEXT: 3 cannot open '{{.*}}': Is a directory
+    show(std::read_file(dir));
+    // CHECK-NEXT: 3 cannot read '{{.*}}': Is a directory
+    show(std::read_file(std::format("{}/at/b", dir)));
+    // CHECK-NEXT: 4 cannot open '{{.*}}/at/b': Not a directory
+    show(std::read_file("a\0b\nc"));
+    // CHECK-NEXT: 7 cannot open 'a\0b\nc': a path cannot contain '\0'
+    show(std::read_file(""));
+    // CHECK-NEXT: 7 cannot open '': the path is empty
+
+    // What cannot be written is reported by flush or close, once.
+    std::buffered_writer out{std::file::open(std::format("{}/at", dir)).value()};
+    std::println("{}", out.write("lost").has_value());
+    // CHECK-NEXT: true
+    show(out.close());
+    // CHECK-NEXT: 8 cannot write '{{.*}}/at': Bad file descriptor
+
+    std::io_error e{2, "open", "x"};
+    std::io_error copy = e;
+    e = std::io_error{13, "read", ""};
+    std::println("{} | {} {} | {:>50}", copy, e, e.system_code(), copy);
+    // CHECK-NEXT: cannot open 'x': No such file or directory | cannot read standard input: Permission denied 13 |  cannot open 'x': No such file or directory
+    std::println("{} {}", sizeof(std::io_error), sizeof(std::io_result<bool>));
+    // CHECK-NEXT: 8 16
+    return 0;
+}

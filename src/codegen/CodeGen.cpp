@@ -268,6 +268,7 @@ private:
 
   /// AddrInst is the KIR instruction that computed the address.
   llvm::Value *emitAtomic(const kir::Inst &I, QualType T);
+  llvm::Value *emitCpuCounter(kir::CpuCounter Which);
   llvm::Value *emitLoad(llvm::Value *Addr, QualType T, uint32_t AddrInst);
   void emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
                  uint32_t AddrInst);
@@ -523,6 +524,25 @@ static llvm::AtomicOrdering orderingOf(MemoryOrder O) {
     return llvm::AtomicOrdering::SequentiallyConsistent;
   }
   llvm_unreachable("unknown order");
+}
+
+llvm::Value *CodeGen::emitCpuCounter(kir::CpuCounter Which) {
+  const llvm::Triple &TT = M->getTargetTriple();
+  bool Arm = TT.isAArch64(), X86 = TT.getArch() == llvm::Triple::x86_64;
+  auto Asm = [&](llvm::Type *Result, llvm::StringRef Text,
+                 llvm::StringRef Constraints) {
+    return B.CreateCall(llvm::InlineAsm::get(
+        llvm::FunctionType::get(Result, false), Text, Constraints,
+        /*hasSideEffects=*/true));
+  };
+  if (Which == kir::CpuCounter::Frequency)
+    return Arm ? Asm(B.getInt64Ty(), "mrs $0, cntfrq_el0", "=r")
+               : static_cast<llvm::Value *>(B.getInt64(0));
+  // The processor finishes what comes before, and only then reads.
+  if (Which == kir::CpuCounter::OrderedTicks && (Arm || X86))
+    Asm(B.getVoidTy(), Arm ? "isb" : "lfence", "~{memory}");
+  // rdtsc on x86-64, cntvct_el0 on 64-bit ARM.
+  return B.CreateIntrinsic(llvm::Intrinsic::readcyclecounter, {});
 }
 
 llvm::Value *CodeGen::emitAtomic(const kir::Inst &I, QualType T) {
@@ -1749,6 +1769,8 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   case Op::AtomicCompareExchange:
   case Op::AtomicFence:
     return emitAtomic(I, T);
+  case Op::CpuCounter:
+    return emitCpuCounter(kir::CpuCounter(I.Flags));
   case Op::Load:
     return emitLoad(A, T, I.A);
   case Op::Store:

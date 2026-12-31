@@ -1312,6 +1312,56 @@ auto words = line | views::split(' ') | std::to<std::vector<std::string>>();
 - 速度：`-O2` 下和 libc++ 一样或更快，`transform`、`zip`、`enumerate`、`iota`、`stride` 都能向量化。`filter` 后面接别的视图时不行，比手写的 `if` 慢约 8 倍（100 万个元素 2.8 ms 对 0.36 ms），libc++ 和 libstdc++ 也是这样：迭代器的 `++` 里有一个循环，LLVM 不会把它拆成一个 `if`。
 - 编译时间：导入 `std.views` 本身几乎不多花（`std` 约 0.6 s，不用缓存时），花在用到的视图的实例化上：一个有约 40 条管道的小程序是 1.0 s。
 
+#### 文件和标准输入
+
+```cpp
+std::io_result<size_t> count_lines(std::string_view path) {
+    std::buffered_reader in{try std::file::open(path)};
+    std::string line;
+    size_t n = 0;
+    while (try in.read_line(line)) {
+        n += 1;
+    }
+    return n;
+}
+```
+
+代码在 `lib/std/file.kn` 和 `file_buffer.kn`。设计的理由和考虑过的别的做法在 `docs/io-time-plan.md`。
+
+- **每个会失败的操作都返回 `std::io_result<T>`**，也就是 `std::expected<T, std::io_error>`，所以可以用 `try`，不看结果有警告。`io_error` 有 `reason()`（`not_found`、`permission_denied` 等，程序用来判断）、`system_code()`（C 的 `errno`）、`path()`；直接打印是 `cannot open 'a.txt': No such file or directory`。它只有一个指针大，出错时才分配内存，`io_result<bool>` 是 16 字节。
+- **整个文件**：`read_file(path)`、`write_file(path, text)`、`append_file(path, text)`。
+- **`std::file`**：`open`（只读）、`create`（清空或新建）、`create_new`（已经存在是错误）、`append`、`open_read_write`，都是静态成员。`read` 可能不满，0 是读完了；`write` 写完才返回；`read_at`、`write_at` 不动当前位置；`seek`、`position`、`size`、`sync`、`close`。没有缓冲，每次调用就是一次系统调用。只能移动。`close` 之后再用，程序停止并指出位置。
+  - `sync` 等到断电也不丢才返回，macOS 上用 `F_FULLFSYNC`。
+- **`std::buffered_reader`、`std::buffered_writer`** 拿走一个 `file`，一次读写 64 KB。`read_line` 把一行放进参数里，返回有没有读到；去掉行末的 `\n` 或 `\r\n`；最后一行可以没有换行。`buffered_writer` 有 `write`、`print`、`println`、`flush`、`sync`、`close`。
+- **写文件以 `try out.close();` 结尾。** 忘了的话，析构函数会把缓冲里的写出去，但这时出的错没有办法报告。
+- **`std::stdin`**：`read_line`、`read`、`read_all`，和 `buffered_reader` 一样。整个程序共用一个缓冲，带锁。等输入之前先写出标准输出，所以提问总是先显示。和 C 的 `scanf` 各有各的缓冲，不要混用。
+- 路径是 `string_view`，没有 `path` 类。路径是空的或者中间有 `\0` 是错误 `invalid_path`；C 会在 `\0` 处截断，打开另一个文件。内容和路径都不检查 UTF-8。
+- 逐行读一个 300 万行、122 MB 的文件（-O2，已经在内存里，用户态）：Kern 0.07 s，C 的 `getline` 0.11 s，C++ 的 `std::getline` 0.13 s。
+
+模块 **`std.fs`**（`lib/std/fs/`）是文件和目录的名字：`exists`、`is_directory`、`remove`、`remove_directory`（要是空的）、`rename`（替换已有的，一步完成）、`create_directory`、`create_directories`、`list_directory`（按字节排序），以及处理路径文字的 `join`、`file_name`、`extension`、`parent`。没有递归删除。
+
+测试：`test/codegen/run-std-file.kn`、`run-std-file-closed.kn`、`run-std-stdin.kn`、`run-std-fs.kn`。`lib/std` 里用到的系统常量由 `os-constants.kn` 和 C 的头文件核对。
+
+#### 时间
+
+```cpp
+std::instant start = std::instant::now();
+work();
+std::println("{}", start.elapsed());                              // 1.25ms
+std::println("{:%Y-%m-%d %H:%M}", std::system_time::now().local());
+```
+
+代码在 `lib/std/time.kn`。不是 C++ 的 `<chrono>`：时间长度只有一种类型，不是每种单位一个。
+
+- **`std::duration`**：`int64_t` 个纳秒，最长 292 年。用 `seconds(n)`、`milliseconds(n)`、`microseconds(n)`、`nanoseconds(n)` 做，不能和整数混用（`sleep(5)` 报错）。同名的成员函数取出整数，向零取整；`as_seconds()` 是 `double`。加、减、乘放不下时程序停止，不回绕：回绕了的超时时间会让程序悄悄做错事。打印时选合适的单位，数值是精确的。
+- **`std::instant`**：只往前走，用来量时间。`now()`、`elapsed()`、相减、加减 `duration`。底层是 macOS 的 `CLOCK_UPTIME_RAW`、Linux 的 `CLOCK_MONOTONIC`，机器睡眠时不走。一次 `now()` 约 15 ns，和直接调用 `clock_gettime` 一样。
+- **`std::system_time`**：现在几点，系统改时间它就跳。和 `instant` 是两种类型，不能相减。`utc()`、`local()` 给出 `std::date_time`（年月日时分秒、纳秒、和 UTC 差几秒），另有 `weekday()`、`day_of_year()`。默认打印成 ISO 8601，也可以用 `strftime` 的字母 `YmdHMSjFTaAbBz`，`%f` 是六位微秒；写错的字母编译时报错。范围是 1678 到 2262 年。没有解析，没有别的时区。
+- **`std::sleep(d)`**；`condition_variable` 的 `wait_for(lock, d)` 和 `wait_for(lock, d, done)`，返回有没有等到。
+- **`std::cpu_ticks()`**：处理器的计数器，x86-64 是 `rdtsc`，64 位 ARM 是 `cntvct_el0`。处理器会把它和前面的指令乱序执行；`cpu_ticks_ordered()` 先等前面的做完（`lfence`、`isb`），约 10 ns。`ticks_to_duration(n)` 换算；x86-64 上第一次换算要花 10 毫秒量频率。前提是各个核心的计数器同步，有些虚拟机不满足。一般的程序用 `instant`。
+  - 实现：内建函数 `__builtin_cpu_ticks` 等三个，KIR 里是一条 `cpu.counter`。编译期不能算。
+
+测试：`test/codegen/run-std-time.kn`、`run-std-time-local.kn`、`run-std-duration-overflow.kn`、`ir-cpu-ticks.kn`，`test/sema/std-time.kn`。
+
 ### 4.6 枚举与 union
 
 ```cpp
@@ -3089,7 +3139,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 - **析构时线程还在，就等它结束**。C++ 的 `std::thread` 这时终止程序，C++20 的 `std::jthread` 才等。移动赋值给它也先等原来的结束。
 - **只收一个可以调用的对象**：`std::thread t{[&queue, n] { work(queue, n); }};`。C++ 的 `std::thread t{work, queue, n}` 把参数都拷贝一份，要传引用得写 `std::ref`；捕获列表写明了哪个是拷贝、哪个是引用。
-- 还没有的：`get_id`、`std::this_thread`（`sleep_for` 要等有了时间类型）、停止标志。
+- 还没有的：`get_id`、停止标志。
 
 **`std::mutex`、`std::lock_guard`、`std::unique_lock`、`std::condition_variable`**（`lib/std/mutex.kn`）和 C++ 一样，底层是 pthread。`mutex` 可以是全局变量，用 `constinit`。
 
@@ -3097,7 +3147,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 
 - `std::lock_guard{m};` 忘了起名字，锁当场就放开，给出警告。`unique_lock` 用错（没有锁就等、锁两次）终止程序并说明位置，C++ 是抛异常或 UB。
 - 没有 `scoped_lock`、递归的、限时的和读写锁。`call_once` 用函数里的 `static` 变量（§3.3）。
-- 还没有的：`wait_for`、`wait_until`，同样要等时间类型。
+- `condition_variable` 有 `wait_for`（§4.5 的"时间"），没有 `wait_until`。
 
 ---
 

@@ -1,0 +1,3 @@
+// The numbers of the operating system in lib/std are those of its C
+// headers (lib/std/os.kn).
+// RUN: %python %S/Inputs/os-constants.py %S/../../lib/std > %t.c && cc -fsyntax-only %t.c

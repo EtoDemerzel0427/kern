@@ -1,0 +1,22 @@
+// A duration that does not fit stops the program.
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 1 2>&1 | FileCheck %s
+// RUN: not --crash %t 2 2>&1 | FileCheck %s
+// RUN: not --crash %t 3 2>&1 | FileCheck %s
+// RUN: not --crash %t 4 2>&1 | FileCheck %s
+import std;
+int32_t main(int32_t argc, const char** argv) {
+    std::duration d = std::duration::max();
+    char which = argv[1][0];
+    if (which == '1')
+        d = std::seconds(10'000'000'000);
+    if (which == '2')
+        d += std::nanoseconds(1);
+    if (which == '3')
+        d = d * 2;
+    if (which == '4')
+        d = -d - std::nanoseconds(2);
+    std::println("{}", d);
+    return 0;
+}
+// CHECK: std::duration: more than 292 years

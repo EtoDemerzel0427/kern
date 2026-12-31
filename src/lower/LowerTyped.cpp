@@ -270,6 +270,12 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
     B.atomicFence(Order(0));
     return {};
   }
+  if (E->Fn == BuiltinFn::CpuTicks)
+    return B.cpuCounter(kir::CpuCounter::Ticks, E->Ty);
+  if (E->Fn == BuiltinFn::CpuTicksOrdered)
+    return B.cpuCounter(kir::CpuCounter::OrderedTicks, E->Ty);
+  if (E->Fn == BuiltinFn::CpuTicksFrequency)
+    return B.cpuCounter(kir::CpuCounter::Frequency, E->Ty);
   Value First = value(E->Args[0]);
   auto Update = [&](kir::AtomicUpdate How) {
     return B.atomicUpdate(How, value(E->Args[1]), First, T, Order(2));
@@ -340,6 +346,9 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
   case BuiltinFn::TargetArch:
+  case BuiltinFn::CpuTicks:
+  case BuiltinFn::CpuTicksOrdered:
+  case BuiltinFn::CpuTicksFrequency:
   case BuiltinFn::ToUnderlying:
     break;
   }

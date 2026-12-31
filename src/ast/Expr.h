@@ -786,6 +786,13 @@ enum class BuiltinFn : uint8_t {
   /// __builtin_to_underlying(e): the number of enum value e, of the type
   /// the enum is stored as.
   ToUnderlying,
+  /// __builtin_cpu_ticks(), a uint64_t: the processor's own counter, read
+  /// without waiting for what comes before. _ordered waits. _frequency is
+  /// how many ticks a second has, or 0 where the processor does not say.
+  /// What std::cpu_ticks is made with.
+  CpuTicks,
+  CpuTicksOrdered,
+  CpuTicksFrequency,
   /// Reads and writes of the scalar at p that other threads may make at
   /// the same time (spec §11.1). The order is a constant, a MemoryOrder.
   /// What std::atomic is made with:

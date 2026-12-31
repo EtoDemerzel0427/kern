@@ -46,6 +46,8 @@ kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
   std::call_once(Initialized, [] {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
+    // For the inline assembly of CodeGen::emitCpuCounter.
+    llvm::InitializeNativeTargetAsmParser();
   });
 
   llvm::Triple TT(llvm::sys::getDefaultTargetTriple());

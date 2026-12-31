@@ -470,14 +470,10 @@ class PosixLogger final : public Logger {
   ~PosixLogger() override { close(fd_); }
 
   void Write(std::string_view message) override {
-    TimeOfDay now;
-    gettimeofday(&now, nullptr);
-    CalendarTime t;
-    localtime_r(&now.tv_sec, &t);
-    std::string line = std::format(
-        "{:04}/{:02}/{:02}-{:02}:{:02}:{:02}.{:06} {} {}", t.tm_year + 1900,
-        t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, now.tv_usec,
-        reinterpret_cast<size_t>(pthread_self()), message);
+    std::string line = std::format("{:%Y/%m/%d-%H:%M:%S.%f} {} {}",
+                                   std::system_time::now().local(),
+                                   reinterpret_cast<size_t>(pthread_self()),
+                                   message);
     if (!line.ends_with('\n')) line.push_back('\n');
     // One write, so that the lines of two threads do not mix.
     write(fd_, line.data(), line.size());
@@ -693,14 +689,11 @@ class PosixEnv : public Env {
   }
 
   uint64_t NowMicros() override {
-    static constexpr uint64_t kUsecondsPerSecond = 1000000;
-    TimeOfDay tv;
-    gettimeofday(&tv, nullptr);
-    return uint64_t(tv.tv_sec) * kUsecondsPerSecond + uint64_t(tv.tv_usec);
+    return uint64_t(std::system_time::now().since_epoch().microseconds());
   }
 
   void SleepForMicroseconds(int32_t micros) override {
-    usleep(uint32_t(micros));
+    std::sleep(std::microseconds(micros));
   }
 
  private:

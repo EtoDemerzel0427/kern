@@ -1,0 +1,361 @@
+// Files (spec §4.5). Everything that can fail returns a std::io_result:
+//
+//     std::string text = try std::read_file("a.txt");
+//     std::file out = try std::file::create("b.txt");
+//     try out.write(text);
+//     try out.close();
+//
+// A std::file has no buffer: each call is one of the system. Many small
+// reads or writes go through a buffered_reader or buffered_writer
+// (file_buffer.kn).
+
+/// Why something with a file did not work: what was tried, with which
+/// file, and the system's reason. One pointer big, so that a result
+/// without an error costs nothing for it.
+export class io_error {
+  public:
+    enum class kind {
+        not_found,
+        permission_denied,
+        already_exists,
+        is_a_directory,
+        not_a_directory,
+        not_empty,
+        no_space,
+        invalid_path,
+        other
+    };
+
+  private:
+    struct details {
+        kind reason = kind::other;
+        int32_t code = 0;
+        std::string_view what;
+        std::string path;
+    };
+    std::unique_ptr<details> details_;
+
+    static kind kind_of(int32_t code) {
+        if (code == os_::enoent)
+            return kind::not_found;
+        if (code == os_::eacces || code == os_::eperm)
+            return kind::permission_denied;
+        if (code == os_::eexist)
+            return kind::already_exists;
+        if (code == os_::eisdir)
+            return kind::is_a_directory;
+        if (code == os_::enotdir)
+            return kind::not_a_directory;
+        if (code == os_::enotempty)
+            return kind::not_empty;
+        if (code == os_::enospc)
+            return kind::no_space;
+        return kind::other;
+    }
+
+  public:
+    /// An error of the system: code is what C has in errno, what is the
+    /// thing that was tried, "open". An empty path means standard input.
+    io_error(int32_t code, std::string_view what, std::string_view path)
+        : details_{std::make_unique<details>(
+              details{kind_of(code), code, what, std::string{path}})} {}
+    /// The error of the system function that was called last.
+    static io_error last(std::string_view what, std::string_view path) {
+        return io_error{os_::last_error(), what, path};
+    }
+    /// A path no file can have.
+    static io_error invalid_path(std::string_view what, std::string_view path) {
+        io_error e{os_::einval, what, path};
+        e.details_->reason = kind::invalid_path;
+        return e;
+    }
+    io_error(const io_error& other)
+        : details_{std::make_unique<details>(*other.details_)} {}
+    io_error(io_error&& other) = default;
+    io_error& operator=(const io_error& other) {
+        details_ = std::make_unique<details>(*other.details_);
+        return *this;
+    }
+    io_error& operator=(io_error&& other) = default;
+    ~io_error() = default;
+
+    kind reason() const { return details_->reason; }
+    /// The system's own number for it, C's errno.
+    int32_t system_code() const { return details_->code; }
+    /// The file, or nothing for standard input.
+    std::string_view path() const { return details_->path; }
+    /// "cannot open 'a.txt': No such file or directory"
+    std::string message() const {
+        std::string text = "cannot ";
+        text += details_->what;
+        if (details_->path.empty() && details_->reason != kind::invalid_path) {
+            text += " standard input";
+        } else {
+            text += " '";
+            // As a string literal has it: a '\0' or a newline in a path
+            // would otherwise not show.
+            for (char c : details_->path) {
+                if (c == '\0') {
+                    text += "\\0";
+                } else if (c == '\n') {
+                    text += "\\n";
+                } else {
+                    text.push_back(c);
+                }
+            }
+            text += "'";
+        }
+        text += ": ";
+        if (details_->reason == kind::invalid_path) {
+            text += details_->path.empty() ? "the path is empty"
+                                           : "a path cannot contain '\\0'";
+        } else {
+            text += os_::describe(details_->code);
+        }
+        return text;
+    }
+};
+
+export template <typename T>
+using io_result = std::expected<T, std::io_error>;
+
+template <>
+struct formatter<io_error> : formatter<string_view> {
+    format_context::iterator format(const io_error& e, format_context& ctx) const {
+        std::string text = e.message();
+        return std::formatter<string_view>::format(text, ctx);
+    }
+};
+
+/// The path as the system wants it, with a '\0' at the end. C would stop
+/// at one in the middle and open another file.
+std::io_result<std::string> system_path_(std::string_view what, std::string_view path) {
+    if (path.empty() || path.contains('\0')) {
+        return std::unexpected{io_error::invalid_path(what, path)};
+    }
+    return std::string{path};
+}
+
+/// An open file. It is closed when the object goes; what only then goes
+/// wrong is lost, so a file that was written ends with "try f.close();".
+export class file {
+    int32_t fd_ = -1;
+    /// For the messages.
+    std::string path_;
+
+    file(int32_t fd, std::string path) : fd_{fd}, path_{std::move(path)} {}
+
+    static std::io_result<file> open_as(std::string_view path, int32_t flags) {
+        std::string name = try system_path_("open", path);
+        while (true) {
+            // 0666, what the user's umask allows of it.
+            int32_t fd = std::open(name.c_str(), flags | os_::close_on_exec, int32_t(0x1b6));
+            if (fd >= 0) {
+                return file{fd, std::move(name)};
+            }
+            int32_t code = os_::last_error();
+            if (code != os_::eintr) {
+                return std::unexpected{io_error{code, "open", path}};
+            }
+        }
+    }
+
+    std::unexpected<io_error> failed(std::string_view what) const {
+        return std::unexpected{io_error{os_::last_error(), what, path_}};
+    }
+    void check(std::source_location where) const {
+        if (fd_ < 0)
+            panic(c"std::file: the file is closed", where);
+    }
+
+  public:
+    /// To read; the file has to exist.
+    static std::io_result<file> open(std::string_view path) {
+        return open_as(path, os_::read_only);
+    }
+    /// To write; made if there is none, emptied if there is.
+    static std::io_result<file> create(std::string_view path) {
+        return open_as(path, os_::write_only | os_::create | os_::truncate);
+    }
+    /// To write; an error if the file exists.
+    static std::io_result<file> create_new(std::string_view path) {
+        return open_as(path, os_::write_only | os_::create | os_::exclusive);
+    }
+    /// To write at the end, wherever that is at each write.
+    static std::io_result<file> append(std::string_view path) {
+        return open_as(path, os_::write_only | os_::create | os_::append);
+    }
+    /// To read and to write; the file has to exist.
+    static std::io_result<file> open_read_write(std::string_view path) {
+        return open_as(path, os_::read_write);
+    }
+
+    file(file&& other)
+        : fd_{std::exchange(other.fd_, -1)}, path_{std::move(other.path_)} {}
+    file& operator=(file&& other) {
+        if (this != &other) {
+            if (fd_ >= 0)
+                void(std::close(fd_));
+            fd_ = std::exchange(other.fd_, -1);
+            path_ = std::move(other.path_);
+        }
+        return *this;
+    }
+    ~file() {
+        if (fd_ >= 0)
+            void(std::close(fd_));
+    }
+
+    bool is_open() const { return fd_ >= 0; }
+    std::string_view path() const { return path_; }
+
+    /// Reads some of what comes next into the front of to: how much, which
+    /// may be less than there is room for; 0 at the end of the file.
+    std::io_result<size_t> read(std::span<char> to,
+                                std::source_location where = std::source_location::current()) {
+        check(where);
+        while (true) {
+            int64_t n = std::read(fd_, to.data(), std::min(to.size(), os_::most_at_once));
+            if (n >= 0)
+                return size_t(n);
+            if (os_::last_error() != os_::eintr)
+                return failed("read");
+        }
+    }
+    /// The same from a place in the file. Several threads can do this at
+    /// once: the file's own position is neither used nor moved.
+    std::io_result<size_t> read_at(uint64_t offset, std::span<char> to,
+                                   std::source_location where = std::source_location::current()) const {
+        check(where);
+        while (true) {
+            int64_t n = pread(fd_, to.data(), std::min(to.size(), os_::most_at_once), int64_t(offset));
+            if (n >= 0)
+                return size_t(n);
+            if (os_::last_error() != os_::eintr)
+                return failed("read");
+        }
+    }
+
+    /// All of text.
+    std::io_result<void> write(std::string_view text,
+                               std::source_location where = std::source_location::current()) {
+        check(where);
+        while (!text.empty()) {
+            int64_t n = std::write(fd_, text.data(), std::min(text.size(), os_::most_at_once));
+            if (n >= 0)
+                text.remove_prefix(size_t(n));
+            else if (os_::last_error() != os_::eintr)
+                return failed("write");
+        }
+        return std::io_result<void>{};
+    }
+    /// All of text to a place in the file, as read_at.
+    std::io_result<void> write_at(uint64_t offset, std::string_view text,
+                                  std::source_location where = std::source_location::current()) const {
+        check(where);
+        while (!text.empty()) {
+            int64_t n = pwrite(fd_, text.data(), std::min(text.size(), os_::most_at_once), int64_t(offset));
+            if (n >= 0) {
+                text.remove_prefix(size_t(n));
+                offset += uint64_t(n);
+            } else if (os_::last_error() != os_::eintr) {
+                return failed("write");
+            }
+        }
+        return std::io_result<void>{};
+    }
+
+    /// Goes to a place, counted from the start, for the next read or write.
+    std::io_result<void> seek(uint64_t offset,
+                              std::source_location where = std::source_location::current()) {
+        check(where);
+        if (lseek(fd_, int64_t(offset), 0) < 0)
+            return failed("seek in");
+        return std::io_result<void>{};
+    }
+    std::io_result<uint64_t> position(std::source_location where = std::source_location::current()) const {
+        check(where);
+        int64_t at = lseek(fd_, 0, 1);
+        if (at < 0)
+            return failed("find the position in");
+        return uint64_t(at);
+    }
+    /// How many bytes the file has. It goes to the end and back, so no
+    /// other thread may read or write at the position meanwhile.
+    std::io_result<uint64_t> size(std::source_location where = std::source_location::current()) const {
+        check(where);
+        int64_t at = lseek(fd_, 0, 1);
+        int64_t end = at < 0 ? at : lseek(fd_, 0, 2);
+        if (end < 0 || lseek(fd_, at, 0) < 0)
+            return failed("find the size of");
+        return uint64_t(end);
+    }
+
+    /// Waits until everything written is on the disk and outlives a loss
+    /// of power. Slow: milliseconds.
+    std::io_result<void> sync(std::source_location where = std::source_location::current()) {
+        check(where);
+        if (!os_::sync(fd_))
+            return failed("sync");
+        return std::io_result<void>{};
+    }
+
+    /// Closes the file and says whether all went well: some systems only
+    /// find out here that a write did not work. The file is closed
+    /// either way.
+    std::io_result<void> close(std::source_location where = std::source_location::current()) {
+        check(where);
+        // After EINTR the file is closed on Linux and may be on macOS;
+        // closing it again could close another thread's.
+        if (std::close(std::exchange(fd_, -1)) != 0 && os_::last_error() != os_::eintr)
+            return failed("close");
+        return std::io_result<void>{};
+    }
+};
+
+/// Everything that is left of a source, whose read is given, after text.
+template <typename Read>
+std::io_result<void> read_rest_(std::string& text, size_t expected_size, Read read) {
+    size_t used = text.size();
+    // One more than there should be: the read that finds the end needs
+    // room too.
+    size_t room = expected_size + size_t(1);
+    while (true) {
+        text.resize(used + room);
+        size_t n = 0;
+        while (room != 0) {
+            n = try read(std::span<char>{text.data() + used, room});
+            if (n == 0) {
+                text.resize(used);
+                return std::io_result<void>{};
+            }
+            used += n;
+            room -= n;
+        }
+        room = std::max(used, size_t(4096));
+    }
+}
+
+/// The whole file.
+export std::io_result<std::string> read_file(std::string_view path) {
+    file f = try file::open(path);
+    // A pipe or a device has no size; it is read all the same.
+    uint64_t size = f.size().value_or(uint64_t(0));
+    std::string text;
+    try read_rest_(text, size_t(size), [&](std::span<char> to) { return f.read(to); });
+    return text;
+}
+
+/// Makes the file hold this text and nothing else.
+export std::io_result<void> write_file(std::string_view path, std::string_view text) {
+    file f = try file::create(path);
+    try f.write(text);
+    return f.close();
+}
+
+/// Puts text at the end of the file, which is made if there is none.
+export std::io_result<void> append_file(std::string_view path, std::string_view text) {
+    file f = try file::append(path);
+    try f.write(text);
+    return f.close();
+}

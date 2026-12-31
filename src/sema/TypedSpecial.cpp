@@ -235,6 +235,9 @@ Usage usageOf(BuiltinFn Fn) {
   case BuiltinFn::SourceLocation:
   case BuiltinFn::TargetOS:
   case BuiltinFn::TargetArch:
+  case BuiltinFn::CpuTicks:
+  case BuiltinFn::CpuTicksOrdered:
+  case BuiltinFn::CpuTicksFrequency:
     return {0, 0, Name + "()"};
   case BuiltinFn::BitCast:
     return {1, 1, "std::bit_cast<To>(from)"};
@@ -333,6 +336,9 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
                                                                 : 0;
     return typed(make<hir::Int>(Which, Ctx.getInt32Type(), E->getLoc()), E);
   }
+  if (Fn == BuiltinFn::CpuTicks || Fn == BuiltinFn::CpuTicksOrdered ||
+      Fn == BuiltinFn::CpuTicksFrequency)
+    return Gives(Ctx.getBuiltinType(BuiltinTypeKind::UInt64), {}, {});
   if (Fn == BuiltinFn::ArgumentText) {
     // A call gives it the text (passArgumentTexts). It is only empty where
     // the argument it is about is left out too.
@@ -501,6 +507,9 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   case BuiltinFn::AtomicFence:
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
+  case BuiltinFn::CpuTicks:
+  case BuiltinFn::CpuTicksOrdered:
+  case BuiltinFn::CpuTicksFrequency:
   case BuiltinFn::TargetArch: // handled above
     break;
   }

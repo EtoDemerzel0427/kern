@@ -1,0 +1,14 @@
+// The time where the machine is set to be, here by TZ.
+// RUN: %kernc %s -o %t
+// RUN: env TZ=Asia/Shanghai %t | FileCheck %s --check-prefix=EAST --match-full-lines
+// RUN: env TZ=America/St_Johns %t | FileCheck %s --check-prefix=WEST --match-full-lines
+// RUN: env TZ=UTC %t | FileCheck %s --check-prefix=UTC --match-full-lines
+import std;
+int32_t main() {
+    std::system_time t = std::system_time::from_epoch(std::seconds(1'798'761'599));
+    std::println("{} {:%z}", t.local(), t.local());
+    return 0;
+}
+// EAST: 2027-01-01T07:59:59+08:00 +0800
+// WEST: 2026-12-31T20:29:59-03:30 -0330
+// UTC: 2026-12-31T23:59:59Z +0000

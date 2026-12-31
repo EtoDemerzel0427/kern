@@ -43,6 +43,8 @@ const char *kir::getName(Op O) {
     return "atomic.cmpxchg";
   case Op::AtomicFence:
     return "atomic.fence";
+  case Op::CpuCounter:
+    return "cpu.counter";
   case Op::Zero:        return "zero";
   case Op::Copy:        return "copy";
   case Op::BitCast:     return "bit_cast";
@@ -428,6 +430,10 @@ void Builder::atomicFence(MemoryOrder O) {
   append({Op::AtomicFence, atomicFlags(O)});
 }
 
+Value Builder::cpuCounter(CpuCounter Which, QualType T) {
+  return append({Op::CpuCounter, uint8_t(Which), internType(T)});
+}
+
 void Builder::zero(Value Addr, QualType T) {
   append({Op::Zero, 0, internType(T), Addr.Id, 0, 0});
 }
@@ -774,6 +780,11 @@ void Function::print(llvm::raw_ostream &OS) const {
         if (I.Flags & SlotResult)
           OS << " result";
         break;
+      case Op::CpuCounter: {
+        static const char *const Which[] = {"ticks", "ordered", "frequency"};
+        OS << ' ' << TypeName(I.Ty) << ' ' << Which[I.Flags];
+        break;
+      }
       case Op::AtomicLoad:
       case Op::AtomicStore:
       case Op::AtomicUpdate:

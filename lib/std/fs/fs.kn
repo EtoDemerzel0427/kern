@@ -1,0 +1,178 @@
+// Files and directories by their names (spec §4.5), in a module of their
+// own:
+//
+//     import std.fs;
+//     for (const std::string& name : try std::fs::list_directory("data")) { ... }
+//
+// A path is text, in UTF-8 on both systems; there is no class for it.
+// What is in a file is std::file's, in std.
+
+export import std;
+
+extern "C" int32_t access(const char* path, int32_t mode);
+extern "C" int32_t unlink(const char* path);
+extern "C" int32_t rmdir(const char* path);
+// C's rename, by a name that leaves "rename" to this module.
+extern "C" int32_t renameat(int32_t from_directory, const char* from, int32_t to_directory,
+                            const char* to);
+extern "C" int32_t mkdir(const char* path, uint32_t mode);
+extern "C" void* opendir(const char* path);
+extern "C" const char* readdir(void* directory);
+extern "C" int32_t closedir(void* directory);
+
+using kind_ = std::io_error::kind;
+
+std::io_result<std::string> system_path_(std::string_view what, std::string_view path) {
+    if (path.empty() || path.contains('\0'))
+        return std::unexpected{std::io_error::invalid_path(what, path)};
+    return std::string{path};
+}
+
+/// Whether name is there. That there is nothing is an answer, not an error.
+std::io_result<bool> is_there_(const std::string& name, std::string_view path) {
+    if (access(name.c_str(), 0) == 0)
+        return true;
+    std::io_error e = std::io_error::last("look for", path);
+    if (e.reason() == kind_::not_found || e.reason() == kind_::not_a_directory)
+        return false;
+    return std::unexpected{std::move(e)};
+}
+
+/// Whether there is a file or a directory with this name. A link counts as
+/// what it leads to. By the time the answer is used it may have changed:
+/// to make a file only if there is none, use file::create_new.
+export std::io_result<bool> exists(std::string_view path) {
+    return is_there_(try system_path_("look for", path), path);
+}
+
+export std::io_result<bool> is_directory(std::string_view path) {
+    std::string name = try system_path_("look for", path);
+    // Only a directory has a "." in it.
+    name += "/.";
+    return is_there_(name, path);
+}
+
+/// Removes a file, or a link and not what it leads to.
+export std::io_result<void> remove(std::string_view path) {
+    std::string name = try system_path_("remove", path);
+    if (unlink(name.c_str()) == 0)
+        return std::io_result<void>{};
+    std::io_error e = std::io_error::last("remove", path);
+    // For a directory macOS says that it is not permitted.
+    if (e.reason() == kind_::permission_denied && is_directory(path).value_or(false))
+        e = std::io_error{21, "remove", path}; // EISDIR
+    return std::unexpected{std::move(e)};
+}
+
+/// Removes a directory, which has to be empty.
+export std::io_result<void> remove_directory(std::string_view path) {
+    std::string name = try system_path_("remove", path);
+    if (rmdir(name.c_str()) != 0)
+        return std::unexpected{std::io_error::last("remove", path)};
+    return std::io_result<void>{};
+}
+
+/// Gives a file or a directory another name, in one step: a file that has
+/// the name is replaced, and at every moment there is one or the other.
+export std::io_result<void> rename(std::string_view from, std::string_view to) {
+    std::string old_name = try system_path_("rename", from);
+    std::string new_name = try system_path_("rename a file to", to);
+    // AT_FDCWD: seen from the current directory.
+    constexpr int32_t here = std::target::os == std::os::macos ? -2 : -100;
+    if (renameat(here, old_name.c_str(), here, new_name.c_str()) != 0)
+        return std::unexpected{std::io_error::last("rename", from)};
+    return std::io_result<void>{};
+}
+
+/// The directory that is to have it has to be there.
+export std::io_result<void> create_directory(std::string_view path) {
+    std::string name = try system_path_("create the directory", path);
+    if (mkdir(name.c_str(), uint32_t(0x1ff)) != 0)
+        return std::unexpected{std::io_error::last("create the directory", path)};
+    return std::io_result<void>{};
+}
+
+/// With all the directories on the way to it. Those that are there
+/// already are no error.
+export std::io_result<void> create_directories(std::string_view path) {
+    try system_path_("create the directory", path);
+    size_t at = 0;
+    while (at < path.size()) {
+        while (at < path.size() && path[at] == '/')
+            at += 1;
+        while (at < path.size() && path[at] != '/')
+            at += 1;
+        std::string_view so_far = path.substr(0, at);
+        std::io_result<void> made = create_directory(so_far);
+        // "/" and the like may give another error than that it exists.
+        if (!made && !try is_directory(so_far))
+            return made;
+    }
+    return std::io_result<void>{};
+}
+
+/// The names of what is in a directory, sorted by their bytes, without
+/// "." and "..".
+export std::io_result<std::vector<std::string>> list_directory(std::string_view path) {
+    std::string name = try system_path_("list", path);
+    void* directory = opendir(name.c_str());
+    if (directory == nullptr)
+        return std::unexpected{std::io_error::last("list", path)};
+    // Where the name is in C's struct dirent.
+    constexpr size_t name_at = std::target::os == std::os::macos ? size_t(21) : size_t(19);
+    std::vector<std::string> names;
+    while (true) {
+        const char* entry = readdir(directory);
+        if (entry == nullptr)
+            break;
+        std::string_view found{entry + name_at};
+        if (found != "." && found != "..")
+            names.emplace_back(found);
+    }
+    void(closedir(directory));
+    std::sort(names);
+    return names;
+}
+
+//===--- The text of a path ---------------------------------------------------===//
+
+std::string_view without_end_slashes_(std::string_view path) {
+    while (path.size() > 1 && path.ends_with('/'))
+        path.remove_suffix(1);
+    return path;
+}
+
+/// "a" and "b" make "a/b". If b starts at the root, it is b.
+export std::string join(std::string_view a, std::string_view b) {
+    if (a.empty() || b.starts_with('/'))
+        return std::string{b};
+    std::string path{a};
+    if (!path.ends_with('/'))
+        path.push_back('/');
+    path += b;
+    return path;
+}
+/// The last part: "c.txt" of "/a/b/c.txt", "b" of "/a/b/". The root has
+/// none.
+export std::string_view file_name(std::string_view path) {
+    path = without_end_slashes_(path);
+    std::optional<size_t> slash = path.rfind('/');
+    return slash ? path.substr(*slash + size_t(1)) : path;
+}
+/// From the last dot of file_name on: ".gz" of "a.tar.gz". Nothing for
+/// ".profile" and "name".
+export std::string_view extension(std::string_view path) {
+    std::string_view name = file_name(path);
+    std::optional<size_t> dot = name.rfind('.');
+    if (!dot || *dot == size_t(0) || name == "..")
+        return "";
+    return name.substr(*dot);
+}
+/// What file_name is in: "/a" of "/a/b", "/" of "/a", nothing of "a".
+export std::string_view parent(std::string_view path) {
+    path = without_end_slashes_(path);
+    std::optional<size_t> slash = path.rfind('/');
+    if (!slash)
+        return "";
+    return without_end_slashes_(path.substr(0, std::max(*slash, size_t(1))));
+}

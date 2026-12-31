@@ -1,0 +1,83 @@
+// What std asks of the operating system: its functions, and the numbers
+// that differ between macOS and Linux. The library's own files use this;
+// nothing here is exported. test/codegen/os-constants.kn compares the numbers
+// with those of the C headers.
+
+extern "C" int32_t open(const char* path, int32_t flags, ...);
+extern "C" int32_t close(int32_t fd);
+extern "C" int64_t read(int32_t fd, void* buf, size_t count);
+extern "C" int64_t pread(int32_t fd, void* buf, size_t count, int64_t offset);
+extern "C" int64_t pwrite(int32_t fd, const void* buf, size_t count, int64_t offset);
+extern "C" int64_t lseek(int32_t fd, int64_t offset, int32_t whence);
+extern "C" int32_t fsync(int32_t fd);
+extern "C" int32_t fcntl(int32_t fd, int32_t command, ...);
+// Where errno is, and strerror_r as POSIX has it: each system has its own
+// name for them.
+extern "C" int32_t* __error();
+extern "C" int32_t* __errno_location();
+extern "C" int32_t strerror_r(int32_t code, char* buf, size_t size);
+extern "C" int32_t __xpg_strerror_r(int32_t code, char* buf, size_t size);
+
+constexpr bool on_macos_ = target::os == std::os::macos;
+
+struct os_ {
+    static constexpr int32_t read_only = 0;
+    static constexpr int32_t write_only = 1;
+    static constexpr int32_t read_write = 2;
+    static constexpr int32_t append = on_macos_ ? 0x8 : 0x400;
+    static constexpr int32_t create = on_macos_ ? 0x200 : 0x40;
+    static constexpr int32_t truncate = on_macos_ ? 0x400 : 0x200;
+    static constexpr int32_t exclusive = on_macos_ ? 0x800 : 0x80;
+    static constexpr int32_t close_on_exec = on_macos_ ? 0x1000000 : 0x80000;
+
+    static constexpr int32_t eperm = 1;
+    static constexpr int32_t enoent = 2;
+    static constexpr int32_t eintr = 4;
+    static constexpr int32_t eacces = 13;
+    static constexpr int32_t eexist = 17;
+    static constexpr int32_t enotdir = 20;
+    static constexpr int32_t eisdir = 21;
+    static constexpr int32_t einval = 22;
+    static constexpr int32_t enospc = 28;
+    static constexpr int32_t enotempty = on_macos_ ? 66 : 39;
+
+    /// The most that one read or write is asked for: macOS refuses more
+    /// than 2 GB.
+    static constexpr size_t most_at_once = size_t(1) << 30;
+
+    static int32_t last_error() {
+        if constexpr (on_macos_) {
+            return *__error();
+        } else {
+            return *__errno_location();
+        }
+    }
+
+    /// The system's words for an error, "No such file or directory".
+    static std::string describe(int32_t code) {
+        std::array<char, 256> text{};
+        if constexpr (on_macos_) {
+            void(strerror_r(code, text.data(), text.size()));
+        } else {
+            void(__xpg_strerror_r(code, text.data(), text.size()));
+        }
+        return std::string{std::string_view{static_cast<const char*>(text.data())}};
+    }
+
+    /// Waits until what was written to fd is on the disk itself. On macOS
+    /// fsync only hands it to the disk; a file system without F_FULLFSYNC
+    /// gets the fsync.
+    static bool sync(int32_t fd) {
+        if constexpr (on_macos_) {
+            if (fcntl(fd, 51) == 0) {
+                return true;
+            }
+        }
+        while (fsync(fd) != 0) {
+            if (last_error() != eintr) {
+                return false;
+            }
+        }
+        return true;
+    }
+};

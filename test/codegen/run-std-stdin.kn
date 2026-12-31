@@ -1,0 +1,26 @@
+// std::stdin (spec §4.5). A question printed before it is out by the time
+// the answer is waited for, to a pipe too.
+// RUN: %kernc %s -o %t
+// RUN: printf 'Ann\r\n12\nthe\nrest' | %t | FileCheck %s --match-full-lines
+// RUN: %t < /dev/null | FileCheck %s --check-prefix=NONE --match-full-lines
+import std;
+int32_t main() {
+    std::string line;
+    std::print("name? ");
+    if (!std::stdin.read_line(line).value()) {
+        std::println("nobody");
+        return 0;
+    }
+    std::println("hello {}", line);
+    std::array<char, 2> two{};
+    size_t n = std::stdin.read(two).value();
+    std::println("{} {}{}", n, two[0], two[1]);
+    std::println("{}", std::stdin.read_all().value().size());
+    std::println("{}", std::stdin.read_line(line).value());
+    return 0;
+}
+// CHECK: name? hello Ann
+// CHECK-NEXT: 2 12
+// CHECK-NEXT: 9
+// CHECK-NEXT: false
+// NONE: name? nobody

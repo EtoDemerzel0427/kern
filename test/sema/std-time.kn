@@ -1,0 +1,16 @@
+// What std's times refuse (spec §4.5).
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+import std;
+constexpr uint64_t ticks = __builtin_cpu_ticks();
+// CHECK: reads the processor's counter, which only the program can
+int32_t main() {
+    std::sleep(5);
+    // CHECK: std-time.kn:[[#@LINE-1]]:{{.*}} error:
+    std::duration d = std::system_time::now() - std::instant::now();
+    // CHECK: std-time.kn:[[#@LINE-1]]:{{.*}} error:
+    std::read_file("a");
+    // CHECK: std-time.kn:[[#@LINE-1]]:{{.*}} warning:
+    std::println("{:%Q}", std::system_time::now());
+    // CHECK: after '%' goes one of YmdHMSjFTaAbBzf%
+    return 0;
+}

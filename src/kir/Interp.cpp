@@ -2598,6 +2598,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   // Nothing else runs while compiling, so these are what they are made of.
   case Op::AtomicFence:
     return true;
+  case Op::CpuCounter:
+    return fail("reads the processor's counter, which only the program can");
   case Op::AtomicUpdate:
   case Op::AtomicCompareExchange: {
     bool Swaps = I.Opcode == Op::AtomicCompareExchange;

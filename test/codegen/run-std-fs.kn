@@ -1,0 +1,54 @@
+// std.fs: files and directories by name (spec §4.5).
+// RUN: rm -rf %t.dir && mkdir %t.dir
+// RUN: %kernc %s -o %t && cd %t.dir && %t | FileCheck %s --match-full-lines
+import std.fs;
+namespace fs = std::fs;
+std::io_result<void> run() {
+    std::println("{} {} {}", try fs::exists("dd"), try fs::is_directory("dd"), try fs::is_directory("none"));
+    try fs::create_directories("dd/x//y/");
+    try fs::create_directories("dd/x/y");
+    try std::write_file("dd/b", "1"); try std::write_file("dd/a", "2");
+    std::println("{}", try fs::list_directory("dd"));
+    try fs::rename("dd/a", "dd/b");
+    std::println("{} {}", try fs::list_directory("dd"), try std::read_file("dd/b"));
+    for (std::string_view p : {std::string_view{"dd"}, "dd/b/c", "dd/none"}) std::println("{}", fs::remove(p).error());
+    std::println("{}", fs::remove_directory("dd").error());
+    std::println("{}", fs::create_directory("dd/b").error());
+    std::println("{}", fs::create_directories("dd/b/c").error());
+    std::println("{}", fs::list_directory("dd/none").error());
+    std::println("{}", fs::rename("dd/none", "dd/k").error());
+    try fs::remove("dd/b"); try fs::remove_directory("dd/x/y"); try fs::remove_directory("dd/x"); try fs::remove_directory("dd");
+    std::println("{}", try fs::exists("dd"));
+    return std::io_result<void>{};
+}
+int32_t main() {
+    std::io_result<void> r = run();
+    if (!r) std::println("FAILED {}", r.error());
+    for (std::string_view p : {std::string_view{"/a/b/c.tar.gz"}, "/a/b/", "/a", "/", "a", ".profile", "..", "//", "a//b", ""})
+        std::println("[{}] [{}] [{}] [{}]", p, fs::file_name(p), fs::extension(p), fs::parent(p));
+    std::println("{} {} {} {}", fs::join("a", "b"), fs::join("a/", "b"), fs::join("a", "/b"), fs::join("", "b"));
+    return 0;
+}
+// CHECK: false false false
+// CHECK-NEXT: ["a", "b", "x"]
+// CHECK-NEXT: ["b", "x"] 2
+// CHECK-NEXT: cannot remove 'dd': Is a directory
+// CHECK-NEXT: cannot remove 'dd/b/c': Not a directory
+// CHECK-NEXT: cannot remove 'dd/none': No such file or directory
+// CHECK-NEXT: cannot remove 'dd': Directory not empty
+// CHECK-NEXT: cannot create the directory 'dd/b': File exists
+// CHECK-NEXT: cannot create the directory 'dd/b': File exists
+// CHECK-NEXT: cannot list 'dd/none': No such file or directory
+// CHECK-NEXT: cannot rename 'dd/none': No such file or directory
+// CHECK-NEXT: false
+// CHECK-NEXT: [/a/b/c.tar.gz] [c.tar.gz] [.gz] [/a/b]
+// CHECK-NEXT: [/a/b/] [b] [] [/a]
+// CHECK-NEXT: [/a] [a] [] [/]
+// CHECK-NEXT: [/] [] [] [/]
+// CHECK-NEXT: [a] [a] [] []
+// CHECK-NEXT: [.profile] [.profile] [] []
+// CHECK-NEXT: [..] [..] [] []
+// CHECK-NEXT: [//] [] [] [/]
+// CHECK-NEXT: [a//b] [b] [] [a]
+// CHECK-NEXT: [] [] [] []
+// CHECK-NEXT: a/b a/b /b b

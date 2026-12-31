@@ -102,6 +102,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Load:
   case Op::AtomicLoad:
   case Op::AtomicUpdate:
+  case Op::CpuCounter:
   case Op::Neg:
   case Op::Not:
   case Op::PopCount:
@@ -580,6 +581,9 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     UseTyped(I.C, I.Ty);
     return;
   case Op::AtomicFence:
+    return;
+  case Op::CpuCounter:
+    NeedsObjectType();
     return;
   case Op::AtomicLoad:
   case Op::Load:

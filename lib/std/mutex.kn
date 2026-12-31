@@ -148,6 +148,33 @@ export class condition_variable {
         while (!done())
             wait(lock, where);
     }
+    /// Waits no longer than this; false if that is why it came back.
+    bool wait_for(unique_lock<std::mutex>& lock, duration most,
+                  std::source_location where = std::source_location::current()) {
+        if (!lock.owns_lock())
+            panic(c"std::condition_variable::wait_for: the mutex is not locked", where);
+        most = std::max(most, duration{});
+        if constexpr (on_macos_) {
+            timespec_ t = to_timespec_(most);
+            return pthread_cond_timedwait_relative_np(&object_, &lock.mutex()->object_, &t) == 0;
+        } else {
+            timespec_ t = to_timespec_(read_clock_(steady_clock_) + most);
+            return pthread_cond_clockwait(&object_, &lock.mutex()->object_, steady_clock_, &t) == 0;
+        }
+    }
+    /// Waits until done() or this long: what done() says then.
+    template <predicate P>
+    bool wait_for(unique_lock<std::mutex>& lock, duration most, P done,
+                  std::source_location where = std::source_location::current()) {
+        instant start = instant::now();
+        while (!done()) {
+            duration left = most - start.elapsed();
+            if (left <= duration{})
+                return false;
+            void(wait_for(lock, left, where));
+        }
+        return true;
+    }
     void notify_one() { pthread_cond_signal(&object_); }
     void notify_all() { pthread_cond_broadcast(&object_); }
 };

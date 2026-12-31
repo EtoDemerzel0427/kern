@@ -1,0 +1,222 @@
+// Reading and writing files in small pieces, and standard input (spec
+// §4.5):
+//
+//     std::buffered_reader in{try std::file::open("a.txt")};
+//     std::string line;
+//     while (try in.read_line(line)) { ... }
+
+/// What was read and not yet asked for.
+class read_buffer_ {
+    std::vector<char> room_;
+    size_t at_ = 0;
+    size_t end_ = 0;
+
+    /// Reads more once all is used; false at the end.
+    template <typename Read>
+    std::io_result<bool> fill(Read& read) {
+        if (at_ == end_) {
+            if (room_.empty())
+                room_.resize(65536);
+            at_ = 0;
+            end_ = 0;
+            end_ = try read(std::span<char>{room_});
+        }
+        return at_ != end_;
+    }
+
+  public:
+    template <typename Read>
+    std::io_result<bool> read_line(std::string& line, Read read) {
+        line.clear();
+        bool any = false;
+        while (try fill(read)) {
+            any = true;
+            const char* from = room_.data() + at_;
+            const void* newline = memchr(from, 10, end_ - at_);
+            if (newline != nullptr) {
+                size_t n = size_t(static_cast<const char*>(newline) - from);
+                line.append(std::string_view{from, n});
+                at_ += n + size_t(1);
+                if (line.ends_with('\r'))
+                    line.pop_back();
+                return true;
+            }
+            line.append(std::string_view{from, end_ - at_});
+            at_ = end_;
+        }
+        return any;
+    }
+
+    template <typename Read>
+    std::io_result<size_t> read_some(std::span<char> to, Read read) {
+        // A big piece need not go through the buffer.
+        if (at_ == end_ && to.size() >= size_t(65536))
+            return read(to);
+        if (to.empty() || !try fill(read))
+            return size_t(0);
+        size_t n = std::min(to.size(), end_ - at_);
+        memcpy(to.data(), room_.data() + at_, n);
+        at_ += n;
+        return n;
+    }
+
+    template <typename Read>
+    std::io_result<std::string> read_all(Read read) {
+        std::string text{std::string_view{room_.data() + at_, end_ - at_}};
+        at_ = end_;
+        try read_rest_(text, size_t(4096), read);
+        return text;
+    }
+};
+
+/// Reads a file, which it takes over, 64 KB at a time.
+export class buffered_reader {
+    std::file file_;
+    read_buffer_ buffer_{};
+
+  public:
+    buffered_reader(std::file f) : file_{std::move(f)} {}
+
+    /// The next line in place of what line had, without the "\n" or
+    /// "\r\n" at its end; false when there is none. The last line need
+    /// not end in a newline.
+    std::io_result<bool> read_line(std::string& line) {
+        return buffer_.read_line(line, [&](std::span<char> to) { return file_.read(to); });
+    }
+    /// Some of what comes next, as file::read.
+    std::io_result<size_t> read(std::span<char> to) {
+        return buffer_.read_some(to, [&](std::span<char> room) { return file_.read(room); });
+    }
+    /// All that is left.
+    std::io_result<std::string> read_all() {
+        return buffer_.read_all([&](std::span<char> to) { return file_.read(to); });
+    }
+};
+
+/// Writes to a file, which it takes over, 64 KB at a time. What is left
+/// at the end is written when the object goes, but an error is lost then:
+/// end with "try out.close();".
+export class buffered_writer {
+    std::file file_;
+    std::string buffer_;
+
+    static constexpr size_t room = 65536;
+
+  public:
+    buffered_writer(std::file f) : file_{std::move(f)} {}
+    buffered_writer(buffered_writer&& other)
+        : file_{std::move(other.file_)}, buffer_{std::exchange(other.buffer_, std::string{})} {}
+    buffered_writer& operator=(buffered_writer&& other) {
+        if (this != &other) {
+            finish();
+            file_ = std::move(other.file_);
+            buffer_ = std::exchange(other.buffer_, std::string{});
+        }
+        return *this;
+    }
+    ~buffered_writer() { finish(); }
+
+  private:
+    void finish() {
+        if (file_.is_open() && !buffer_.empty())
+            void(file_.write(buffer_));
+    }
+
+  public:
+    std::io_result<void> write(std::string_view text) {
+        if (text.size() > room - buffer_.size()) {
+            try flush();
+            if (text.size() >= room)
+                return file_.write(text);
+        }
+        if (buffer_.capacity() < room)
+            buffer_.reserve(room);
+        buffer_.append(text);
+        return std::io_result<void>{};
+    }
+    template <typename... Args>
+        requires (formattable<Args> && ...)
+    std::io_result<void> print(format_string<Args...> fmt, Args&&... args) {
+        auto store = make_format_args(args...);
+        call_output_ text{};
+        print_text_(text, fmt.get(), store.get(), fmt.where, false);
+        return write(text.text());
+    }
+    template <typename... Args>
+        requires (formattable<Args> && ...)
+    std::io_result<void> println(format_string<Args...> fmt, Args&&... args) {
+        auto store = make_format_args(args...);
+        call_output_ text{};
+        print_text_(text, fmt.get(), store.get(), fmt.where, true);
+        return write(text.text());
+    }
+
+    /// Hands what is kept to the system. After an error it is dropped: it
+    /// is not known how much of it was written.
+    std::io_result<void> flush() {
+        if (buffer_.empty())
+            return std::io_result<void>{};
+        std::io_result<void> done = file_.write(buffer_);
+        buffer_.clear();
+        return done;
+    }
+    /// flush, and file::sync.
+    std::io_result<void> sync() {
+        try flush();
+        return file_.sync();
+    }
+    std::io_result<void> close() {
+        std::io_result<void> written = flush();
+        std::io_result<void> closed = file_.close();
+        return written ? std::move(closed) : std::move(written);
+    }
+};
+
+/// Standard input's buffer, one for the program.
+class stdin_stream_ {
+    mutex mutex_;
+    read_buffer_ buffer_{};
+
+    static std::io_result<size_t> read_system(std::span<char> to) {
+        // A question that was printed shows before the answer is waited for.
+        flush_before_stop_();
+        while (true) {
+            int64_t n = std::read(0, to.data(), std::min(to.size(), os_::most_at_once));
+            if (n >= 0)
+                return size_t(n);
+            if (os_::last_error() != os_::eintr)
+                return std::unexpected{io_error{os_::last_error(), "read", ""}};
+        }
+    }
+
+  public:
+    stdin_stream_() {}
+    std::io_result<bool> read_line(std::string& line) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        return buffer_.read_line(line, read_system);
+    }
+    std::io_result<size_t> read(std::span<char> to) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        return buffer_.read_some(to, read_system);
+    }
+    std::io_result<std::string> read_all() {
+        std::lock_guard<std::mutex> lock{mutex_};
+        return buffer_.read_all(read_system);
+    }
+};
+
+stdin_stream_& standard_input_() {
+    static stdin_stream_ stream{};
+    return stream;
+}
+
+/// std::stdin, with what a buffered_reader has. Not C's FILE*: the two
+/// each keep what they have read.
+export struct stdin_t {
+    std::io_result<bool> read_line(std::string& line) const {
+        return standard_input_().read_line(line);
+    }
+    std::io_result<size_t> read(std::span<char> to) const { return standard_input_().read(to); }
+    std::io_result<std::string> read_all() const { return standard_input_().read_all(); }
+};
+export constexpr stdin_t stdin{};

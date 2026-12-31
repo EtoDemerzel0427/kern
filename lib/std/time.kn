@@ -1,0 +1,457 @@
+// Time (spec §4.5). C++'s <chrono> has a type for every unit and every
+// clock; here one duration in nanoseconds, and a type for each of the two
+// questions:
+//
+//     std::instant start = std::instant::now();     // how long?
+//     work();
+//     std::println("{}", start.elapsed());          // 1.25ms
+//     std::println("{}", std::system_time::now());  // what time is it?
+
+struct timespec_ {
+    int64_t seconds = 0;
+    int64_t nanoseconds = 0;
+};
+extern "C" int32_t clock_gettime(int32_t clock, timespec_* now);
+extern "C" int32_t nanosleep(const timespec_* wanted, timespec_* left);
+extern "C" void* localtime_r(const int64_t* seconds, void* result);
+extern "C" int32_t pthread_cond_timedwait_relative_np(void* c, void* m, const timespec_* most);
+extern "C" int32_t pthread_cond_clockwait(void* c, void* m, int32_t clock,
+                                          const timespec_* until);
+
+/// a / b, rounded down.
+constexpr int64_t floor_div_(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    return a % b < 0 ? q - 1 : q;
+}
+
+/// How long something takes: a whole number of nanoseconds, which can be
+/// negative and is at most 292 years. What does not fit stops the program:
+/// a timeout that wrapped around would be a wrong one.
+export class duration {
+    int64_t count_ = 0;
+
+    static constexpr int64_t largest = 0x7fff'ffff'ffff'ffff;
+
+    // Not a constructor, so that the error for "sleep(5)" does not
+    // suggest it.
+    static constexpr duration raw(int64_t count) {
+        duration d;
+        d.count_ = count;
+        return d;
+    }
+    [[noreturn]] static constexpr void too_long(std::source_location where) {
+        panic(c"std::duration: more than 292 years", where);
+    }
+
+  public:
+    constexpr duration() {}
+    /// n of a unit that has this many nanoseconds: what seconds(n) and the
+    /// others are.
+    static constexpr duration of(int64_t n, int64_t unit, std::source_location where) {
+        if (n > largest / unit || n < -largest / unit)
+            too_long(where);
+        return raw(n * unit);
+    }
+    static constexpr duration max() { return raw(largest); }
+
+    /// In whole units, rounded toward zero.
+    constexpr int64_t nanoseconds() const { return count_; }
+    constexpr int64_t microseconds() const { return count_ / 1'000; }
+    constexpr int64_t milliseconds() const { return count_ / 1'000'000; }
+    constexpr int64_t seconds() const { return count_ / 1'000'000'000; }
+    constexpr double as_seconds() const { return double(count_) / 1e9; }
+
+    constexpr bool operator==(const duration& other) const = default;
+    constexpr auto operator<=>(const duration& other) const = default;
+
+    /// a + b, for the operators here and those of the points in time.
+    static constexpr duration sum(duration a, duration b, std::source_location where) {
+        int64_t n = a.count_ + b.count_;
+        if (((a.count_ ^ n) & (b.count_ ^ n)) < 0)
+            too_long(where);
+        return raw(n);
+    }
+    static constexpr duration difference(duration a, duration b, std::source_location where) {
+        int64_t n = a.count_ - b.count_;
+        if (((a.count_ ^ b.count_) & (a.count_ ^ n)) < 0)
+            too_long(where);
+        return raw(n);
+    }
+    static constexpr duration product(duration a, int64_t by, std::source_location where) {
+        int64_t n = a.count_ * by;
+        // -1 by itself: the quotient of the smallest number by it is too big.
+        if (a.count_ == -1 ? by == -largest - 1 : a.count_ != 0 && n / a.count_ != by)
+            too_long(where);
+        return raw(n);
+    }
+    constexpr duration operator-() const {
+        return difference(duration{}, *this, std::source_location{});
+    }
+    constexpr duration operator/(int64_t by) const { return raw(count_ / by); }
+    /// How many times the other fits into this.
+    constexpr int64_t operator/(duration other) const { return count_ / other.count_; }
+    constexpr duration operator%(duration other) const { return raw(count_ % other.count_); }
+    constexpr duration& operator+=(duration other) {
+        *this = sum(*this, other, std::source_location{});
+        return *this;
+    }
+    constexpr duration& operator-=(duration other) {
+        *this = difference(*this, other, std::source_location{});
+        return *this;
+    }
+};
+
+export constexpr duration operator+(duration a, duration b) {
+    return duration::sum(a, b, std::source_location{});
+}
+export constexpr duration operator-(duration a, duration b) {
+    return duration::difference(a, b, std::source_location{});
+}
+export constexpr duration operator*(duration d, int64_t by) {
+    return duration::product(d, by, std::source_location{});
+}
+export constexpr duration operator*(int64_t by, duration d) {
+    return duration::product(d, by, std::source_location{});
+}
+
+export constexpr duration nanoseconds(int64_t n) {
+    return duration::of(n, 1, std::source_location{});
+}
+export constexpr duration microseconds(
+    int64_t n, std::source_location where = std::source_location::current()) {
+    return duration::of(n, 1'000, where);
+}
+export constexpr duration milliseconds(
+    int64_t n, std::source_location where = std::source_location::current()) {
+    return duration::of(n, 1'000'000, where);
+}
+export constexpr duration seconds(
+    int64_t n, std::source_location where = std::source_location::current()) {
+    return duration::of(n, 1'000'000'000, where);
+}
+
+/// In the largest unit that leaves something in front of the point, and
+/// exactly: "1.25ms", "90s", "350ns".
+template <>
+struct formatter<duration> : formatter<string_view> {
+    format_context::iterator format(duration d, format_context& ctx) const {
+        int64_t n = d.nanoseconds();
+        uint64_t size = n < 0 ? ~uint64_t(n) + uint64_t(1) : uint64_t(n);
+        uint64_t unit = 1'000'000'000;
+        std::string_view name = "s";
+        if (size == 0) {
+            name = "s";
+        } else if (size < 1'000) {
+            unit = 1;
+            name = "ns";
+        } else if (size < 1'000'000) {
+            unit = 1'000;
+            name = "us";
+        } else if (size < 1'000'000'000) {
+            unit = 1'000'000;
+            name = "ms";
+        }
+        std::string text = n < 0 ? "-" : "";
+        text += std::format("{}", size / unit);
+        uint64_t rest = size % unit;
+        if (rest != 0) {
+            text.push_back('.');
+            while (rest != 0) {
+                unit /= 10;
+                text.push_back(char(uint8_t(48 + rest / unit)));
+                rest %= unit;
+            }
+        }
+        text += name;
+        return std::formatter<string_view>::format(text, ctx);
+    }
+};
+
+duration read_clock_(int32_t clock) {
+    timespec_ now{};
+    if (clock_gettime(clock, &now) != 0)
+        panic(c"the system has no such clock", std::source_location{});
+    return nanoseconds(now.seconds * 1'000'000'000 + now.nanoseconds);
+}
+
+/// CLOCK_UPTIME_RAW, CLOCK_MONOTONIC. Neither counts while the machine
+/// sleeps.
+constexpr int32_t steady_clock_ = on_macos_ ? 8 : 1;
+
+/// A moment, to see how long things take: it only goes forward, whatever
+/// is done to the system's time. What it is counted from means nothing.
+export class instant {
+    duration since_start_;
+
+    constexpr instant(duration d) : since_start_{d} {}
+
+  public:
+    static instant now() { return instant{read_clock_(steady_clock_)}; }
+
+    /// How long ago it was.
+    duration elapsed() const { return now() - *this; }
+
+    constexpr bool operator==(const instant& other) const = default;
+    constexpr auto operator<=>(const instant& other) const = default;
+    constexpr duration operator-(const instant& other) const {
+        return since_start_ - other.since_start_;
+    }
+    constexpr instant operator+(duration d) const { return instant{since_start_ + d}; }
+    constexpr instant operator-(duration d) const { return instant{since_start_ - d}; }
+};
+
+/// A day and a time of day, as a calendar and a clock on the wall show
+/// them. What system_time's utc() and local() give.
+export struct date_time {
+    int32_t year = 1970;
+    /// 1 to 12.
+    int32_t month = 1;
+    /// 1 to 31.
+    int32_t day = 1;
+    int32_t hour = 0;
+    int32_t minute = 0;
+    int32_t second = 0;
+    int32_t nanosecond = 0;
+    /// How many seconds the clock is ahead of UTC.
+    int32_t utc_offset = 0;
+
+    /// The days since 1970-01-01.
+    constexpr int64_t days_since_epoch() const {
+        // Years that start in March have the extra day at their end.
+        int64_t y = month <= 2 ? int64_t(year) - 1 : int64_t(year);
+        int64_t era = floor_div_(y, 400);
+        int64_t year_of_era = y - era * 400;
+        int64_t month_from_march = month > 2 ? int64_t(month) - 3 : int64_t(month) + 9;
+        int64_t day_of_year = (153 * month_from_march + 2) / 5 + int64_t(day) - 1;
+        int64_t day_of_era =
+            year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        return era * 146097 + day_of_era - 719468;
+    }
+    /// 0 is Sunday, 6 Saturday.
+    constexpr int32_t weekday() const {
+        int64_t d = (days_since_epoch() + 4) % 7;
+        return int32_t(d < 0 ? d + 7 : d);
+    }
+    /// 1 to 366.
+    constexpr int32_t day_of_year() const {
+        return int32_t(days_since_epoch() - date_time{.year = year}.days_since_epoch()) + 1;
+    }
+
+    constexpr bool operator==(const date_time& other) const = default;
+};
+
+/// The time of day in the world outside. It jumps when the system's clock
+/// is set, so an instant is what measures.
+export class system_time {
+    duration since_epoch_;
+
+    constexpr system_time(duration d) : since_epoch_{d} {}
+
+    constexpr date_time at_offset(int32_t offset) const {
+        int64_t whole = floor_div_(since_epoch_.nanoseconds(), 1'000'000'000);
+        int64_t local = whole + int64_t(offset);
+        int64_t days = floor_div_(local, 86400);
+        int64_t in_day = local - days * 86400;
+        // The other way round from date_time::days_since_epoch.
+        int64_t z = days + 719468;
+        int64_t era = floor_div_(z, 146097);
+        int64_t day_of_era = z - era * 146097;
+        int64_t year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 -
+                               day_of_era / 146096) / 365;
+        int64_t day_of_year =
+            day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        int64_t from_march = (5 * day_of_year + 2) / 153;
+        int64_t month = from_march < 10 ? from_march + 3 : from_march - 9;
+        return date_time{
+            .year = int32_t(year_of_era + era * 400 + (month <= 2 ? int64_t(1) : int64_t(0))),
+            .month = int32_t(month),
+            .day = int32_t(day_of_year - (153 * from_march + 2) / 5 + 1),
+            .hour = int32_t(in_day / 3600),
+            .minute = int32_t(in_day / 60 % 60),
+            .second = int32_t(in_day % 60),
+            .nanosecond = int32_t(since_epoch_.nanoseconds() - whole * 1'000'000'000),
+            .utc_offset = offset};
+    }
+
+  public:
+    static system_time now() { return system_time{read_clock_(0)}; }
+    /// The moment this long after 1970-01-01 00:00 UTC.
+    static constexpr system_time from_epoch(duration d) { return system_time{d}; }
+    constexpr duration since_epoch() const { return since_epoch_; }
+
+    constexpr date_time utc() const { return at_offset(0); }
+    /// As the clocks show it where the machine is set to be.
+    date_time local() const {
+        int64_t whole = floor_div_(since_epoch_.nanoseconds(), 1'000'000'000);
+        // C's struct tm, the same on both systems: nine int32_t, then how
+        // far the place is ahead of UTC.
+        std::array<int64_t, 8> broken_down{};
+        if (localtime_r(&whole, broken_down.data()) == nullptr)
+            return utc();
+        return at_offset(int32_t(broken_down[5]));
+    }
+
+    constexpr bool operator==(const system_time& other) const = default;
+    constexpr auto operator<=>(const system_time& other) const = default;
+    constexpr duration operator-(const system_time& other) const {
+        return since_epoch_ - other.since_epoch_;
+    }
+    constexpr system_time operator+(duration d) const { return system_time{since_epoch_ + d}; }
+    constexpr system_time operator-(duration d) const { return system_time{since_epoch_ - d}; }
+};
+
+/// "{}" is ISO 8601, "2026-12-31T08:05:09+08:00". "{:%Y-%m-%d %H:%M}" has
+/// the letters of C's strftime: Y m d H M S j, F for %Y-%m-%d, T for
+/// %H:%M:%S, a A b B for the names of days and months in English, z for
+/// "+0800", % for itself; and f for the six digits of the microseconds.
+template <>
+struct formatter<date_time> {
+    std::string_view pattern_ = "%FT%T%:";
+
+    constexpr const char* parse(format_parse_context& ctx) {
+        const char* it = ctx.begin();
+        while (it != ctx.end() && *it != '}') {
+            if (*it == '%') {
+                ++it;
+                if (it == ctx.end() || *it == '}' ||
+                    !std::string_view{"YmdHMSjFTaAbBzf%"}.contains(*it))
+                    ctx.error("after '%' goes one of YmdHMSjFTaAbBzf%");
+            }
+            ++it;
+        }
+        if (it != ctx.begin())
+            pattern_ = std::string_view{ctx.begin(), size_t(it - ctx.begin())};
+        return it;
+    }
+
+    static void put_number(std::string& to, int64_t n, size_t width) {
+        if (n < 0) {
+            to.push_back('-');
+            n = -n;
+        }
+        std::format_to(std::back_inserter(to), "{:0{}}", n, width);
+    }
+    static void put_zone(std::string& to, int32_t offset, bool colon) {
+        to.push_back(offset < 0 ? '-' : '+');
+        int32_t size = offset < 0 ? -offset : offset;
+        put_number(to, size / 3600, 2);
+        if (colon)
+            to.push_back(':');
+        put_number(to, size / 60 % 60, 2);
+    }
+
+    format_context::iterator format(const date_time& t, format_context& ctx) const {
+        constexpr std::array<std::string_view, 7> days = {
+            "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+        constexpr std::array<std::string_view, 12> months = {
+            "January", "February", "March",     "April",   "May",      "June",
+            "July",    "August",   "September", "October", "November", "December"};
+        std::string text;
+        for (size_t i = 0; i < pattern_.size(); i += 1) {
+            if (pattern_[i] != '%') {
+                text.push_back(pattern_[i]);
+                continue;
+            }
+            i += 1;
+            char c = pattern_[i];
+            if (c == 'Y' || c == 'F')
+                put_number(text, t.year, 4);
+            if (c == 'F')
+                text.push_back('-');
+            if (c == 'm' || c == 'F')
+                put_number(text, t.month, 2);
+            if (c == 'F')
+                text.push_back('-');
+            if (c == 'd' || c == 'F')
+                put_number(text, t.day, 2);
+            if (c == 'H' || c == 'T')
+                put_number(text, t.hour, 2);
+            if (c == 'T')
+                text.push_back(':');
+            if (c == 'M' || c == 'T')
+                put_number(text, t.minute, 2);
+            if (c == 'T')
+                text.push_back(':');
+            if (c == 'S' || c == 'T')
+                put_number(text, t.second, 2);
+            if (c == 'f')
+                put_number(text, t.nanosecond / 1000, 6);
+            if (c == 'j')
+                put_number(text, t.day_of_year(), 3);
+            if (c == 'A')
+                text += days[size_t(t.weekday())];
+            if (c == 'a')
+                text += days[size_t(t.weekday())].substr(0, 3);
+            if (c == 'B')
+                text += months[size_t(t.month - 1)];
+            if (c == 'b')
+                text += months[size_t(t.month - 1)].substr(0, 3);
+            if (c == 'z')
+                put_zone(text, t.utc_offset, false);
+            // Only the default has it: what ISO 8601 writes.
+            if (c == ':') {
+                if (t.utc_offset == 0)
+                    text.push_back('Z');
+                else
+                    put_zone(text, t.utc_offset, true);
+            }
+            if (c == '%')
+                text.push_back('%');
+        }
+        return std::format_to(ctx.out(), "{}", text);
+    }
+};
+/// In UTC.
+template <>
+struct formatter<system_time> : formatter<date_time> {
+    format_context::iterator format(const system_time& t, format_context& ctx) const {
+        return std::formatter<date_time>::format(t.utc(), ctx);
+    }
+};
+
+timespec_ to_timespec_(duration d) {
+    return timespec_{d.nanoseconds() / 1'000'000'000, d.nanoseconds() % 1'000'000'000};
+}
+
+/// Lets the thread rest for at least this long.
+export void sleep(duration d) {
+    if (d <= duration{})
+        return;
+    timespec_ left = to_timespec_(d);
+    // Woken by a signal, it goes on with what is left.
+    while (nanosleep(&left, &left) != 0 && os_::last_error() == os_::eintr) {
+    }
+}
+
+/// The processor's own counter: rdtsc on x86-64, cntvct_el0 on 64-bit ARM.
+/// It is not a time and not the processor's cycles, only something that
+/// goes up at a steady rate; ticks_to_duration makes a time of it. The
+/// processor may read it before what is written in front of it is done,
+/// so it is off by some nanoseconds. instant is what most programs want.
+///
+/// Every processor of the machine has to count together, as those of the
+/// last ten years do; under some virtual machines they do not.
+export uint64_t cpu_ticks() { return __builtin_cpu_ticks(); }
+/// The same, once everything before it is done. That takes some
+/// nanoseconds, about as long as instant::now().
+export uint64_t cpu_ticks_ordered() { return __builtin_cpu_ticks_ordered(); }
+
+/// How many ticks a second has. x86-64 does not say, so there the first
+/// call looks for ten milliseconds how far the counter gets.
+export double cpu_ticks_per_second() {
+    static double rate = [] {
+        uint64_t known = __builtin_cpu_ticks_frequency();
+        if (known != 0)
+            return double(known);
+        instant start = instant::now();
+        uint64_t first = cpu_ticks_ordered();
+        while (start.elapsed() < milliseconds(10)) {
+        }
+        uint64_t last = cpu_ticks_ordered();
+        return double(last - first) / start.elapsed().as_seconds();
+    }();
+    return rate;
+}
+export duration ticks_to_duration(uint64_t ticks) {
+    return nanoseconds(int64_t(double(ticks) / cpu_ticks_per_second() * 1e9));
+}

@@ -1,0 +1,9 @@
+// Using a file after close stops the program, at the place that did it.
+// RUN: %kernc %s -o %t && not --crash %t %t.txt 2>&1 | FileCheck %s
+import std;
+int32_t main(int32_t argc, const char** argv) {
+    std::file f = std::file::create(argv[1]).value();
+    void(f.close());
+    void(f.write("x")); // CHECK: run-std-file-closed.kn:[[#@LINE]]:{{.*}}: std::file: the file is closed
+    return 0;
+}

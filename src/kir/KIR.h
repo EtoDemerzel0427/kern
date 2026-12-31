@@ -156,6 +156,9 @@ enum class Op : uint8_t {
   AtomicCompareExchange,
   /// Orders what is read and written before and after it, as Flags says.
   AtomicFence,
+  /// A number of type Ty from the processor's counter: which one is in
+  /// Flags (CpuCounter).
+  CpuCounter,
   /// Fills the object of type Ty at address A with zero bytes.
   Zero,
   /// Copies the bytes of the object of type Ty at address B to address A.
@@ -355,6 +358,9 @@ enum : uint8_t {
 };
 /// What an AtomicUpdate does.
 enum class AtomicUpdate : uint8_t { Exchange, Add, Sub, And, Or, Xor };
+/// What a CpuCounter gives: the counter, read at once or after everything
+/// before it is done, or how many ticks a second has (0: not known).
+enum class CpuCounter : uint8_t { Ticks, OrderedTicks, Frequency };
 /// Inst::Flags of the atomic instructions: the order in the lowest three
 /// bits; above it, of an AtomicUpdate what it does, and of an
 /// AtomicCompareExchange the order if it fails, and whether it is weak.
@@ -720,6 +726,7 @@ public:
                               bool Weak, MemoryOrder Success,
                               MemoryOrder Failure);
   void atomicFence(MemoryOrder O);
+  Value cpuCounter(CpuCounter Which, QualType T);
   void zero(Value Addr, QualType T);
   void copy(Value Dest, Value Src, QualType T);
   void bitCast(Value Dest, QualType To, Value Src, QualType From);

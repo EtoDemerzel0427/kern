@@ -79,6 +79,12 @@ const char *getBuiltinName(BuiltinFn Fn) {
     return "__builtin_target_arch";
   case BuiltinFn::ToUnderlying:
     return "__builtin_to_underlying";
+  case BuiltinFn::CpuTicks:
+    return "__builtin_cpu_ticks";
+  case BuiltinFn::CpuTicksOrdered:
+    return "__builtin_cpu_ticks_ordered";
+  case BuiltinFn::CpuTicksFrequency:
+    return "__builtin_cpu_ticks_frequency";
   case BuiltinFn::AtomicLoad:
     return "__builtin_atomic_load";
   case BuiltinFn::AtomicStore:

@@ -1,0 +1,20 @@
+// The processor's counter: one instruction, and a wait before it for the
+// ordered one (spec §4.5).
+// RUN: %plain_kernc --emit-llvm %s -o - | FileCheck %s
+// RUN: %plain_kernc --dump-kir %s | FileCheck %s --check-prefix=KIR
+// REQUIRES: apple-arm64
+uint64_t plain() { return __builtin_cpu_ticks(); }
+uint64_t ordered() { return __builtin_cpu_ticks_ordered(); }
+uint64_t frequency() { return __builtin_cpu_ticks_frequency(); }
+int32_t main() { return plain() < ordered() && frequency() != 0 ? 0 : 1; }
+// CHECK-LABEL: define {{.*}}plain
+// CHECK-NOT: asm
+// CHECK: call i64 @llvm.readcyclecounter()
+// CHECK-LABEL: define {{.*}}ordered
+// CHECK: call void asm sideeffect "isb", "~{memory}"()
+// CHECK-NEXT: call i64 @llvm.readcyclecounter()
+// CHECK-LABEL: define {{.*}}frequency
+// CHECK: call i64 asm sideeffect "mrs $0, cntfrq_el0", "=r"()
+// KIR: cpu.counter uint64_t ticks
+// KIR: cpu.counter uint64_t ordered
+// KIR: cpu.counter uint64_t frequency
