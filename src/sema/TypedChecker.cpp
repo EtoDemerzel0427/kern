@@ -2687,10 +2687,11 @@ Operand TypedChecker::conditional(ConditionalExpr *E) {
   auto Is = [&](hir::Expr *A, hir::Expr *B, QualType Ty, Category C) {
     return A && B ? typed(make<hir::Cond>(If, A, B, Ty, C, Loc), E) : Operand();
   };
+  // A new object, which like the result of a call is not const.
   auto Makes = [&](hir::Expr *A, hir::Expr *B, QualType Ty) {
     return Is(newValue(A, Then, ConversionSite::Initialization),
-              newValue(B, Else, ConversionSite::Initialization), Ty,
-              Category::Value);
+              newValue(B, Else, ConversionSite::Initialization),
+              Ty.withoutConst(), Category::Value);
   };
   auto Mismatch = [&](const char *Why = "") {
     S.error(Loc,
@@ -2706,7 +2707,7 @@ Operand TypedChecker::conditional(ConditionalExpr *E) {
     QualType Either = T.isConst() ? T : F;
     if (Then.isPlace() && Else.isPlace() && Then.E->Cat == Else.E->Cat)
       return Is(Then.E, Else.E, Either, Then.E->Cat);
-    return Makes(Then.E, Else.E, T->isRecord() ? Either : T.withoutConst());
+    return Makes(Then.E, Else.E, T);
   }
   auto IsPointer = [](QualType Ty) {
     return Ty->isPointer() || Ty->isNullPtr();

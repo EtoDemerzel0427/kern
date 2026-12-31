@@ -425,7 +425,8 @@ int32_t main() {
     std::println("{} {}", r.v, &(c ? i : j) == &i);
     static_assert(std::same_as<decltype((c ? i : j)), const int32_t&>);
     static_assert(std::same_as<decltype((c ? a : b)), const S&>);
-    static_assert(std::same_as<decltype(c ? S{1} : b), const S>);
+    // C++: const S. A new object is not const in Kern, as the result of a call.
+    static_assert(std::same_as<decltype(c ? S{1} : b), S>);
     static_assert(std::same_as<decltype(c ? std::move(a) : std::move(b)), const S&&>);
     return 0;
 }

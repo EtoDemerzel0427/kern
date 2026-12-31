@@ -1,0 +1,28 @@
+// A new object that ?: makes is not const, whatever it was made from: it
+// goes where the result of a call goes.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+
+struct Name {
+  std::string text;
+  std::string shown() const { return std::format("[{}]", text.empty() ? "none" : text); }
+};
+
+template <typename T>
+bool takes_const(T&& value) {
+  return std::is_const_v<std::remove_reference_t<T>>;
+}
+
+std::string made() { return "made"; }
+
+int32_t main() {
+  // CHECK: [none] [a]
+  std::println("{} {}", Name{""}.shown(), Name{"a"}.shown());
+  const std::string x = "x";
+  const std::string y = "y";
+  // Two objects: the one that was chosen, which is const.
+  // CHECK-NEXT: false false true
+  std::println("{} {} {}", takes_const(x.empty() ? "e" : x), takes_const(x.empty() ? x : made()),
+               takes_const(x.empty() ? x : y));
+  return 0;
+}
