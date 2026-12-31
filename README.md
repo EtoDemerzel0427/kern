@@ -120,9 +120,10 @@ The libraries' own assertions are off on both sides. The C++ uses plain arrays a
 | Hello world with `println`, `-O0` | 0.08 s | 0.39 s |
 | The LevelDB library from scratch, `-O0`, CPU time | 0.41 s | 6.1 s |
 | The same at `-O2` | 2.3 s | 7.4 s |
-| The same after an edit to one file, `-O0` / `-O2` | 0.25 / 0.58 s | |
+| Rebuilding LevelDB after an edit to one source file, `-O0`, with linking | 0.28 s | 0.37 s |
+| The same at `-O2` | 0.59 s | 0.46–0.58 s |
 
-Most of the difference comes from having no headers: a module is read once, not once per file. The first row has the standard library in Kern's cache; without it, it takes 0.19 s.
+Most of the difference comes from having no headers: a module is read once, not once per file. The first row has the standard library in Kern's cache; without it, it takes 0.19 s. An edit is where Kern gains least: it compiles the whole module again, and all of LevelDB is one module, while clang compiles one file. At `-O2` that makes it slightly slower. clang's time depends on the file; the two numbers are for `env_posix.cc` and `version_set.cc`.
 
 **Size of the program**, stripped, unused code removed
 
