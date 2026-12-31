@@ -14,7 +14,8 @@
 // RUN: %kernc -O2 --emit-llvm %s | FileCheck %s --check-prefix=IR
 // IR-LABEL: define {{.*}}@_K8mul_high.u64.u64(
 // IR-NEXT: entry:
-// IR-NEXT:   {{.*}} = zext i64 %a to i128
+// IR-DAG:    {{.*}} = zext i64 %a to i128
+// IR-DAG:    {{.*}} = zext i64 %b to i128
 // IR:        {{.*}} = mul nuw i128
 // IR:      lshr i128 %{{.*}}, 64
 // CHECK:      int 0: 0

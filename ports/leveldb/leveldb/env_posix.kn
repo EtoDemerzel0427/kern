@@ -366,8 +366,10 @@ class PosixWritableFile final : public WritableFile {
     // failures. fcntl(F_FULLFSYNC) is required for that purpose. Some
     // filesystems don't support fcntl(F_FULLFSYNC), and require a fallback to
     // fsync().
-    if (fcntl(fd, F_FULLFSYNC) == 0) {
-      return Status::OK();
+    if constexpr (kMacos) {
+      if (fcntl(fd, F_FULLFSYNC) == 0) {
+        return Status::OK();
+      }
     }
 
     bool sync_success = fsync(fd) == 0;

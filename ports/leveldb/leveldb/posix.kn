@@ -1,12 +1,21 @@
-// The part of POSIX that LevelDB uses, as macOS has it: Kern does not read C
-// headers.  A port to Linux needs other numbers and layouts here.
+// The part of POSIX that LevelDB uses, as macOS and Linux have it: Kern does
+// not read C headers.
 
 import std;
 
+constexpr bool kMacos = std::target::os == std::os::macos;
+
 extern "C" int32_t* __error();
+extern "C" int32_t* __errno_location();
 
 /// C's errno.
-int32_t LastError() { return *__error(); }
+int32_t LastError() {
+  if constexpr (kMacos) {
+    return *__error();
+  } else {
+    return *__errno_location();
+  }
+}
 
 constexpr int32_t ENOENT = 2;
 constexpr int32_t EINTR = 4;
@@ -15,42 +24,54 @@ constexpr int32_t EINVAL = 22;
 constexpr int32_t O_RDONLY = 0;
 constexpr int32_t O_WRONLY = 1;
 constexpr int32_t O_RDWR = 2;
-constexpr int32_t O_APPEND = 0x8;
-constexpr int32_t O_CREAT = 0x200;
-constexpr int32_t O_TRUNC = 0x400;
-constexpr int32_t O_CLOEXEC = 0x1000000;
+constexpr int32_t O_APPEND = kMacos ? 0x8 : 0x400;
+constexpr int32_t O_CREAT = kMacos ? 0x200 : 0x40;
+constexpr int32_t O_TRUNC = kMacos ? 0x400 : 0x200;
+constexpr int32_t O_CLOEXEC = kMacos ? 0x1000000 : 0x80000;
 constexpr int32_t SEEK_CUR = 1;
 constexpr int32_t F_OK = 0;
 constexpr int32_t PROT_READ = 1;
 constexpr int32_t MAP_SHARED = 1;
-constexpr int32_t RLIMIT_NOFILE = 8;
-constexpr uint64_t RLIM_INFINITY = 0x7fffffffffffffff;
+constexpr int32_t RLIMIT_NOFILE = kMacos ? 8 : 7;
+constexpr uint64_t RLIM_INFINITY =
+    kMacos ? 0x7fffffffffffffff : 0xffffffffffffffff;
 
-constexpr int32_t F_SETLK = 8;
-constexpr int32_t F_FULLFSYNC = 51;
+constexpr int32_t F_SETLK = kMacos ? 8 : 6;
+constexpr int32_t F_FULLFSYNC = 51;  // macOS only.
 constexpr int16_t F_UNLCK = 2;
-constexpr int16_t F_WRLCK = 3;
+constexpr int16_t F_WRLCK = kMacos ? 3 : 1;
 
 /// struct flock.
-struct FileLockInfo {
+struct MacosFileLockInfo {
   int64_t l_start = 0;
   int64_t l_len = 0;
   int32_t l_pid = 0;
   int16_t l_type = 0;
   int16_t l_whence = 0;
 };
-static_assert(sizeof(FileLockInfo) == 24);
+struct LinuxFileLockInfo {
+  int16_t l_type = 0;
+  int16_t l_whence = 0;
+  int64_t l_start = 0;
+  int64_t l_len = 0;
+  int32_t l_pid = 0;
+};
+static_assert(sizeof(MacosFileLockInfo) == 24);
+static_assert(sizeof(LinuxFileLockInfo) == 32);
+using FileLockInfo =
+    std::conditional_t<kMacos, MacosFileLockInfo, LinuxFileLockInfo>;
 
-/// struct stat: only the size is used.
+/// struct stat: only the size is used. On Linux it is 144 bytes on x86-64
+/// and 128 on ARM, with the size in the same place.
 struct FileStat {
-  std::array<uint64_t, 12> before{};
+  std::array<uint64_t, size_t(kMacos ? 12 : 6)> before{};
   int64_t st_size = 0;
-  std::array<uint64_t, 5> after{};
+  std::array<uint64_t, size_t(kMacos ? 5 : 11)> after{};
 };
 static_assert(sizeof(FileStat) == 144);
 
 /// struct dirent.
-struct DirectoryEntry {
+struct MacosDirectoryEntry {
   uint64_t d_ino = 0;
   uint64_t d_seekoff = 0;
   uint16_t d_reclen = 0;
@@ -58,7 +79,17 @@ struct DirectoryEntry {
   uint8_t d_type = 0;
   std::array<char, 1024> d_name{};
 };
-static_assert(sizeof(DirectoryEntry) == 1048);
+struct LinuxDirectoryEntry {
+  uint64_t d_ino = 0;
+  int64_t d_off = 0;
+  uint16_t d_reclen = 0;
+  uint8_t d_type = 0;
+  std::array<char, 256> d_name{};
+};
+static_assert(sizeof(MacosDirectoryEntry) == 1048);
+static_assert(sizeof(LinuxDirectoryEntry) == 280);
+using DirectoryEntry =
+    std::conditional_t<kMacos, MacosDirectoryEntry, LinuxDirectoryEntry>;
 
 struct ResourceLimit {
   uint64_t rlim_cur = 0;
@@ -81,7 +112,7 @@ extern "C" void* opendir(const char* path);
 extern "C" DirectoryEntry* readdir(void* dir);
 extern "C" int32_t closedir(void* dir);
 extern "C" int32_t unlink(const char* path);
-extern "C" int32_t mkdir(const char* path, uint16_t mode);
+extern "C" int32_t mkdir(const char* path, uint32_t mode);
 extern "C" int32_t rmdir(const char* path);
 extern "C" int32_t stat(const char* path, FileStat* result);
 extern "C" int32_t rename(const char* from, const char* to);

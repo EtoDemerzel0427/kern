@@ -17,16 +17,24 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.system.name }}, ${{ matrix.mode.name }}
+    runs-on: ${{ matrix.system.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
+        system:
           - { name: Linux x86-64, os: ubuntu-24.04 }
           - { name: Linux ARM, os: ubuntu-24.04-arm }
-          - { name: macOS ARM, os: macos-15 }
+          - { name: macOS ARM, os: macos-26 }
+        # The three ways to run the suite (docs/development.md). -O2 takes
+        # the longest and goes in three parts.
+        mode:
+          - { name: default }
+          - { name: poisoned, flags: --param kernc_flags=-fpoison-ended-objects }
+          - { name: O2 1/3, flags: --param kernc_flags=-O2 --num-shards=3 --run-shard=1 }
+          - { name: O2 2/3, flags: --param kernc_flags=-O2 --num-shards=3 --run-shard=2 }
+          - { name: O2 3/3, flags: --param kernc_flags=-O2 --num-shards=3 --run-shard=3 }
     steps:
       - uses: actions/checkout@v4
 
@@ -47,16 +55,9 @@ jobs:
       - name: Build
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install lit
+          .venv/bin/pip install lit psutil
           cmake -G Ninja -S . -B build -DKERN_ASSERTIONS=ON -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm"
           ninja -C build kernc
 
-      # The three ways to run the suite (docs/development.md).
       - name: Test
-        run: .venv/bin/lit -v build/test
-      - name: Test with -O2
-        if: success() || failure()
-        run: .venv/bin/lit -v --param kernc_flags=-O2 build/test
-      - name: Test with ended objects poisoned
-        if: success() || failure()
-        run: .venv/bin/lit -v --param kernc_flags=-fpoison-ended-objects build/test
+        run: .venv/bin/lit -v --timeout 600 ${{ matrix.mode.flags }} build/test

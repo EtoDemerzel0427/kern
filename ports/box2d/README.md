@@ -49,6 +49,8 @@
 
 和 clang 差不多，只有第二个场景慢 4% 到 5%。原因是 `b2Rot::Set` 里的 `sinf` 和 `cosf`：clang 把它们合成一次 `__sincosf_stret`，Kern 分开调用（理由见 spec §4.2）。不让 clang 合成（`-fno-builtin-sinf -fno-builtin-cosf`），它在这个场景里比 Kern 慢 2%。`sqrtf` 是函数调用还是一条指令，量不出差别。Kern 的下标检查一直开着，在这些场景里看不出开销。
 
+Linux 上还没有和 C++ 版对照过。那里 C 库的 `sinf`、`cosf`、`atan2f` 和 macOS 的不同，用到它们的场景结果就不一样；金字塔、子弹、查询这几个不用它们的场景和上面逐位相同，测试在 Linux 上只比这些。
+
 ## 移植时发现的
 
 编译器的两个错误，已经改正：

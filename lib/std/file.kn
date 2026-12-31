@@ -317,9 +317,10 @@ export class file {
 template <typename Read>
 std::io_result<void> read_rest_(std::string& text, size_t expected_size, Read read) {
     size_t used = text.size();
-    // One more than there should be: the read that finds the end needs
-    // room too.
-    size_t room = expected_size + size_t(1);
+    // Little at first, before the size is believed: a directory on Linux
+    // says it has 2^63 - 1 bytes, and its first read fails.
+    size_t end = used + expected_size;
+    size_t room = std::min(expected_size + size_t(1), size_t(65536));
     while (true) {
         text.resize(used + room);
         size_t n = 0;
@@ -332,7 +333,9 @@ std::io_result<void> read_rest_(std::string& text, size_t expected_size, Read re
             used += n;
             room -= n;
         }
-        room = std::max(used, size_t(4096));
+        // One more than there should be: the read that finds the end needs
+        // room too.
+        room = used <= end ? end - used + 1 : std::max(used, size_t(4096));
     }
 }
 

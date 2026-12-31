@@ -7,8 +7,6 @@ import leveldb;
 // has written, "stress" checks a database that is compacted all the time
 // against a map, "bench" measures.
 
-extern "C" uint64_t clock_gettime_nsec_np(int32_t clock);
-
 void Check(const leveldb::Status& s) {
   if (!s.ok()) std::panic(s.ToString().c_str());
 }
@@ -248,11 +246,11 @@ void Bench(const std::string& dir) {
   const leveldb::WriteOptions writes;
   constexpr int32_t n = 1000000;
   leveldb::DB* db = nullptr;
-  uint64_t start = 0;
+  std::instant start = std::instant::now();
   auto line = [&](std::string_view what, int32_t count) {
-    double t = double(clock_gettime_nsec_np(6) - start);
+    double t = double(start.elapsed().nanoseconds());
     std::println("{:<11} {:7.3f} us/op", what, t / 1e3 / double(count));
-    start = clock_gettime_nsec_np(6);
+    start = std::instant::now();
   };
   leveldb::Random r{301};
   std::string data;
@@ -261,7 +259,7 @@ void Bench(const std::string& dir) {
     leveldb::DestroyDB(dir, options);
     db = Open(options, dir);
     size_t at = 0;
-    start = clock_gettime_nsec_np(6);
+    start = std::instant::now();
     for (int32_t i = 0; i < n; i++) {
       uint32_t k = random ? r.Uniform(n) : uint32_t(i);
       Check(db->Put(writes, Key(k), leveldb::Slice(data.data() + at, 100)));
@@ -270,7 +268,7 @@ void Bench(const std::string& dir) {
     line(random ? "fillrandom" : "fillseq", n);
     if (!random) leveldb::Delete(db);
   }
-  start = clock_gettime_nsec_np(6);
+  start = std::instant::now();
   db->CompactRange(nullptr, nullptr);
   line("compact", n);
   std::string v;

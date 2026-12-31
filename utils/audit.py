@@ -10,7 +10,8 @@ program says what Kern does with it:
                            and print exactly these lines.
   // exit-code: N          the program exits with N instead of 0; a
                            negative N is the signal that ends it (-6 is
-                           SIGABRT). The C++ twin has to do the same.
+                           SIGABRT). The C++ twin has to do the same. -5 is
+                           a trap: SIGTRAP on ARM, SIGILL on x86.
   // expect-error: text    an error on this line whose message contains
                            text; every error of the program must be one of
                            these, and each of these must be reported.
@@ -40,6 +41,7 @@ stand in any of its files.
 import argparse
 import concurrent.futures
 import os
+import platform
 import re
 import shlex
 import subprocess
@@ -118,6 +120,8 @@ def compile_and_run(compile_cmd, exe, want_code=0):
     if code != 0:
         return False, None, err
     code, out, err2 = run([exe])
+    if want_code == -5 and code == -4 and platform.machine() in ("x86_64", "AMD64"):
+        code = -5  # x86 traps with an invalid instruction
     if code != want_code:
         return True, None, f"exit code {code}\n{out}{err2}"
     return True, out.splitlines(), ""

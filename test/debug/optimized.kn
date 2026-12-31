@@ -5,8 +5,8 @@
 // RUN: %plain_kernc -O2 %s -o %t/a/prog && %plain_kernc -O2 -g %s -o %t/b/prog
 // RUN: cd %t/a && llvm-objdump -d --no-show-raw-insn prog > %t/a.txt
 // RUN: cd %t/b && llvm-objdump -d --no-show-raw-insn prog > %t/b.txt
-// RUN: %python -c "import re,sys; t=[re.sub('0x[0-9a-f]+','',open(f).read()) for f in sys.argv[1:]]; print(len(t[0]) > 2000, t[0] == t[1])" %t/a.txt %t/b.txt | FileCheck %s --check-prefix=SAME
-// SAME: True True
+// RUN: %python -c "import re,sys; t=[re.sub('0x[0-9a-f]+','',open(f).read()) for f in sys.argv[1:]]; print(len(t[0]) > 2000, t[0] == t[1], *[l for p in zip(*[x.splitlines() for x in t]) if p[0] != p[1] for l in p][:8], sep='|')" %t/a.txt %t/b.txt | FileCheck %s --check-prefix=SAME
+// SAME: True|True
 
 // RUN: %plain_kernc -O2 -g -fno-lto --emit-llvm %s | FileCheck %s
 // CHECK: #dbg_value(
