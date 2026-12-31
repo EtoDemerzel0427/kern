@@ -1,0 +1,125 @@
+// Ninja in Kern: src/string_piece_util_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2017 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::EqualsCaseInsensitiveASCII;
+using ninja::JoinStringPiece;
+using ninja::SplitStringPiece;
+using ninja::StringPiece;
+using ninja::ToLowerASCII;
+
+void StringPieceUtilTest_SplitStringPiece() {
+  {
+    std::string input{"a:b:c"};
+    std::vector<StringPiece> list = SplitStringPiece(input, ':');
+
+    AssertEqual(list.size(), 3);
+
+    AssertEqual(list[0], "a");
+    AssertEqual(list[1], "b");
+    AssertEqual(list[2], "c");
+  }
+
+  {
+    std::string empty;
+    std::vector<StringPiece> list = SplitStringPiece(empty, ':');
+
+    AssertEqual(list.size(), 1);
+
+    AssertEqual(list[0], "");
+  }
+
+  {
+    std::string one{"a"};
+    std::vector<StringPiece> list = SplitStringPiece(one, ':');
+
+    AssertEqual(list.size(), 1);
+
+    AssertEqual(list[0], "a");
+  }
+
+  {
+    std::string sep_only{":"};
+    std::vector<StringPiece> list = SplitStringPiece(sep_only, ':');
+
+    AssertEqual(list.size(), 2);
+
+    AssertEqual(list[0], "");
+    AssertEqual(list[1], "");
+  }
+
+  {
+    std::string sep{":a:b:c:"};
+    std::vector<StringPiece> list = SplitStringPiece(sep, ':');
+
+    AssertEqual(list.size(), 5);
+
+    AssertEqual(list[0], "");
+    AssertEqual(list[1], "a");
+    AssertEqual(list[2], "b");
+    AssertEqual(list[3], "c");
+    AssertEqual(list[4], "");
+  }
+}
+
+void StringPieceUtilTest_JoinStringPiece() {
+  {
+    std::string input{"a:b:c"};
+    std::vector<StringPiece> list = SplitStringPiece(input, ':');
+
+    AssertEqual("a:b:c", JoinStringPiece(list, ':'));
+    AssertEqual("a/b/c", JoinStringPiece(list, '/'));
+  }
+
+  {
+    std::string empty;
+    std::vector<StringPiece> list = SplitStringPiece(empty, ':');
+
+    AssertEqual("", JoinStringPiece(list, ':'));
+  }
+
+  {
+    std::vector<StringPiece> empty_list;
+
+    AssertEqual("", JoinStringPiece(empty_list, ':'));
+  }
+
+  {
+    std::string one{"a"};
+    std::vector<StringPiece> single_list = SplitStringPiece(one, ':');
+
+    AssertEqual("a", JoinStringPiece(single_list, ':'));
+  }
+
+  {
+    std::string sep{":a:b:c:"};
+    std::vector<StringPiece> list = SplitStringPiece(sep, ':');
+
+    AssertEqual(":a:b:c:", JoinStringPiece(list, ':'));
+  }
+}
+
+void StringPieceUtilTest_ToLowerASCII() {
+  AssertEqual('a', ToLowerASCII('A'));
+  AssertEqual('z', ToLowerASCII('Z'));
+  AssertEqual('a', ToLowerASCII('a'));
+  AssertEqual('z', ToLowerASCII('z'));
+  AssertEqual('/', ToLowerASCII('/'));
+  AssertEqual('1', ToLowerASCII('1'));
+}
+
+void StringPieceUtilTest_EqualsCaseInsensitiveASCII() {
+  std::assert(EqualsCaseInsensitiveASCII("abc", "abc"));
+  std::assert(EqualsCaseInsensitiveASCII("abc", "ABC"));
+  std::assert(EqualsCaseInsensitiveASCII("abc", "aBc"));
+  std::assert(EqualsCaseInsensitiveASCII("AbC", "aBc"));
+  std::assert(EqualsCaseInsensitiveASCII("", ""));
+
+  std::assert(!EqualsCaseInsensitiveASCII("a", "ac"));
+  std::assert(!(EqualsCaseInsensitiveASCII("/", "\\")));
+  std::assert(!EqualsCaseInsensitiveASCII("1", "10"));
+}

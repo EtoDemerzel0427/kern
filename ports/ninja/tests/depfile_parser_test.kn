@@ -1,0 +1,528 @@
+// Ninja in Kern: src/depfile_parser_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::DepfileParser;
+
+struct DepfileParserTest : public Test {
+  bool Parse(const std::string& input, std::string* err);
+
+  DepfileParser parser_;
+  std::string input_;
+};
+
+bool DepfileParserTest::Parse(const std::string& input, std::string* err) {
+  input_ = input;
+  return parser_.Parse(&input_, err);
+}
+
+class DepfileParserTest_Basic : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_Basic::Run() {
+  std::string err;
+  std::assert(Parse(
+"build/ninja.o: ninja.cc ninja.h eval_env.h manifest_parser.h\n",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("build/ninja.o", parser_.outs_[0].AsString());
+  AssertEqual(4, parser_.ins_.size());
+}
+
+class DepfileParserTest_EarlyNewlineAndWhitespace : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_EarlyNewlineAndWhitespace::Run() {
+  std::string err;
+  std::assert(Parse(
+"""
+ \\
+  out: in
+
+""",
+      &err));
+  AssertEqual("", err);
+}
+
+class DepfileParserTest_Continuation : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_Continuation::Run() {
+  std::string err;
+  std::assert(Parse(
+"""
+foo.o: \\
+  bar.h baz.h
+
+""",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo.o", parser_.outs_[0].AsString());
+  AssertEqual(2, parser_.ins_.size());
+}
+
+class DepfileParserTest_CarriageReturnContinuation : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_CarriageReturnContinuation::Run() {
+  std::string err;
+  std::assert(Parse(
+"foo.o: \\\r\n  bar.h baz.h\r\n",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo.o", parser_.outs_[0].AsString());
+  AssertEqual(2, parser_.ins_.size());
+}
+
+class DepfileParserTest_BackSlashes : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_BackSlashes::Run() {
+  std::string err;
+  std::assert(Parse(
+"""
+Project\\Dir\\Build\\Release8\\Foo\\Foo.res : \\
+  Dir\\Library\\Foo.rc \\
+  Dir\\Library\\Version\\Bar.h \\
+  Dir\\Library\\Foo.ico \\
+  Project\\Thing\\Bar.tlb \\
+
+""",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("Project\\Dir\\Build\\Release8\\Foo\\Foo.res",
+              parser_.outs_[0].AsString());
+  AssertEqual(4, parser_.ins_.size());
+}
+
+class DepfileParserTest_Spaces : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_Spaces::Run() {
+  std::string err;
+  std::assert(Parse(
+"a\\ bc\\ def:   a\\ b c d",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("a bc def", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("a b", parser_.ins_[0].AsString());
+  AssertEqual("c", parser_.ins_[1].AsString());
+  AssertEqual("d", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_MultipleBackslashes : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_MultipleBackslashes::Run() {
+  // Successive 2N+1 backslashes followed by space (' ') are replaced by N >= 0
+  // backslashes and the space. A single backslash before hash sign is removed.
+  // Other backslashes remain untouched (including 2N backslashes followed by
+  // space).
+  std::string err;
+  std::assert(Parse(
+"a\\ b\\#c.h: \\\\\\\\\\  \\\\\\\\ \\\\share\\info\\\\#1",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("a b#c.h", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("\\\\ ", parser_.ins_[0].AsString());
+  AssertEqual("\\\\\\\\", parser_.ins_[1].AsString());
+  AssertEqual("\\\\share\\info\\#1", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_Escapes : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_Escapes::Run() {
+  // Put backslashes before a variety of characters, see which ones make
+  // it through.
+  std::string err;
+  std::assert(Parse(
+"\\!\\@\\#$$\\%\\^\\&\\[\\]\\\\:",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("\\!\\@#$\\%\\^\\&\\[\\]\\\\", parser_.outs_[0].AsString());
+  AssertEqual(0, parser_.ins_.size());
+}
+
+class DepfileParserTest_EscapedColons : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_EscapedColons::Run() {
+  std::string err;
+  // Tests for correct parsing of depfiles produced on Windows
+  // by both Clang, GCC pre 10 and GCC 10
+  std::assert(Parse(
+      "c\\:\\gcc\\x86_64-w64-mingw32\\include\\stddef.o: \\\n c:\\gcc\\x86_64-w64-mingw32\\include\\stddef.h \n",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("c:\\gcc\\x86_64-w64-mingw32\\include\\stddef.o",
+              parser_.outs_[0].AsString());
+  AssertEqual(1, parser_.ins_.size());
+  AssertEqual("c:\\gcc\\x86_64-w64-mingw32\\include\\stddef.h",
+              parser_.ins_[0].AsString());
+}
+
+class DepfileParserTest_EscapedTargetColon : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_EscapedTargetColon::Run() {
+  std::string err;
+  std::assert(Parse(
+"foo1\\: x\nfoo1\\:\nfoo1\\:\r\nfoo1\\:\t\nfoo1\\:",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo1\\", parser_.outs_[0].AsString());
+  AssertEqual(1, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+}
+
+class DepfileParserTest_SpecialChars : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_SpecialChars::Run() {
+  // See filenames like istreambuf.iterator_op!= in
+  // https://github.com/google/libcxx/tree/master/test/iterators/stream.iterators/istreambuf.iterator/
+  std::string err;
+  std::assert(Parse(
+"""
+C:/Program\\ Files\\ (x86)/Microsoft\\ crtdefs.h: \\
+ en@quot.header~ t+t-x!=1 \\
+ openldap/slapd.d/cn=config/cn=schema/cn={0}core.ldif\\
+ Fu\x{c3}\x{a4}ball\\
+ a[1]b@2%c
+""",
+      &err));
+  AssertEqual("", err);
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("C:/Program Files (x86)/Microsoft crtdefs.h",
+              parser_.outs_[0].AsString());
+  AssertEqual(5, parser_.ins_.size());
+  AssertEqual("en@quot.header~", parser_.ins_[0].AsString());
+  AssertEqual("t+t-x!=1", parser_.ins_[1].AsString());
+  AssertEqual("openldap/slapd.d/cn=config/cn=schema/cn={0}core.ldif",
+              parser_.ins_[2].AsString());
+  AssertEqual("Fu\x{c3}\x{a4}ball", parser_.ins_[3].AsString());
+  AssertEqual("a[1]b@2%c", parser_.ins_[4].AsString());
+}
+
+class DepfileParserTest_UnifyMultipleOutputs : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_UnifyMultipleOutputs::Run() {
+  // check that multiple duplicate targets are properly unified
+  std::string err;
+  std::assert(Parse("foo foo: x y z", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_MultipleDifferentOutputs : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_MultipleDifferentOutputs::Run() {
+  // check that multiple different outputs are accepted by the parser
+  std::string err;
+  std::assert(Parse("foo bar: x y z", &err));
+  AssertEqual(2, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual("bar", parser_.outs_[1].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_MultipleEmptyRules : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_MultipleEmptyRules::Run() {
+  std::string err;
+  std::assert(Parse("foo: x\nfoo: \nfoo:\n", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(1, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+}
+
+class DepfileParserTest_UnifyMultipleRulesLF : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_UnifyMultipleRulesLF::Run() {
+  std::string err;
+  std::assert(Parse("""
+foo: x
+foo: y
+foo \\
+foo: z
+
+""", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_UnifyMultipleRulesCRLF : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_UnifyMultipleRulesCRLF::Run() {
+  std::string err;
+  std::assert(Parse("foo: x\r\nfoo: y\r\nfoo \\\r\nfoo: z\r\n", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_UnifyMixedRulesLF : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_UnifyMixedRulesLF::Run() {
+  std::string err;
+  std::assert(Parse("""
+foo: x\\
+     y
+foo \\
+foo: z
+
+""", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_UnifyMixedRulesCRLF : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_UnifyMixedRulesCRLF::Run() {
+  std::string err;
+  std::assert(Parse("foo: x\\\r\n     y\r\nfoo \\\r\nfoo: z\r\n", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_IndentedRulesLF : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_IndentedRulesLF::Run() {
+  std::string err;
+  std::assert(Parse("""
+ foo: x
+ foo: y
+ foo: z
+
+""", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_IndentedRulesCRLF : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_IndentedRulesCRLF::Run() {
+  std::string err;
+  std::assert(Parse(" foo: x\r\n foo: y\r\n foo: z\r\n", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_TolerateMP : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_TolerateMP::Run() {
+  std::string err;
+  std::assert(Parse("""
+foo: x y z
+x:
+y:
+z:
+
+""", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_MultipleRulesTolerateMP : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_MultipleRulesTolerateMP::Run() {
+  std::string err;
+  std::assert(Parse("""
+foo: x
+x:
+foo: y
+y:
+foo: z
+z:
+
+""", &err));
+  AssertEqual(1, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_MultipleRulesDifferentOutputs
+    : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_MultipleRulesDifferentOutputs::Run() {
+  // check that multiple different outputs are accepted by the parser
+  // when spread across multiple rules
+  std::string err;
+  std::assert(Parse("""
+foo: x y
+bar: y z
+
+""", &err));
+  AssertEqual(2, parser_.outs_.size());
+  AssertEqual("foo", parser_.outs_[0].AsString());
+  AssertEqual("bar", parser_.outs_[1].AsString());
+  AssertEqual(3, parser_.ins_.size());
+  AssertEqual("x", parser_.ins_[0].AsString());
+  AssertEqual("y", parser_.ins_[1].AsString());
+  AssertEqual("z", parser_.ins_[2].AsString());
+}
+
+class DepfileParserTest_BuggyMP : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_BuggyMP::Run() {
+  std::string err;
+  std::assert(!(Parse("""
+foo: x y z
+x: alsoin
+y:
+z:
+
+""", &err)));
+  AssertEqual("inputs may not also have inputs", err);
+}
+
+class DepfileParserTest_EmptyFile : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_EmptyFile::Run() {
+  std::string err;
+  std::assert(Parse("", &err));
+  AssertEqual(0, parser_.outs_.size());
+  AssertEqual(0, parser_.ins_.size());
+}
+
+class DepfileParserTest_EmptyLines : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_EmptyLines::Run() {
+  std::string err;
+  std::assert(Parse("\n\n", &err));
+  AssertEqual(0, parser_.outs_.size());
+  AssertEqual(0, parser_.ins_.size());
+}
+
+class DepfileParserTest_MissingColon : public DepfileParserTest {
+ public:
+  void Run();
+};
+
+void DepfileParserTest_MissingColon::Run() {
+  // The file is not empty but is missing a colon separator.
+  std::string err;
+  std::assert(!(Parse("foo.o foo.c\n", &err)));
+  AssertEqual("expected ':' in depfile", err);
+}

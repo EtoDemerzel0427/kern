@@ -1,0 +1,6 @@
+// The port of Ninja 1.12.1 (ports/ninja) passes Ninja's own unit tests.
+//
+// RUN: rm -rf %t && mkdir -p %t/tests
+// RUN: %kernc %S/../../ports/ninja/ninja_test.kn -o %t/ninja-test
+// RUN: cd %t/tests && env TMPDIR=%t ../ninja-test > ../tests.txt
+// RUN: grep -c '^[A-Za-z]*\.[A-Za-z0-9_]*$' %t/tests.txt | grep -x 395

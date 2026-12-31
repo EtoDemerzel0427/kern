@@ -1,0 +1,39 @@
+// Ninja in Kern: src/state_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::Edge;
+using ninja::EvalString;
+using ninja::New;
+using ninja::Rule;
+using ninja::State;
+
+void State_Basic() {
+  State state;
+
+  EvalString command;
+  command.AddText("cat ");
+  command.AddSpecial("in");
+  command.AddText(" > ");
+  command.AddSpecial("out");
+
+  Rule* rule = New<Rule>("cat");
+  rule->AddBinding("command", command);
+  state.bindings_.AddRule(rule);
+
+  Edge* edge = state.AddEdge(rule);
+  state.AddIn(edge, "in1", 0);
+  state.AddIn(edge, "in2", 0);
+  state.AddOut(edge, "out", 0, nullptr);
+
+  AssertEqual("cat in1 in2 > out", edge->EvaluateCommand());
+
+  std::assert(!state.GetNode("in1", 0)->dirty());
+  std::assert(!state.GetNode("in2", 0)->dirty());
+  std::assert(!state.GetNode("out", 0)->dirty());
+}
+

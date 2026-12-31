@@ -1,0 +1,86 @@
+// Ninja in Kern: src/lexer_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::EvalString;
+using ninja::Lexer;
+
+void Lexer_ReadVarValue() {
+  Lexer lexer{"plain text $var $VaR ${x}\n"};
+  EvalString eval;
+  std::string err;
+  std::assert(lexer.ReadVarValue(&eval, &err));
+  AssertEqual("", err);
+  AssertEqual("[plain text ][$var][ ][$VaR][ ][$x]", eval.Serialize());
+}
+
+void Lexer_ReadEvalStringEscapes() {
+  Lexer lexer{"$ $$ab c$: $\ncde\n"};
+  EvalString eval;
+  std::string err;
+  std::assert(lexer.ReadVarValue(&eval, &err));
+  AssertEqual("", err);
+  AssertEqual("[ $ab c: cde]", eval.Serialize());
+}
+
+void Lexer_ReadIdent() {
+  Lexer lexer{"foo baR baz_123 foo-bar"};
+  std::string ident;
+  std::assert(lexer.ReadIdent(&ident));
+  AssertEqual("foo", ident);
+  std::assert(lexer.ReadIdent(&ident));
+  AssertEqual("baR", ident);
+  std::assert(lexer.ReadIdent(&ident));
+  AssertEqual("baz_123", ident);
+  std::assert(lexer.ReadIdent(&ident));
+  AssertEqual("foo-bar", ident);
+}
+
+void Lexer_ReadIdentCurlies() {
+  // Verify that ReadIdent includes dots in the name,
+  // but in an expansion $bar.dots stops at the dot.
+  Lexer lexer{"foo.dots $bar.dots ${bar.dots}\n"};
+  std::string ident;
+  std::assert(lexer.ReadIdent(&ident));
+  AssertEqual("foo.dots", ident);
+
+  EvalString eval;
+  std::string err;
+  std::assert(lexer.ReadVarValue(&eval, &err));
+  AssertEqual("", err);
+  AssertEqual("[$bar][.dots ][$bar.dots]", eval.Serialize());
+}
+
+void Lexer_Error() {
+  Lexer lexer{"foo$\nbad $"};
+  EvalString eval;
+  std::string err;
+  std::assert(!lexer.ReadVarValue(&eval, &err));
+  AssertEqual("""
+input:2: bad $-escape (literal $ must be written as $$)
+bad $
+    ^ near here
+""", err);
+}
+
+void Lexer_CommentEOF() {
+  // Verify we don't run off the end of the string when the EOF is
+  // mid-comment.
+  Lexer lexer{"# foo"};
+  Lexer::Token token = lexer.ReadToken();
+  AssertEqual(Lexer::Token::ERROR, token);
+}
+
+void Lexer_Tabs() {
+  // Verify we print a useful error on a disallowed character.
+  Lexer lexer{"   \tfoobar"};
+  Lexer::Token token = lexer.ReadToken();
+  AssertEqual(Lexer::Token::INDENT, token);
+  token = lexer.ReadToken();
+  AssertEqual(Lexer::Token::ERROR, token);
+  AssertEqual("tabs are not allowed, use spaces", lexer.DescribeLastError());
+}

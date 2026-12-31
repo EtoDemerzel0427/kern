@@ -1,0 +1,11 @@
+import std;
+import tests;
+
+// The unit tests of Ninja. Without arguments: all of them. With names: the
+// tests that have one of them in their name.
+int32_t main(int32_t argc, const char** argv) {
+  std::vector<std::string_view> args;
+  for (int32_t i = 1; i < argc; i++) args.push_back(std::string_view{argv[i]});
+  tests::RunTests(args);
+  return 0;
+}

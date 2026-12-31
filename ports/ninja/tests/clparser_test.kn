@@ -1,0 +1,109 @@
+// Ninja in Kern: src/clparser_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::CLParser;
+
+void CLParserTest_ShowIncludes() {
+  AssertEqual("", CLParser::FilterShowIncludes("", ""));
+
+  AssertEqual("", CLParser::FilterShowIncludes("Sample compiler output", ""));
+  AssertEqual("c:\\Some Files\\foobar.h",
+              CLParser::FilterShowIncludes(
+                  "Note: including file: c:\\Some Files\\foobar.h", ""));
+  AssertEqual("c:\\initspaces.h",
+              CLParser::FilterShowIncludes(
+                  "Note: including file:    c:\\initspaces.h", ""));
+  AssertEqual("c:\\initspaces.h",
+              CLParser::FilterShowIncludes(
+                  "Non-default prefix: inc file:    c:\\initspaces.h",
+                  "Non-default prefix: inc file:"));
+}
+
+void CLParserTest_FilterInputFilename() {
+  std::assert(CLParser::FilterInputFilename("foobar.cc"));
+  std::assert(CLParser::FilterInputFilename("foo bar.cc"));
+  std::assert(CLParser::FilterInputFilename("baz.c"));
+  std::assert(CLParser::FilterInputFilename("FOOBAR.CC"));
+
+  std::assert(!(CLParser::FilterInputFilename(
+      "src\\cl_helper.cc(166) : fatal error C1075: end of file found ...")));
+}
+
+void CLParserTest_ParseSimple() {
+  CLParser parser;
+  std::string output;
+  std::string err;
+  std::assert(parser.Parse(
+      "foo\r\nNote: inc file prefix:  foo.h\r\nbar\r\n",
+      "Note: inc file prefix:", &output, &err));
+
+  AssertEqual("foo\nbar\n", output);
+  AssertEqual(1, parser.includes_.size());
+  AssertEqual("foo.h", *parser.includes_.begin());
+}
+
+void CLParserTest_ParseFilenameFilter() {
+  CLParser parser;
+  std::string output;
+  std::string err;
+  std::assert(parser.Parse(
+      "foo.cc\r\ncl: warning\r\n",
+      "", &output, &err));
+  AssertEqual("cl: warning\n", output);
+}
+
+void CLParserTest_NoFilenameFilterAfterShowIncludes() {
+  CLParser parser;
+  std::string output;
+  std::string err;
+  std::assert(parser.Parse(
+      "foo.cc\r\nNote: including file: foo.h\r\nsomething something foo.cc\r\n",
+      "", &output, &err));
+  AssertEqual("something something foo.cc\n", output);
+}
+
+void CLParserTest_ParseSystemInclude() {
+  CLParser parser;
+  std::string output;
+  std::string err;
+  std::assert(parser.Parse(
+      "Note: including file: c:\\Program Files\\foo.h\r\nNote: including file: d:\\Microsoft Visual Studio\\bar.h\r\nNote: including file: path.h\r\n",
+      "", &output, &err));
+  // We should have dropped the first two includes because they look like
+  // system headers.
+  AssertEqual("", output);
+  AssertEqual(1, parser.includes_.size());
+  AssertEqual("path.h", *parser.includes_.begin());
+}
+
+void CLParserTest_DuplicatedHeader() {
+  CLParser parser;
+  std::string output;
+  std::string err;
+  std::assert(parser.Parse(
+      "Note: including file: foo.h\r\nNote: including file: bar.h\r\nNote: including file: foo.h\r\n",
+      "", &output, &err));
+  // We should have dropped one copy of foo.h.
+  AssertEqual("", output);
+  AssertEqual(2, parser.includes_.size());
+}
+
+void CLParserTest_DuplicatedHeaderPathConverted() {
+  CLParser parser;
+  std::string output;
+  std::string err;
+
+  // This isn't inline in the Parse() call below because the #ifdef in
+  // a macro expansion would confuse MSVC2013's preprocessor.
+  const std::string_view kInput =
+      "Note: including file: sub/./foo.h\r\nNote: including file: bar.h\r\nNote: including file: sub/foo.h\r\n";
+  std::assert(parser.Parse(kInput, "", &output, &err));
+  // We should have dropped one copy of foo.h.
+  AssertEqual("", output);
+  AssertEqual(2, parser.includes_.size());
+}

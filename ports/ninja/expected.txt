@@ -1,0 +1,118 @@
+== ninja -j1
+[1/6] if cmp -s config.h.in config.h; then :; else cp config.h.in config.h; fi
+[2/6] cp order.dd.in order.dd
+[3/6] COMPILE a.o
+[4/6] COMPILE 'b c.o'
+[5/6] COMPILE d.o
+[6/6] cat program.list > /dev/null && cat a.o 'b c.o' d.o > program
+== ninja 
+ninja: no work to do.
+== change list.h
+== ninja -j1 -v
+[1/3] cat b.c list.h > 'b c.o' && echo "'b c.o': b.c list.h" > 'b c.o'.d
+[2/3] cat d.c list.h > d.o && echo "d.o: d.c list.h" > d.o.d&& : > d.extra
+[3/3] cat program.list > /dev/null && cat a.o 'b c.o' d.o > program
+== change config.h.in
+== ninja -j1
+[1/4] if cmp -s config.h.in config.h; then :; else cp config.h.in config.h; fi
+[2/4] COMPILE a.o
+[3/4] COMPILE d.o
+[4/4] cat program.list > /dev/null && cat a.o 'b c.o' d.o > program
+== touch config.h.in
+== ninja -j1
+[1/4] if cmp -s config.h.in config.h; then :; else cp config.h.in config.h; fi
+== ninja -n
+[1/1] cat program.list > /dev/null && cat a.o 'b c.o' d.o > program
+== ninja -j1
+[1/1] cat program.list > /dev/null && cat a.o 'b c.o' d.o > program
+== ninja -j1 broken a.o
+[1/1] echo "something is wrong" && exit 3
+FAILED: broken 
+echo "something is wrong" && exit 3
+something is wrong
+ninja: build stopped: subcommand failed.
+== exit 1
+== ninja one
+ninja: error: dependency cycle: one -> two -> one
+== exit 1
+== ninja progam
+ninja: error: unknown target 'progam', did you mean 'program'?
+== exit 1
+== ninja -t targets all
+config.h: configure
+a.o: compile
+b c.o: compile
+order.dd: scan
+d.o: compile
+program: link
+broken: fail
+one: phony
+two: phony
+all: phony
+== ninja -t targets depth 2
+broken: fail
+all: phony
+  program: link
+== ninja -t query program
+program:
+  input: link
+    a.o
+    b c.o
+    d.o
+  outputs:
+    all
+== ninja -t commands program
+if cmp -s config.h.in config.h; then :; else cp config.h.in config.h; fi
+cat a.c config.h > a.o && echo "a.o: a.c config.h" > a.o.d
+cat b.c list.h > 'b c.o' && echo "'b c.o': b.c list.h" > 'b c.o'.d
+cp order.dd.in order.dd
+cat d.c list.h > d.o && echo "d.o: d.c list.h" > d.o.d&& : > d.extra
+cat program.list > /dev/null && cat a.o 'b c.o' d.o > program
+== ninja -t inputs all
+'b c.o'
+a.c
+a.o
+b.c
+config.h
+config.h.in
+d.c
+d.o
+list.h
+order.dd
+order.dd.in
+== ninja -t rules -d
+compile: COMPILE ${out}
+configure
+fail
+link
+phony
+scan
+== ninja -t deps a.o
+a.o: #deps 2, deps mtime N (VALID)
+    a.c
+    config.h
+
+== ninja -t missingdeps
+Processed 7 nodes.
+No missing dependencies on generated files found.
+== ninja -t recompact
+== ninja 
+ninja: no work to do.
+# ninja log v6
+a.o	592dfa9f7fe9cef9
+b c.o	ff1842aefd02f23e
+config.h	db63c543736e3fb
+d.extra	aa849f7bd82574f5
+d.o	aa849f7bd82574f5
+order.dd	a9565d30b3862ebe
+program	a70bb96d01a6fb3d
+== ninja -t clean
+Cleaning... 7 files.
+a.c
+b.c
+build.ninja
+config.h.in
+d.c
+list.h
+log
+order.dd.in

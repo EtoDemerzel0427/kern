@@ -1,0 +1,92 @@
+// Ninja in Kern: src/graphviz.h and src/graphviz.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Runs the process of creating GraphViz .dot file output.
+export struct GraphViz {
+  GraphViz(State* state, DiskInterface* disk_interface)
+      : dyndep_loader_(state, disk_interface) {}
+  void Start();
+  void AddTarget(Node* node);
+  void Finish();
+
+  DyndepLoader dyndep_loader_;
+  std::unordered_set<Node*> visited_nodes_;
+  EdgeSet visited_edges_;
+};
+
+void GraphViz::AddTarget(Node* node) {
+  if (visited_nodes_.find(node) != visited_nodes_.end())
+    return;
+
+  std::string pathstr = node->path();
+  std::replace(pathstr, '\\', '/');
+  std::println("\"{}\" [label=\"{}\"]", static_cast<const void*>(node),
+               pathstr);
+  visited_nodes_.insert(node);
+
+  Edge* edge = node->in_edge();
+
+  if (edge == nullptr) {
+    // Leaf node.
+    // Draw as a rect?
+    return;
+  }
+
+  if (visited_edges_.find(edge) != visited_edges_.end())
+    return;
+  visited_edges_.insert(edge);
+
+  if (edge->dyndep_ != nullptr && edge->dyndep_->dyndep_pending()) {
+    std::string err;
+    if (!dyndep_loader_.LoadDyndeps(edge->dyndep_, &err)) {
+      Warning("{}\n", err);
+    }
+  }
+
+  if (edge->inputs_.size() == 1 && edge->outputs_.size() == 1) {
+    // Can draw simply.
+    // Note extra space before label text -- this is cosmetic and feels
+    // like a graphviz bug.
+    std::println("\"{}\" -> \"{}\" [label=\" {}\"]",
+                 static_cast<const void*>(edge->inputs_[0]),
+                 static_cast<const void*>(edge->outputs_[0]),
+                 edge->rule_->name());
+  } else {
+    std::println("\"{}\" [label=\"{}\", shape=ellipse]",
+                 static_cast<const void*>(edge), edge->rule_->name());
+    for (std::vector<Node*>::iterator out = edge->outputs_.begin();
+         out != edge->outputs_.end(); ++out) {
+      std::println("\"{}\" -> \"{}\"", static_cast<const void*>(edge),
+                   static_cast<const void*>(*out));
+    }
+    for (std::vector<Node*>::iterator in = edge->inputs_.begin();
+         in != edge->inputs_.end(); ++in) {
+      std::string_view order_only = "";
+      if (edge->is_order_only(size_t(in - edge->inputs_.begin())))
+        order_only = " style=dotted";
+      std::println("\"{}\" -> \"{}\" [arrowhead=none{}]",
+                   static_cast<const void*>((*in)),
+                   static_cast<const void*>(edge), order_only);
+    }
+  }
+
+  for (std::vector<Node*>::iterator in = edge->inputs_.begin();
+       in != edge->inputs_.end(); ++in) {
+    AddTarget(*in);
+  }
+}
+
+void GraphViz::Start() {
+  std::println("digraph ninja {{");
+  std::println("rankdir=\"LR\"");
+  std::println("node [fontsize=10, shape=box, height=0.25]");
+  std::println("edge [fontsize=10]");
+}
+
+void GraphViz::Finish() {
+  std::println("}}");
+}

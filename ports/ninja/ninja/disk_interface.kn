@@ -1,0 +1,179 @@
+// Ninja in Kern: src/disk_interface.h and src/disk_interface.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Interface for reading files from disk.  See DiskInterface for details.
+/// This base offers the minimum interface needed just to read files.
+export struct FileReader {
+  virtual ~FileReader() {}
+
+  /// Result of ReadFile.
+  enum class Status {
+    Okay,
+    NotFound,
+    OtherError
+  };
+
+  /// Read and store in given string.  On success, return Okay.
+  /// On error, return another Status and fill |err|.
+  virtual Status ReadFile(const std::string& path, std::string* contents,
+                          std::string* err) = 0;
+};
+
+/// Interface for accessing the disk.
+///
+/// Abstract so it can be mocked out for tests.  The real implementation
+/// is RealDiskInterface.
+export struct DiskInterface: public FileReader {
+  /// stat() a file, returning the mtime, or 0 if missing and -1 on
+  /// other errors.
+  virtual TimeStamp Stat(const std::string& path, std::string* err) const = 0;
+
+  /// Create a directory, returning false on failure.
+  virtual bool MakeDir(const std::string& path) = 0;
+
+  /// Create a file, with the specified name and contents
+  /// Returns true on success, false on failure
+  virtual bool WriteFile(const std::string& path,
+                         const std::string& contents) = 0;
+
+  /// Remove the file named @a path. It behaves like 'rm -f path' so no errors
+  /// are reported if it does not exists.
+  /// @returns 0 if the file has been removed,
+  ///          1 if the file does not exist, and
+  ///          -1 if an error occurs.
+  virtual int32_t RemoveFile(const std::string& path) = 0;
+
+  /// Create all the parent directories for path; like mkdir -p
+  /// `basename path`.
+  bool MakeDirs(const std::string& path);
+};
+
+/// Implementation of DiskInterface that actually hits the disk.
+export struct RealDiskInterface : public DiskInterface {
+  RealDiskInterface() {}
+  virtual ~RealDiskInterface() {}
+  TimeStamp Stat(const std::string& path, std::string* err) const override;
+  bool WriteFile(const std::string& path, const std::string& contents) override;
+  Status ReadFile(const std::string& path, std::string* contents,
+                          std::string* err) override;
+  bool MakeDir(const std::string& path) override;
+  int32_t RemoveFile(const std::string& path) override;
+
+};
+
+std::string DirName(const std::string& path) {
+  constexpr char kPathSeparator = '/';
+
+  std::optional<size_t> slash = path.rfind(kPathSeparator);
+  if (!slash)
+    return std::string{};  // Nothing to do.
+  size_t slash_pos = *slash;
+  while (slash_pos > 0 && path[slash_pos - 1] == kPathSeparator)
+    --slash_pos;
+  return path.substr(0, slash_pos);
+}
+
+// DiskInterface ---------------------------------------------------------------
+
+bool DiskInterface::MakeDirs(const std::string& path) {
+  std::string dir = DirName(path);
+  if (dir.empty())
+    return true;  // Reached root; assume it's there.
+  std::string err;
+  TimeStamp mtime = Stat(dir, &err);
+  if (mtime < 0) {
+    Error("{}", err);
+    return false;
+  }
+  if (mtime > 0)
+    return true;  // Exists already; we're done.
+
+  // Directory doesn't exist.  Try creating its parent first.
+  bool success = MakeDirs(dir);
+  if (!success)
+    return false;
+  return MakeDir(dir);
+}
+
+// RealDiskInterface -----------------------------------------------------------
+TimeStamp RealDiskInterface::Stat(const std::string& path,
+                                  std::string* err) const {
+  static constinit Metric* metric = nullptr;
+  ScopedMetric scoped_metric{&metric, "node stat"};
+  FileStat st{};
+  if (stat(path.c_str(), &st) < 0) {
+    if (LastError() == ENOENT || LastError() == ENOTDIR)
+      return 0;
+    *err = std::format("stat({}): {}", path, ErrorText(LastError()));
+    return -1;
+  }
+  // Some users (Flatpak) set mtime to 0, this should be harmless
+  // and avoids conflicting with our return value of 0 meaning
+  // that it doesn't exist.
+  if (st.st_mtime == 0)
+    return 1;
+  return st.st_mtime * 1'000'000'000 + st.st_mtime_nsec;
+}
+
+bool RealDiskInterface::WriteFile(const std::string& path,
+                                  const std::string& contents) {
+  FILE* fp = fopen(path.c_str(), c"w");
+  if (fp == nullptr) {
+    Error("WriteFile({}): Unable to create file. {}", path,
+          ErrorText(LastError()));
+    return false;
+  }
+
+  if (fwrite(contents.data(), 1, contents.length(), fp) < contents.length())  {
+    Error("WriteFile({}): Unable to write to the file. {}", path,
+          ErrorText(LastError()));
+    fclose(fp);
+    return false;
+  }
+
+  if (fclose(fp) != 0) {
+    Error("WriteFile({}): Unable to close the file. {}", path,
+          ErrorText(LastError()));
+    return false;
+  }
+
+  return true;
+}
+
+bool RealDiskInterface::MakeDir(const std::string& path) {
+  if (mkdir(path.c_str(), 0x1ff /* rwxrwxrwx */) < 0) {
+    if (LastError() == EEXIST) {
+      return true;
+    }
+    Error("mkdir({}): {}", path, ErrorText(LastError()));
+    return false;
+  }
+  return true;
+}
+
+FileReader::Status RealDiskInterface::ReadFile(const std::string& path,
+                                               std::string* contents,
+                                               std::string* err) {
+  switch (ninja::ReadFile(path, contents, err)) {
+  case 0:       return Status::Okay;
+  case -ENOENT: return Status::NotFound;
+  default:      return Status::OtherError;
+  }
+}
+
+int32_t RealDiskInterface::RemoveFile(const std::string& path) {
+  if (remove(path.c_str()) < 0) {
+    switch (LastError()) {
+      case ENOENT:
+        return 1;
+      default:
+        Error("remove({}): {}", path, ErrorText(LastError()));
+        return -1;
+    }
+  }
+  return 0;
+}

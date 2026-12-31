@@ -1,0 +1,23 @@
+// Ninja in Kern: src/debug_flags.h and src/debug_flags.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2012 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+export constinit bool g_explaining = false;
+
+export constinit bool g_keep_depfile = false;
+
+export constinit bool g_keep_rsp = false;
+
+export constinit bool g_experimental_statcache = true;
+
+export template <typename... Args>
+void EXPLAIN(std::format_string<Args...> msg, Args&&... args) {
+  if (g_explaining) {
+    std::stdout.flush();
+    std::println(std::stderr, "ninja explain: {}",
+                 std::format(msg, std::forward<Args>(args)...));
+  }
+}

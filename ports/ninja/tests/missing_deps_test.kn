@@ -1,0 +1,206 @@
+// Ninja in Kern: src/missing_deps_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2019 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::DepsLog;
+using ninja::Edge;
+using ninja::EvalString;
+using ninja::MissingDependencyScanner;
+using ninja::MissingDependencyScannerDelegate;
+using ninja::Node;
+using ninja::Rule;
+using ninja::State;
+
+constexpr std::string_view kTestDepsLogFilename = "MissingDepTest-tempdepslog";
+
+class MissingDependencyTestDelegate : public MissingDependencyScannerDelegate {
+  void OnMissingDep(Node* node, const std::string& path,
+                    const Rule& generator) override {}
+};
+
+struct MissingDependencyScannerTest : public Test {
+  MissingDependencyScannerTest()
+      : generator_rule_("generator_rule"), compile_rule_("compile_rule"),
+        scanner_(&delegate_, &deps_log_, &state_, &filesystem_) {
+    std::string err;
+    deps_log_.OpenForWrite(kTestDepsLogFilename, &err);
+    AssertEqual("", err);
+  }
+
+  ~MissingDependencyScannerTest() {
+    // Remove test file.
+    deps_log_.Close();
+  }
+
+  MissingDependencyScanner& scanner() { return scanner_; }
+
+  void RecordDepsLogDep(const std::string& from, const std::string& to) {
+    Node* node_deps = state_.LookupNode(to);
+    deps_log_.RecordDeps(state_.LookupNode(from), 0, 1, &node_deps);
+  }
+
+  void ProcessAllNodes() {
+    std::string err;
+    std::vector<Node*> nodes = state_.RootNodes(&err);
+    AssertEqual("", err);
+    for (std::vector<Node*>::iterator it = nodes.begin(); it != nodes.end();
+         ++it) {
+      scanner().ProcessNode(*it);
+    }
+  }
+
+  void CreateInitialState() {
+    EvalString deps_type;
+    deps_type.AddText("gcc");
+    compile_rule_.AddBinding("deps", deps_type);
+    generator_rule_.AddBinding("deps", deps_type);
+    Edge* header_edge = state_.AddEdge(&generator_rule_);
+    state_.AddOut(header_edge, "generated_header", 0, nullptr);
+    Edge* compile_edge = state_.AddEdge(&compile_rule_);
+    state_.AddOut(compile_edge, "compiled_object", 0, nullptr);
+  }
+
+  void CreateGraphDependencyBetween(const std::string& from,
+                                    const std::string& to) {
+    Node* from_node = state_.LookupNode(from);
+    Edge* from_edge = from_node->in_edge();
+    state_.AddIn(from_edge, to, 0);
+  }
+
+  void AssertMissingDependencyBetween(const std::string& flaky,
+                                      const std::string& generated,
+                                      Rule* rule) {
+    Node* flaky_node = state_.LookupNode(flaky);
+    AssertEqual(1, scanner().nodes_missing_deps_.count(flaky_node));
+    Node* generated_node = state_.LookupNode(generated);
+    AssertEqual(1, scanner().generated_nodes_.count(generated_node));
+    AssertEqual(1, scanner().generator_rules_.count(rule));
+  }
+
+  ScopedFilePath scoped_file_path_{kTestDepsLogFilename};
+  MissingDependencyTestDelegate delegate_;
+  Rule generator_rule_;
+  Rule compile_rule_;
+  DepsLog deps_log_;
+  State state_;
+  VirtualFileSystem filesystem_;
+  MissingDependencyScanner scanner_;
+};
+
+class MissingDependencyScannerTest_EmptyGraph
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_EmptyGraph::Run() {
+  ProcessAllNodes();
+  std::assert(!scanner().HadMissingDeps());
+}
+
+class MissingDependencyScannerTest_NoMissingDep
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_NoMissingDep::Run() {
+  CreateInitialState();
+  ProcessAllNodes();
+  std::assert(!scanner().HadMissingDeps());
+}
+
+class MissingDependencyScannerTest_MissingDepPresent
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_MissingDepPresent::Run() {
+  CreateInitialState();
+  // compiled_object uses generated_header, without a proper dependency
+  RecordDepsLogDep("compiled_object", "generated_header");
+  ProcessAllNodes();
+  std::assert(scanner().HadMissingDeps());
+  AssertEqual(1, scanner().nodes_missing_deps_.size());
+  AssertEqual(1, scanner().missing_dep_path_count_);
+  AssertMissingDependencyBetween("compiled_object", "generated_header",
+                                 &generator_rule_);
+}
+
+class MissingDependencyScannerTest_MissingDepFixedDirect
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_MissingDepFixedDirect::Run() {
+  CreateInitialState();
+  // Adding the direct dependency fixes the missing dep
+  CreateGraphDependencyBetween("compiled_object", "generated_header");
+  RecordDepsLogDep("compiled_object", "generated_header");
+  ProcessAllNodes();
+  std::assert(!scanner().HadMissingDeps());
+}
+
+class MissingDependencyScannerTest_MissingDepFixedIndirect
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_MissingDepFixedIndirect::Run() {
+  CreateInitialState();
+  // Adding an indirect dependency also fixes the issue
+  Edge* intermediate_edge = state_.AddEdge(&generator_rule_);
+  state_.AddOut(intermediate_edge, "intermediate", 0, nullptr);
+  CreateGraphDependencyBetween("compiled_object", "intermediate");
+  CreateGraphDependencyBetween("intermediate", "generated_header");
+  RecordDepsLogDep("compiled_object", "generated_header");
+  ProcessAllNodes();
+  std::assert(!scanner().HadMissingDeps());
+}
+
+class MissingDependencyScannerTest_CyclicMissingDep
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_CyclicMissingDep::Run() {
+  CreateInitialState();
+  RecordDepsLogDep("generated_header", "compiled_object");
+  RecordDepsLogDep("compiled_object", "generated_header");
+  // In case of a cycle, both paths are reported (and there is
+  // no way to fix the issue by adding deps).
+  ProcessAllNodes();
+  std::assert(scanner().HadMissingDeps());
+  AssertEqual(2, scanner().nodes_missing_deps_.size());
+  AssertEqual(2, scanner().missing_dep_path_count_);
+  AssertMissingDependencyBetween("compiled_object", "generated_header",
+                                 &generator_rule_);
+  AssertMissingDependencyBetween("generated_header", "compiled_object",
+                                 &compile_rule_);
+}
+
+class MissingDependencyScannerTest_CycleInGraph
+    : public MissingDependencyScannerTest {
+ public:
+  void Run();
+};
+
+void MissingDependencyScannerTest_CycleInGraph::Run() {
+  CreateInitialState();
+  CreateGraphDependencyBetween("compiled_object", "generated_header");
+  CreateGraphDependencyBetween("generated_header", "compiled_object");
+  // The missing-deps tool doesn't deal with cycles in the graph, because
+  // there will be an error loading the graph before we get to the tool.
+  // This test is to illustrate that.
+  std::string err;
+  std::vector<Node*> nodes = state_.RootNodes(&err);
+  AssertNotEqual("", err);
+}

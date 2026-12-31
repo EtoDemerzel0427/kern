@@ -1,0 +1,628 @@
+// Ninja in Kern: the list of the tests, which googletest makes by itself.
+// An altered version, not the original software; see ../README.md.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Runs the tests that have one of the texts in their name; all of them when
+/// there is no text.
+export void RunTests(std::span<const std::string_view> filter) {
+  RunTest<PlanTest_Basic>(filter, "PlanTest.Basic");
+  RunTest<PlanTest_DoubleOutputDirect>(filter, "PlanTest.DoubleOutputDirect");
+  RunTest<PlanTest_DoubleOutputIndirect>(
+      filter, "PlanTest.DoubleOutputIndirect");
+  RunTest<PlanTest_DoubleDependent>(filter, "PlanTest.DoubleDependent");
+  RunTest<PlanTest_PoolWithDepthOne>(filter, "PlanTest.PoolWithDepthOne");
+  RunTest<PlanTest_ConsolePool>(filter, "PlanTest.ConsolePool");
+  RunTest<PlanTest_PoolsWithDepthTwo>(filter, "PlanTest.PoolsWithDepthTwo");
+  RunTest<PlanTest_PoolWithRedundantEdges>(
+      filter, "PlanTest.PoolWithRedundantEdges");
+  RunTest<PlanTest_PoolWithFailingEdge>(filter, "PlanTest.PoolWithFailingEdge");
+  RunTest<PlanTest_PriorityWithoutBuildLog>(
+      filter, "PlanTest.PriorityWithoutBuildLog");
+  RunTest<BuildTest_NoWork>(filter, "BuildTest.NoWork");
+  RunTest<BuildTest_OneStep>(filter, "BuildTest.OneStep");
+  RunTest<BuildTest_OneStep2>(filter, "BuildTest.OneStep2");
+  RunTest<BuildTest_TwoStep>(filter, "BuildTest.TwoStep");
+  RunTest<BuildTest_TwoOutputs>(filter, "BuildTest.TwoOutputs");
+  RunTest<BuildTest_ImplicitOutput>(filter, "BuildTest.ImplicitOutput");
+  RunTest<BuildTest_MultiOutIn>(filter, "BuildTest.MultiOutIn");
+  RunTest<BuildTest_Chain>(filter, "BuildTest.Chain");
+  RunTest<BuildTest_MissingInput>(filter, "BuildTest.MissingInput");
+  RunTest<BuildTest_MissingTarget>(filter, "BuildTest.MissingTarget");
+  RunTest<BuildTest_MissingInputTarget>(filter, "BuildTest.MissingInputTarget");
+  RunTest<BuildTest_MakeDirs>(filter, "BuildTest.MakeDirs");
+  RunTest<BuildTest_DepFileMissing>(filter, "BuildTest.DepFileMissing");
+  RunTest<BuildTest_DepFileOK>(filter, "BuildTest.DepFileOK");
+  RunTest<BuildTest_DepFileParseError>(filter, "BuildTest.DepFileParseError");
+  RunTest<BuildTest_EncounterReadyTwice>(
+      filter, "BuildTest.EncounterReadyTwice");
+  RunTest<BuildTest_OrderOnlyDeps>(filter, "BuildTest.OrderOnlyDeps");
+  RunTest<BuildTest_RebuildOrderOnlyDeps>(
+      filter, "BuildTest.RebuildOrderOnlyDeps");
+  RunTest<BuildTest_Phony>(filter, "BuildTest.Phony");
+  RunTest<BuildTest_PhonyNoWork>(filter, "BuildTest.PhonyNoWork");
+  RunTest<BuildTest_PhonySelfReference>(filter, "BuildTest.PhonySelfReference");
+  RunTest<BuildTest_PhonyUseCase1>(filter, "BuildTest.PhonyUseCase1");
+  RunTest<BuildTest_PhonyUseCase2>(filter, "BuildTest.PhonyUseCase2");
+  RunTest<BuildTest_PhonyUseCase3>(filter, "BuildTest.PhonyUseCase3");
+  RunTest<BuildTest_PhonyUseCase4>(filter, "BuildTest.PhonyUseCase4");
+  RunTest<BuildTest_PhonyUseCase5>(filter, "BuildTest.PhonyUseCase5");
+  RunTest<BuildTest_PhonyUseCase6>(filter, "BuildTest.PhonyUseCase6");
+  RunTest<BuildTest_Fail>(filter, "BuildTest.Fail");
+  RunTest<BuildTest_SwallowFailures>(filter, "BuildTest.SwallowFailures");
+  RunTest<BuildTest_SwallowFailuresLimit>(
+      filter, "BuildTest.SwallowFailuresLimit");
+  RunTest<BuildTest_SwallowFailuresPool>(
+      filter, "BuildTest.SwallowFailuresPool");
+  RunTest<BuildTest_PoolEdgesReadyButNotWanted>(
+      filter, "BuildTest.PoolEdgesReadyButNotWanted");
+  RunTest<BuildWithLogTest_ImplicitGeneratedOutOfDate>(
+      filter, "BuildWithLogTest.ImplicitGeneratedOutOfDate");
+  RunTest<BuildWithLogTest_ImplicitGeneratedOutOfDate2>(
+      filter, "BuildWithLogTest.ImplicitGeneratedOutOfDate2");
+  RunTest<BuildWithLogTest_NotInLogButOnDisk>(
+      filter, "BuildWithLogTest.NotInLogButOnDisk");
+  RunTest<BuildWithLogTest_RebuildAfterFailure>(
+      filter, "BuildWithLogTest.RebuildAfterFailure");
+  RunTest<BuildWithLogTest_RebuildWithNoInputs>(
+      filter, "BuildWithLogTest.RebuildWithNoInputs");
+  RunTest<BuildWithLogTest_RestatTest>(filter, "BuildWithLogTest.RestatTest");
+  RunTest<BuildWithLogTest_RestatMissingFile>(
+      filter, "BuildWithLogTest.RestatMissingFile");
+  RunTest<BuildWithLogTest_RestatSingleDependentOutputDirty>(
+      filter, "BuildWithLogTest.RestatSingleDependentOutputDirty");
+  RunTest<BuildWithLogTest_RestatMissingInput>(
+      filter, "BuildWithLogTest.RestatMissingInput");
+  RunTest<BuildWithLogTest_RestatInputChangesDueToRule>(
+      filter, "BuildWithLogTest.RestatInputChangesDueToRule");
+  RunTest<BuildWithLogTest_GeneratedPlainDepfileMtime>(
+      filter, "BuildWithLogTest.GeneratedPlainDepfileMtime");
+  RunTest<BuildDryRun_AllCommandsShown>(filter, "BuildDryRun.AllCommandsShown");
+  RunTest<BuildTest_RspFileSuccess>(filter, "BuildTest.RspFileSuccess");
+  RunTest<BuildTest_RspFileFailure>(filter, "BuildTest.RspFileFailure");
+  RunTest<BuildWithLogTest_RspFileCmdLineChange>(
+      filter, "BuildWithLogTest.RspFileCmdLineChange");
+  RunTest<BuildTest_InterruptCleanup>(filter, "BuildTest.InterruptCleanup");
+  RunTest<BuildTest_StatFailureAbortsBuild>(
+      filter, "BuildTest.StatFailureAbortsBuild");
+  RunTest<BuildTest_PhonyWithNoInputs>(filter, "BuildTest.PhonyWithNoInputs");
+  RunTest<BuildTest_DepsGccWithEmptyDepfileErrorsOut>(
+      filter, "BuildTest.DepsGccWithEmptyDepfileErrorsOut");
+  RunTest<BuildTest_StatusFormatElapsed_e>(
+      filter, "BuildTest.StatusFormatElapsed_e");
+  RunTest<BuildTest_StatusFormatElapsed_w>(
+      filter, "BuildTest.StatusFormatElapsed_w");
+  RunTest<BuildTest_StatusFormatETA>(filter, "BuildTest.StatusFormatETA");
+  RunTest<BuildTest_StatusFormatTimeProgress>(
+      filter, "BuildTest.StatusFormatTimeProgress");
+  RunTest<BuildTest_StatusFormatReplacePlaceholder>(
+      filter, "BuildTest.StatusFormatReplacePlaceholder");
+  RunTest<BuildTest_FailedDepsParse>(filter, "BuildTest.FailedDepsParse");
+  RunTest<BuildWithQueryDepsLogTest_TwoOutputsDepFileMSVC>(
+      filter, "BuildWithQueryDepsLogTest.TwoOutputsDepFileMSVC");
+  RunTest<BuildWithQueryDepsLogTest_TwoOutputsDepFileGCCOneLine>(
+      filter, "BuildWithQueryDepsLogTest.TwoOutputsDepFileGCCOneLine");
+  RunTest<BuildWithQueryDepsLogTest_TwoOutputsDepFileGCCMultiLineInput>(
+      filter, "BuildWithQueryDepsLogTest.TwoOutputsDepFileGCCMultiLineInput");
+  RunTest<BuildWithQueryDepsLogTest_TwoOutputsDepFileGCCMultiLineOutput>(
+      filter, "BuildWithQueryDepsLogTest.TwoOutputsDepFileGCCMultiLineOutput");
+  RunTest<BuildWithQueryDepsLogTest_TwoOutputsDepFileGCCOnlyMainOutput>(
+      filter, "BuildWithQueryDepsLogTest.TwoOutputsDepFileGCCOnlyMainOutput");
+  RunTest<BuildWithQueryDepsLogTest_TwoOutputsDepFileGCCOnlySecondaryOutput>(
+      filter,
+      "BuildWithQueryDepsLogTest.TwoOutputsDepFileGCCOnlySecondaryOutput");
+  RunTest<BuildWithDepsLogTest_Straightforward>(
+      filter, "BuildWithDepsLogTest.Straightforward");
+  RunTest<BuildWithDepsLogTest_ObsoleteDeps>(
+      filter, "BuildWithDepsLogTest.ObsoleteDeps");
+  RunTest<BuildWithDepsLogTest_DepsIgnoredInDryRun>(
+      filter, "BuildWithDepsLogTest.DepsIgnoredInDryRun");
+  RunTest<BuildWithDepsLogTest_TestInputMtimeRaceCondition>(
+      filter, "BuildWithDepsLogTest.TestInputMtimeRaceCondition");
+  RunTest<BuildWithDepsLogTest_TestInputMtimeRaceConditionWithDepFile>(
+      filter, "BuildWithDepsLogTest.TestInputMtimeRaceConditionWithDepFile");
+  RunTest<BuildTest_RestatDepfileDependency>(
+      filter, "BuildTest.RestatDepfileDependency");
+  RunTest<BuildWithDepsLogTest_RestatDepfileDependencyDepsLog>(
+      filter, "BuildWithDepsLogTest.RestatDepfileDependencyDepsLog");
+  RunTest<BuildWithDepsLogTest_DepFileOKDepsLog>(
+      filter, "BuildWithDepsLogTest.DepFileOKDepsLog");
+  RunTest<BuildWithDepsLogTest_DiscoveredDepDuringBuildChanged>(
+      filter, "BuildWithDepsLogTest.DiscoveredDepDuringBuildChanged");
+  RunTest<BuildTest_RestatMissingDepfile>(
+      filter, "BuildTest.RestatMissingDepfile");
+  RunTest<BuildWithDepsLogTest_RestatMissingDepfileDepslog>(
+      filter, "BuildWithDepsLogTest.RestatMissingDepfileDepslog");
+  RunTest<BuildTest_WrongOutputInDepfileCausesRebuild>(
+      filter, "BuildTest.WrongOutputInDepfileCausesRebuild");
+  RunTest<BuildTest_Console>(filter, "BuildTest.Console");
+  RunTest<BuildTest_DyndepMissingAndNoRule>(
+      filter, "BuildTest.DyndepMissingAndNoRule");
+  RunTest<BuildTest_DyndepReadyImplicitConnection>(
+      filter, "BuildTest.DyndepReadyImplicitConnection");
+  RunTest<BuildTest_DyndepReadySyntaxError>(
+      filter, "BuildTest.DyndepReadySyntaxError");
+  RunTest<BuildTest_DyndepReadyCircular>(
+      filter, "BuildTest.DyndepReadyCircular");
+  RunTest<BuildTest_DyndepBuild>(filter, "BuildTest.DyndepBuild");
+  RunTest<BuildTest_DyndepBuildSyntaxError>(
+      filter, "BuildTest.DyndepBuildSyntaxError");
+  RunTest<BuildTest_DyndepBuildUnrelatedOutput>(
+      filter, "BuildTest.DyndepBuildUnrelatedOutput");
+  RunTest<BuildTest_DyndepBuildDiscoverNewOutput>(
+      filter, "BuildTest.DyndepBuildDiscoverNewOutput");
+  RunTest<BuildTest_DyndepBuildDiscoverNewOutputWithMultipleRules1>(
+      filter, "BuildTest.DyndepBuildDiscoverNewOutputWithMultipleRules1");
+  RunTest<BuildTest_DyndepBuildDiscoverNewOutputWithMultipleRules2>(
+      filter, "BuildTest.DyndepBuildDiscoverNewOutputWithMultipleRules2");
+  RunTest<BuildTest_DyndepBuildDiscoverNewInput>(
+      filter, "BuildTest.DyndepBuildDiscoverNewInput");
+  RunTest<BuildTest_DyndepBuildDiscoverNewInputWithValidation>(
+      filter, "BuildTest.DyndepBuildDiscoverNewInputWithValidation");
+  RunTest<BuildTest_DyndepBuildDiscoverNewInputWithTransitiveValidation>(
+      filter, "BuildTest.DyndepBuildDiscoverNewInputWithTransitiveValidation");
+  RunTest<BuildTest_DyndepBuildDiscoverImplicitConnection>(
+      filter, "BuildTest.DyndepBuildDiscoverImplicitConnection");
+  RunTest<BuildTest_DyndepBuildDiscoverOutputAndDepfileInput>(
+      filter, "BuildTest.DyndepBuildDiscoverOutputAndDepfileInput");
+  RunTest<BuildTest_DyndepBuildDiscoverNowWantEdge>(
+      filter, "BuildTest.DyndepBuildDiscoverNowWantEdge");
+  RunTest<BuildTest_DyndepBuildDiscoverNowWantEdgeAndDependent>(
+      filter, "BuildTest.DyndepBuildDiscoverNowWantEdgeAndDependent");
+  RunTest<BuildTest_DyndepBuildDiscoverCircular>(
+      filter, "BuildTest.DyndepBuildDiscoverCircular");
+  RunTest<BuildWithLogTest_DyndepBuildDiscoverRestat>(
+      filter, "BuildWithLogTest.DyndepBuildDiscoverRestat");
+  RunTest<BuildTest_DyndepBuildDiscoverScheduledEdge>(
+      filter, "BuildTest.DyndepBuildDiscoverScheduledEdge");
+  RunTest<BuildTest_DyndepTwoLevelDirect>(
+      filter, "BuildTest.DyndepTwoLevelDirect");
+  RunTest<BuildTest_DyndepTwoLevelIndirect>(
+      filter, "BuildTest.DyndepTwoLevelIndirect");
+  RunTest<BuildTest_DyndepTwoLevelDiscoveredReady>(
+      filter, "BuildTest.DyndepTwoLevelDiscoveredReady");
+  RunTest<BuildTest_DyndepTwoLevelDiscoveredDirty>(
+      filter, "BuildTest.DyndepTwoLevelDiscoveredDirty");
+  RunTest<BuildTest_Validation>(filter, "BuildTest.Validation");
+  RunTest<BuildTest_ValidationDependsOnOutput>(
+      filter, "BuildTest.ValidationDependsOnOutput");
+  RunTest<BuildWithDepsLogTest_ValidationThroughDepfile>(
+      filter, "BuildWithDepsLogTest.ValidationThroughDepfile");
+  RunTest<BuildTest_ValidationCircular>(filter, "BuildTest.ValidationCircular");
+  RunTest<BuildTest_ValidationWithCircularDependency>(
+      filter, "BuildTest.ValidationWithCircularDependency");
+  RunTest<BuildLogTest_WriteRead>(filter, "BuildLogTest.WriteRead");
+  RunTest<BuildLogTest_FirstWriteAddsSignature>(
+      filter, "BuildLogTest.FirstWriteAddsSignature");
+  RunTest<BuildLogTest_DoubleEntry>(filter, "BuildLogTest.DoubleEntry");
+  RunTest<BuildLogTest_Truncate>(filter, "BuildLogTest.Truncate");
+  RunTest<BuildLogTest_ObsoleteOldVersion>(
+      filter, "BuildLogTest.ObsoleteOldVersion");
+  RunTest<BuildLogTest_SpacesInOutput>(filter, "BuildLogTest.SpacesInOutput");
+  RunTest<BuildLogTest_DuplicateVersionHeader>(
+      filter, "BuildLogTest.DuplicateVersionHeader");
+  RunTest<BuildLogTest_Restat>(filter, "BuildLogTest.Restat");
+  RunTest<BuildLogTest_VeryLongInputLine>(
+      filter, "BuildLogTest.VeryLongInputLine");
+  RunTest<BuildLogTest_MultiTargetEdge>(filter, "BuildLogTest.MultiTargetEdge");
+  RunTest<BuildLogRecompactTest_Recompact>(
+      filter, "BuildLogRecompactTest.Recompact");
+  RunTest<CleanTest_CleanAll>(filter, "CleanTest.CleanAll");
+  RunTest<CleanTest_CleanAllDryRun>(filter, "CleanTest.CleanAllDryRun");
+  RunTest<CleanTest_CleanTarget>(filter, "CleanTest.CleanTarget");
+  RunTest<CleanTest_CleanTargetDryRun>(filter, "CleanTest.CleanTargetDryRun");
+  RunTest<CleanTest_CleanRule>(filter, "CleanTest.CleanRule");
+  RunTest<CleanTest_CleanRuleDryRun>(filter, "CleanTest.CleanRuleDryRun");
+  RunTest<CleanTest_CleanRuleGenerator>(filter, "CleanTest.CleanRuleGenerator");
+  RunTest<CleanTest_CleanDepFile>(filter, "CleanTest.CleanDepFile");
+  RunTest<CleanTest_CleanDepFileOnCleanTarget>(
+      filter, "CleanTest.CleanDepFileOnCleanTarget");
+  RunTest<CleanTest_CleanDepFileOnCleanRule>(
+      filter, "CleanTest.CleanDepFileOnCleanRule");
+  RunTest<CleanTest_CleanDyndep>(filter, "CleanTest.CleanDyndep");
+  RunTest<CleanTest_CleanDyndepMissing>(filter, "CleanTest.CleanDyndepMissing");
+  RunTest<CleanTest_CleanRspFile>(filter, "CleanTest.CleanRspFile");
+  RunTest<CleanTest_CleanRsp>(filter, "CleanTest.CleanRsp");
+  RunTest<CleanTest_CleanFailure>(filter, "CleanTest.CleanFailure");
+  RunTest<CleanTest_CleanPhony>(filter, "CleanTest.CleanPhony");
+  RunTest<CleanTest_CleanDepFileAndRspFileWithSpaces>(
+      filter, "CleanTest.CleanDepFileAndRspFileWithSpaces");
+  RunTest<CleanDeadTest_CleanDead>(filter, "CleanDeadTest.CleanDead");
+  RunTest<CleanDeadTest_CleanDeadPreservesInputs>(
+      filter, "CleanDeadTest.CleanDeadPreservesInputs");
+  RunTest(filter, "CLParserTest.ShowIncludes", CLParserTest_ShowIncludes);
+  RunTest(
+      filter, "CLParserTest.FilterInputFilename",
+      CLParserTest_FilterInputFilename);
+  RunTest(filter, "CLParserTest.ParseSimple", CLParserTest_ParseSimple);
+  RunTest(
+      filter, "CLParserTest.ParseFilenameFilter",
+      CLParserTest_ParseFilenameFilter);
+  RunTest(
+      filter, "CLParserTest.NoFilenameFilterAfterShowIncludes",
+      CLParserTest_NoFilenameFilterAfterShowIncludes);
+  RunTest(
+      filter, "CLParserTest.ParseSystemInclude",
+      CLParserTest_ParseSystemInclude);
+  RunTest(
+      filter, "CLParserTest.DuplicatedHeader", CLParserTest_DuplicatedHeader);
+  RunTest(
+      filter, "CLParserTest.DuplicatedHeaderPathConverted",
+      CLParserTest_DuplicatedHeaderPathConverted);
+  RunTest<DepfileParserTest_Basic>(filter, "DepfileParserTest.Basic");
+  RunTest<DepfileParserTest_EarlyNewlineAndWhitespace>(
+      filter, "DepfileParserTest.EarlyNewlineAndWhitespace");
+  RunTest<DepfileParserTest_Continuation>(
+      filter, "DepfileParserTest.Continuation");
+  RunTest<DepfileParserTest_CarriageReturnContinuation>(
+      filter, "DepfileParserTest.CarriageReturnContinuation");
+  RunTest<DepfileParserTest_BackSlashes>(
+      filter, "DepfileParserTest.BackSlashes");
+  RunTest<DepfileParserTest_Spaces>(filter, "DepfileParserTest.Spaces");
+  RunTest<DepfileParserTest_MultipleBackslashes>(
+      filter, "DepfileParserTest.MultipleBackslashes");
+  RunTest<DepfileParserTest_Escapes>(filter, "DepfileParserTest.Escapes");
+  RunTest<DepfileParserTest_EscapedColons>(
+      filter, "DepfileParserTest.EscapedColons");
+  RunTest<DepfileParserTest_EscapedTargetColon>(
+      filter, "DepfileParserTest.EscapedTargetColon");
+  RunTest<DepfileParserTest_SpecialChars>(
+      filter, "DepfileParserTest.SpecialChars");
+  RunTest<DepfileParserTest_UnifyMultipleOutputs>(
+      filter, "DepfileParserTest.UnifyMultipleOutputs");
+  RunTest<DepfileParserTest_MultipleDifferentOutputs>(
+      filter, "DepfileParserTest.MultipleDifferentOutputs");
+  RunTest<DepfileParserTest_MultipleEmptyRules>(
+      filter, "DepfileParserTest.MultipleEmptyRules");
+  RunTest<DepfileParserTest_UnifyMultipleRulesLF>(
+      filter, "DepfileParserTest.UnifyMultipleRulesLF");
+  RunTest<DepfileParserTest_UnifyMultipleRulesCRLF>(
+      filter, "DepfileParserTest.UnifyMultipleRulesCRLF");
+  RunTest<DepfileParserTest_UnifyMixedRulesLF>(
+      filter, "DepfileParserTest.UnifyMixedRulesLF");
+  RunTest<DepfileParserTest_UnifyMixedRulesCRLF>(
+      filter, "DepfileParserTest.UnifyMixedRulesCRLF");
+  RunTest<DepfileParserTest_IndentedRulesLF>(
+      filter, "DepfileParserTest.IndentedRulesLF");
+  RunTest<DepfileParserTest_IndentedRulesCRLF>(
+      filter, "DepfileParserTest.IndentedRulesCRLF");
+  RunTest<DepfileParserTest_TolerateMP>(filter, "DepfileParserTest.TolerateMP");
+  RunTest<DepfileParserTest_MultipleRulesTolerateMP>(
+      filter, "DepfileParserTest.MultipleRulesTolerateMP");
+  RunTest<DepfileParserTest_MultipleRulesDifferentOutputs>(
+      filter, "DepfileParserTest.MultipleRulesDifferentOutputs");
+  RunTest<DepfileParserTest_BuggyMP>(filter, "DepfileParserTest.BuggyMP");
+  RunTest<DepfileParserTest_EmptyFile>(filter, "DepfileParserTest.EmptyFile");
+  RunTest<DepfileParserTest_EmptyLines>(filter, "DepfileParserTest.EmptyLines");
+  RunTest<DepfileParserTest_MissingColon>(
+      filter, "DepfileParserTest.MissingColon");
+  RunTest<DepsLogTest_WriteRead>(filter, "DepsLogTest.WriteRead");
+  RunTest<DepsLogTest_LotsOfDeps>(filter, "DepsLogTest.LotsOfDeps");
+  RunTest<DepsLogTest_DoubleEntry>(filter, "DepsLogTest.DoubleEntry");
+  RunTest<DepsLogTest_Recompact>(filter, "DepsLogTest.Recompact");
+  RunTest<DepsLogTest_InvalidHeader>(filter, "DepsLogTest.InvalidHeader");
+  RunTest<DepsLogTest_Truncated>(filter, "DepsLogTest.Truncated");
+  RunTest<DepsLogTest_TruncatedRecovery>(
+      filter, "DepsLogTest.TruncatedRecovery");
+  RunTest<DepsLogTest_ReverseDepsNodes>(filter, "DepsLogTest.ReverseDepsNodes");
+  RunTest<DiskInterfaceTest_StatMissingFile>(
+      filter, "DiskInterfaceTest.StatMissingFile");
+  RunTest<DiskInterfaceTest_StatBadPath>(
+      filter, "DiskInterfaceTest.StatBadPath");
+  RunTest<DiskInterfaceTest_StatExistingFile>(
+      filter, "DiskInterfaceTest.StatExistingFile");
+  RunTest<DiskInterfaceTest_StatExistingDir>(
+      filter, "DiskInterfaceTest.StatExistingDir");
+  RunTest<DiskInterfaceTest_ReadFile>(filter, "DiskInterfaceTest.ReadFile");
+  RunTest<DiskInterfaceTest_MakeDirs>(filter, "DiskInterfaceTest.MakeDirs");
+  RunTest<DiskInterfaceTest_RemoveFile>(filter, "DiskInterfaceTest.RemoveFile");
+  RunTest<DiskInterfaceTest_RemoveDirectory>(
+      filter, "DiskInterfaceTest.RemoveDirectory");
+  RunTest<StatTest_Simple>(filter, "StatTest.Simple");
+  RunTest<StatTest_TwoStep>(filter, "StatTest.TwoStep");
+  RunTest<StatTest_Tree>(filter, "StatTest.Tree");
+  RunTest<StatTest_Middle>(filter, "StatTest.Middle");
+  RunTest<DyndepParserTest_Empty>(filter, "DyndepParserTest.Empty");
+  RunTest<DyndepParserTest_Version1>(filter, "DyndepParserTest.Version1");
+  RunTest<DyndepParserTest_Version1Extra>(
+      filter, "DyndepParserTest.Version1Extra");
+  RunTest<DyndepParserTest_Version1_0>(filter, "DyndepParserTest.Version1_0");
+  RunTest<DyndepParserTest_Version1_0Extra>(
+      filter, "DyndepParserTest.Version1_0Extra");
+  RunTest<DyndepParserTest_CommentVersion>(
+      filter, "DyndepParserTest.CommentVersion");
+  RunTest<DyndepParserTest_BlankLineVersion>(
+      filter, "DyndepParserTest.BlankLineVersion");
+  RunTest<DyndepParserTest_VersionCRLF>(filter, "DyndepParserTest.VersionCRLF");
+  RunTest<DyndepParserTest_CommentVersionCRLF>(
+      filter, "DyndepParserTest.CommentVersionCRLF");
+  RunTest<DyndepParserTest_BlankLineVersionCRLF>(
+      filter, "DyndepParserTest.BlankLineVersionCRLF");
+  RunTest<DyndepParserTest_VersionUnexpectedEOF>(
+      filter, "DyndepParserTest.VersionUnexpectedEOF");
+  RunTest<DyndepParserTest_UnsupportedVersion0>(
+      filter, "DyndepParserTest.UnsupportedVersion0");
+  RunTest<DyndepParserTest_UnsupportedVersion1_1>(
+      filter, "DyndepParserTest.UnsupportedVersion1_1");
+  RunTest<DyndepParserTest_DuplicateVersion>(
+      filter, "DyndepParserTest.DuplicateVersion");
+  RunTest<DyndepParserTest_MissingVersionOtherVar>(
+      filter, "DyndepParserTest.MissingVersionOtherVar");
+  RunTest<DyndepParserTest_MissingVersionBuild>(
+      filter, "DyndepParserTest.MissingVersionBuild");
+  RunTest<DyndepParserTest_UnexpectedEqual>(
+      filter, "DyndepParserTest.UnexpectedEqual");
+  RunTest<DyndepParserTest_UnexpectedIndent>(
+      filter, "DyndepParserTest.UnexpectedIndent");
+  RunTest<DyndepParserTest_OutDuplicate>(
+      filter, "DyndepParserTest.OutDuplicate");
+  RunTest<DyndepParserTest_OutDuplicateThroughOther>(
+      filter, "DyndepParserTest.OutDuplicateThroughOther");
+  RunTest<DyndepParserTest_NoOutEOF>(filter, "DyndepParserTest.NoOutEOF");
+  RunTest<DyndepParserTest_NoOutColon>(filter, "DyndepParserTest.NoOutColon");
+  RunTest<DyndepParserTest_OutNoStatement>(
+      filter, "DyndepParserTest.OutNoStatement");
+  RunTest<DyndepParserTest_OutEOF>(filter, "DyndepParserTest.OutEOF");
+  RunTest<DyndepParserTest_OutNoRule>(filter, "DyndepParserTest.OutNoRule");
+  RunTest<DyndepParserTest_OutBadRule>(filter, "DyndepParserTest.OutBadRule");
+  RunTest<DyndepParserTest_BuildEOF>(filter, "DyndepParserTest.BuildEOF");
+  RunTest<DyndepParserTest_ExplicitOut>(filter, "DyndepParserTest.ExplicitOut");
+  RunTest<DyndepParserTest_ExplicitIn>(filter, "DyndepParserTest.ExplicitIn");
+  RunTest<DyndepParserTest_OrderOnlyIn>(filter, "DyndepParserTest.OrderOnlyIn");
+  RunTest<DyndepParserTest_BadBinding>(filter, "DyndepParserTest.BadBinding");
+  RunTest<DyndepParserTest_RestatTwice>(filter, "DyndepParserTest.RestatTwice");
+  RunTest<DyndepParserTest_NoImplicit>(filter, "DyndepParserTest.NoImplicit");
+  RunTest<DyndepParserTest_EmptyImplicit>(
+      filter, "DyndepParserTest.EmptyImplicit");
+  RunTest<DyndepParserTest_ImplicitIn>(filter, "DyndepParserTest.ImplicitIn");
+  RunTest<DyndepParserTest_ImplicitIns>(filter, "DyndepParserTest.ImplicitIns");
+  RunTest<DyndepParserTest_ImplicitOut>(filter, "DyndepParserTest.ImplicitOut");
+  RunTest<DyndepParserTest_ImplicitOuts>(
+      filter, "DyndepParserTest.ImplicitOuts");
+  RunTest<DyndepParserTest_ImplicitInsAndOuts>(
+      filter, "DyndepParserTest.ImplicitInsAndOuts");
+  RunTest<DyndepParserTest_Restat>(filter, "DyndepParserTest.Restat");
+  RunTest<DyndepParserTest_OtherOutput>(filter, "DyndepParserTest.OtherOutput");
+  RunTest<DyndepParserTest_MultipleEdges>(
+      filter, "DyndepParserTest.MultipleEdges");
+  RunTest(filter, "EditDistanceTest.TestEmpty", EditDistanceTest_TestEmpty);
+  RunTest(
+      filter, "EditDistanceTest.TestMaxDistance",
+      EditDistanceTest_TestMaxDistance);
+  RunTest(
+      filter, "EditDistanceTest.TestAllowReplacements",
+      EditDistanceTest_TestAllowReplacements);
+  RunTest(filter, "EditDistanceTest.TestBasics", EditDistanceTest_TestBasics);
+  RunTest<GraphTest_MissingImplicit>(filter, "GraphTest.MissingImplicit");
+  RunTest<GraphTest_ModifiedImplicit>(filter, "GraphTest.ModifiedImplicit");
+  RunTest<GraphTest_FunkyMakefilePath>(filter, "GraphTest.FunkyMakefilePath");
+  RunTest<GraphTest_ExplicitImplicit>(filter, "GraphTest.ExplicitImplicit");
+  RunTest<GraphTest_ImplicitOutputParse>(
+      filter, "GraphTest.ImplicitOutputParse");
+  RunTest<GraphTest_ImplicitOutputMissing>(
+      filter, "GraphTest.ImplicitOutputMissing");
+  RunTest<GraphTest_ImplicitOutputOutOfDate>(
+      filter, "GraphTest.ImplicitOutputOutOfDate");
+  RunTest<GraphTest_ImplicitOutputOnlyParse>(
+      filter, "GraphTest.ImplicitOutputOnlyParse");
+  RunTest<GraphTest_ImplicitOutputOnlyMissing>(
+      filter, "GraphTest.ImplicitOutputOnlyMissing");
+  RunTest<GraphTest_ImplicitOutputOnlyOutOfDate>(
+      filter, "GraphTest.ImplicitOutputOnlyOutOfDate");
+  RunTest<GraphTest_PathWithCurrentDirectory>(
+      filter, "GraphTest.PathWithCurrentDirectory");
+  RunTest<GraphTest_RootNodes>(filter, "GraphTest.RootNodes");
+  RunTest<GraphTest_CollectInputs>(filter, "GraphTest.CollectInputs");
+  RunTest<GraphTest_VarInOutPathEscaping>(
+      filter, "GraphTest.VarInOutPathEscaping");
+  RunTest<GraphTest_DepfileWithCanonicalizablePath>(
+      filter, "GraphTest.DepfileWithCanonicalizablePath");
+  RunTest<GraphTest_DepfileRemoved>(filter, "GraphTest.DepfileRemoved");
+  RunTest<GraphTest_RuleVariablesInScope>(
+      filter, "GraphTest.RuleVariablesInScope");
+  RunTest<GraphTest_DepfileOverride>(filter, "GraphTest.DepfileOverride");
+  RunTest<GraphTest_DepfileOverrideParent>(
+      filter, "GraphTest.DepfileOverrideParent");
+  RunTest<GraphTest_NestedPhonyPrintsDone>(
+      filter, "GraphTest.NestedPhonyPrintsDone");
+  RunTest<GraphTest_PhonySelfReferenceError>(
+      filter, "GraphTest.PhonySelfReferenceError");
+  RunTest<GraphTest_DependencyCycle>(filter, "GraphTest.DependencyCycle");
+  RunTest<GraphTest_CycleInEdgesButNotInNodes1>(
+      filter, "GraphTest.CycleInEdgesButNotInNodes1");
+  RunTest<GraphTest_CycleInEdgesButNotInNodes2>(
+      filter, "GraphTest.CycleInEdgesButNotInNodes2");
+  RunTest<GraphTest_CycleInEdgesButNotInNodes3>(
+      filter, "GraphTest.CycleInEdgesButNotInNodes3");
+  RunTest<GraphTest_CycleInEdgesButNotInNodes4>(
+      filter, "GraphTest.CycleInEdgesButNotInNodes4");
+  RunTest<GraphTest_CycleWithLengthZeroFromDepfile>(
+      filter, "GraphTest.CycleWithLengthZeroFromDepfile");
+  RunTest<GraphTest_CycleWithLengthOneFromDepfile>(
+      filter, "GraphTest.CycleWithLengthOneFromDepfile");
+  RunTest<GraphTest_CycleWithLengthOneFromDepfileOneHopAway>(
+      filter, "GraphTest.CycleWithLengthOneFromDepfileOneHopAway");
+  RunTest<GraphTest_DyndepLoadTrivial>(filter, "GraphTest.DyndepLoadTrivial");
+  RunTest<GraphTest_DyndepLoadImplicit>(filter, "GraphTest.DyndepLoadImplicit");
+  RunTest<GraphTest_DyndepLoadMissingFile>(
+      filter, "GraphTest.DyndepLoadMissingFile");
+  RunTest<GraphTest_DyndepLoadMissingEntry>(
+      filter, "GraphTest.DyndepLoadMissingEntry");
+  RunTest<GraphTest_DyndepLoadExtraEntry>(
+      filter, "GraphTest.DyndepLoadExtraEntry");
+  RunTest<GraphTest_DyndepLoadOutputWithMultipleRules1>(
+      filter, "GraphTest.DyndepLoadOutputWithMultipleRules1");
+  RunTest<GraphTest_DyndepLoadOutputWithMultipleRules2>(
+      filter, "GraphTest.DyndepLoadOutputWithMultipleRules2");
+  RunTest<GraphTest_DyndepLoadMultiple>(filter, "GraphTest.DyndepLoadMultiple");
+  RunTest<GraphTest_DyndepFileMissing>(filter, "GraphTest.DyndepFileMissing");
+  RunTest<GraphTest_DyndepFileError>(filter, "GraphTest.DyndepFileError");
+  RunTest<GraphTest_DyndepImplicitInputNewer>(
+      filter, "GraphTest.DyndepImplicitInputNewer");
+  RunTest<GraphTest_DyndepFileReady>(filter, "GraphTest.DyndepFileReady");
+  RunTest<GraphTest_DyndepFileNotClean>(filter, "GraphTest.DyndepFileNotClean");
+  RunTest<GraphTest_DyndepFileNotReady>(filter, "GraphTest.DyndepFileNotReady");
+  RunTest<GraphTest_DyndepFileSecondNotReady>(
+      filter, "GraphTest.DyndepFileSecondNotReady");
+  RunTest<GraphTest_DyndepFileCircular>(filter, "GraphTest.DyndepFileCircular");
+  RunTest<GraphTest_Validation>(filter, "GraphTest.Validation");
+  RunTest<GraphTest_PhonyDepsMtimes>(filter, "GraphTest.PhonyDepsMtimes");
+  RunTest<GraphTest_EdgeQueuePriority>(filter, "GraphTest.EdgeQueuePriority");
+  RunTest(filter, "JSONTest.RegularAscii", JSONTest_RegularAscii);
+  RunTest(filter, "JSONTest.EscapedChars", JSONTest_EscapedChars);
+  RunTest(filter, "JSONTest.ControlChars", JSONTest_ControlChars);
+  RunTest(filter, "JSONTest.UTF8", JSONTest_UTF8);
+  RunTest(filter, "Lexer.ReadVarValue", Lexer_ReadVarValue);
+  RunTest(filter, "Lexer.ReadEvalStringEscapes", Lexer_ReadEvalStringEscapes);
+  RunTest(filter, "Lexer.ReadIdent", Lexer_ReadIdent);
+  RunTest(filter, "Lexer.ReadIdentCurlies", Lexer_ReadIdentCurlies);
+  RunTest(filter, "Lexer.Error", Lexer_Error);
+  RunTest(filter, "Lexer.CommentEOF", Lexer_CommentEOF);
+  RunTest(filter, "Lexer.Tabs", Lexer_Tabs);
+  RunTest<ParserTest_Empty>(filter, "ParserTest.Empty");
+  RunTest<ParserTest_Rules>(filter, "ParserTest.Rules");
+  RunTest<ParserTest_RuleAttributes>(filter, "ParserTest.RuleAttributes");
+  RunTest<ParserTest_IgnoreIndentedComments>(
+      filter, "ParserTest.IgnoreIndentedComments");
+  RunTest<ParserTest_IgnoreIndentedBlankLines>(
+      filter, "ParserTest.IgnoreIndentedBlankLines");
+  RunTest<ParserTest_ResponseFiles>(filter, "ParserTest.ResponseFiles");
+  RunTest<ParserTest_InNewline>(filter, "ParserTest.InNewline");
+  RunTest<ParserTest_Variables>(filter, "ParserTest.Variables");
+  RunTest<ParserTest_VariableScope>(filter, "ParserTest.VariableScope");
+  RunTest<ParserTest_Continuation>(filter, "ParserTest.Continuation");
+  RunTest<ParserTest_Backslash>(filter, "ParserTest.Backslash");
+  RunTest<ParserTest_Comment>(filter, "ParserTest.Comment");
+  RunTest<ParserTest_Dollars>(filter, "ParserTest.Dollars");
+  RunTest<ParserTest_EscapeSpaces>(filter, "ParserTest.EscapeSpaces");
+  RunTest<ParserTest_CanonicalizeFile>(filter, "ParserTest.CanonicalizeFile");
+  RunTest<ParserTest_PathVariables>(filter, "ParserTest.PathVariables");
+  RunTest<ParserTest_CanonicalizePaths>(filter, "ParserTest.CanonicalizePaths");
+  RunTest<ParserTest_DuplicateEdgeWithMultipleOutputsError>(
+      filter, "ParserTest.DuplicateEdgeWithMultipleOutputsError");
+  RunTest<ParserTest_DuplicateEdgeInIncludedFile>(
+      filter, "ParserTest.DuplicateEdgeInIncludedFile");
+  RunTest<ParserTest_PhonySelfReferenceIgnored>(
+      filter, "ParserTest.PhonySelfReferenceIgnored");
+  RunTest<ParserTest_PhonySelfReferenceKept>(
+      filter, "ParserTest.PhonySelfReferenceKept");
+  RunTest<ParserTest_ReservedWords>(filter, "ParserTest.ReservedWords");
+  RunTest<ParserTest_Errors>(filter, "ParserTest.Errors");
+  RunTest<ParserTest_MissingInput>(filter, "ParserTest.MissingInput");
+  RunTest<ParserTest_MultipleOutputs>(filter, "ParserTest.MultipleOutputs");
+  RunTest<ParserTest_MultipleOutputsWithDeps>(
+      filter, "ParserTest.MultipleOutputsWithDeps");
+  RunTest<ParserTest_SubNinja>(filter, "ParserTest.SubNinja");
+  RunTest<ParserTest_MissingSubNinja>(filter, "ParserTest.MissingSubNinja");
+  RunTest<ParserTest_DuplicateRuleInDifferentSubninjas>(
+      filter, "ParserTest.DuplicateRuleInDifferentSubninjas");
+  RunTest<ParserTest_DuplicateRuleInDifferentSubninjasWithInclude>(
+      filter, "ParserTest.DuplicateRuleInDifferentSubninjasWithInclude");
+  RunTest<ParserTest_Include>(filter, "ParserTest.Include");
+  RunTest<ParserTest_BrokenInclude>(filter, "ParserTest.BrokenInclude");
+  RunTest<ParserTest_Implicit>(filter, "ParserTest.Implicit");
+  RunTest<ParserTest_OrderOnly>(filter, "ParserTest.OrderOnly");
+  RunTest<ParserTest_Validations>(filter, "ParserTest.Validations");
+  RunTest<ParserTest_ImplicitOutput>(filter, "ParserTest.ImplicitOutput");
+  RunTest<ParserTest_ImplicitOutputEmpty>(
+      filter, "ParserTest.ImplicitOutputEmpty");
+  RunTest<ParserTest_ImplicitOutputDupeError>(
+      filter, "ParserTest.ImplicitOutputDupeError");
+  RunTest<ParserTest_ImplicitOutputDupesError>(
+      filter, "ParserTest.ImplicitOutputDupesError");
+  RunTest<ParserTest_NoExplicitOutput>(filter, "ParserTest.NoExplicitOutput");
+  RunTest<ParserTest_DefaultDefault>(filter, "ParserTest.DefaultDefault");
+  RunTest<ParserTest_DefaultDefaultCycle>(
+      filter, "ParserTest.DefaultDefaultCycle");
+  RunTest<ParserTest_DefaultStatements>(filter, "ParserTest.DefaultStatements");
+  RunTest<ParserTest_UTF8>(filter, "ParserTest.UTF8");
+  RunTest<ParserTest_CRLF>(filter, "ParserTest.CRLF");
+  RunTest<ParserTest_DyndepNotSpecified>(
+      filter, "ParserTest.DyndepNotSpecified");
+  RunTest<ParserTest_DyndepNotInput>(filter, "ParserTest.DyndepNotInput");
+  RunTest<ParserTest_DyndepExplicitInput>(
+      filter, "ParserTest.DyndepExplicitInput");
+  RunTest<ParserTest_DyndepImplicitInput>(
+      filter, "ParserTest.DyndepImplicitInput");
+  RunTest<ParserTest_DyndepOrderOnlyInput>(
+      filter, "ParserTest.DyndepOrderOnlyInput");
+  RunTest<ParserTest_DyndepRuleInput>(filter, "ParserTest.DyndepRuleInput");
+  RunTest<MissingDependencyScannerTest_EmptyGraph>(
+      filter, "MissingDependencyScannerTest.EmptyGraph");
+  RunTest<MissingDependencyScannerTest_NoMissingDep>(
+      filter, "MissingDependencyScannerTest.NoMissingDep");
+  RunTest<MissingDependencyScannerTest_MissingDepPresent>(
+      filter, "MissingDependencyScannerTest.MissingDepPresent");
+  RunTest<MissingDependencyScannerTest_MissingDepFixedDirect>(
+      filter, "MissingDependencyScannerTest.MissingDepFixedDirect");
+  RunTest<MissingDependencyScannerTest_MissingDepFixedIndirect>(
+      filter, "MissingDependencyScannerTest.MissingDepFixedIndirect");
+  RunTest<MissingDependencyScannerTest_CyclicMissingDep>(
+      filter, "MissingDependencyScannerTest.CyclicMissingDep");
+  RunTest<MissingDependencyScannerTest_CycleInGraph>(
+      filter, "MissingDependencyScannerTest.CycleInGraph");
+  RunTest(filter, "State.Basic", State_Basic);
+  RunTest(
+      filter, "StatusTest.StatusFormatElapsed", StatusTest_StatusFormatElapsed);
+  RunTest(
+      filter, "StatusTest.StatusFormatReplacePlaceholder",
+      StatusTest_StatusFormatReplacePlaceholder);
+  RunTest(
+      filter, "StringPieceUtilTest.SplitStringPiece",
+      StringPieceUtilTest_SplitStringPiece);
+  RunTest(
+      filter, "StringPieceUtilTest.JoinStringPiece",
+      StringPieceUtilTest_JoinStringPiece);
+  RunTest(
+      filter, "StringPieceUtilTest.ToLowerASCII",
+      StringPieceUtilTest_ToLowerASCII);
+  RunTest(
+      filter, "StringPieceUtilTest.EqualsCaseInsensitiveASCII",
+      StringPieceUtilTest_EqualsCaseInsensitiveASCII);
+  RunTest<SubprocessTest_BadCommandStderr>(
+      filter, "SubprocessTest.BadCommandStderr");
+  RunTest<SubprocessTest_NoSuchCommand>(filter, "SubprocessTest.NoSuchCommand");
+  RunTest<SubprocessTest_InterruptChild>(
+      filter, "SubprocessTest.InterruptChild");
+  RunTest<SubprocessTest_InterruptParent>(
+      filter, "SubprocessTest.InterruptParent");
+  RunTest<SubprocessTest_InterruptChildWithSigTerm>(
+      filter, "SubprocessTest.InterruptChildWithSigTerm");
+  RunTest<SubprocessTest_InterruptParentWithSigTerm>(
+      filter, "SubprocessTest.InterruptParentWithSigTerm");
+  RunTest<SubprocessTest_InterruptChildWithSigHup>(
+      filter, "SubprocessTest.InterruptChildWithSigHup");
+  RunTest<SubprocessTest_InterruptParentWithSigHup>(
+      filter, "SubprocessTest.InterruptParentWithSigHup");
+  RunTest<SubprocessTest_Console>(filter, "SubprocessTest.Console");
+  RunTest<SubprocessTest_SetWithSingle>(filter, "SubprocessTest.SetWithSingle");
+  RunTest<SubprocessTest_SetWithMulti>(filter, "SubprocessTest.SetWithMulti");
+  RunTest<SubprocessTest_SetWithLots>(filter, "SubprocessTest.SetWithLots");
+  RunTest<SubprocessTest_ReadStdin>(filter, "SubprocessTest.ReadStdin");
+  RunTest(filter, "CanonicalizePath.PathSamples", CanonicalizePath_PathSamples);
+  RunTest(
+      filter, "CanonicalizePath.TooManyComponents",
+      CanonicalizePath_TooManyComponents);
+  RunTest(filter, "CanonicalizePath.UpDir", CanonicalizePath_UpDir);
+  RunTest(
+      filter, "CanonicalizePath.AbsolutePath", CanonicalizePath_AbsolutePath);
+  RunTest(
+      filter, "CanonicalizePath.NotNullTerminated",
+      CanonicalizePath_NotNullTerminated);
+  RunTest(filter, "PathEscaping.TortureTest", PathEscaping_TortureTest);
+  RunTest(
+      filter, "PathEscaping.SensiblePathsAreNotNeedlesslyEscaped",
+      PathEscaping_SensiblePathsAreNotNeedlesslyEscaped);
+  RunTest(
+      filter, "PathEscaping.SensibleWin32PathsAreNotNeedlesslyEscaped",
+      PathEscaping_SensibleWin32PathsAreNotNeedlesslyEscaped);
+  RunTest(
+      filter, "StripAnsiEscapeCodes.EscapeAtEnd",
+      StripAnsiEscapeCodes_EscapeAtEnd);
+  RunTest(
+      filter, "StripAnsiEscapeCodes.StripColors",
+      StripAnsiEscapeCodes_StripColors);
+  RunTest(filter, "ElideMiddle.NothingToElide", ElideMiddle_NothingToElide);
+  RunTest(filter, "ElideMiddle.ElideInTheMiddle", ElideMiddle_ElideInTheMiddle);
+}

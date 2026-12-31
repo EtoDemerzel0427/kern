@@ -1,0 +1,142 @@
+// Ninja in Kern: src/line_printer.h and src/line_printer.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2013 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Prints lines of text, possibly overprinting previously printed lines
+/// if the terminal supports it.
+export struct LinePrinter {
+  LinePrinter();
+
+  bool is_smart_terminal() const { return smart_terminal_; }
+  void set_smart_terminal(bool smart) { smart_terminal_ = smart; }
+
+  bool supports_color() const { return supports_color_; }
+
+  enum class LineType {
+    FULL,
+    ELIDE
+  };
+  /// Overprints the current line. If type is ELIDE, elides to_print to fit on
+  /// one line.
+  void Print(std::string to_print, LineType type);
+
+  /// Prints a string on a new line, not overprinting previous output.
+  void PrintOnNewLine(const std::string& to_print);
+
+  /// Lock or unlock the console.  Any output sent to the LinePrinter while the
+  /// console is locked will not be printed until it is unlocked.
+  void SetConsoleLocked(bool locked);
+
+ private:
+  /// Whether we can do fancy terminal control codes.
+  bool smart_terminal_ = false;
+
+  /// Whether we can use ISO 6429 (ANSI) color sequences.
+  bool supports_color_ = false;
+
+  /// Whether the caret is at the beginning of a blank line.
+  bool have_blank_line_ = true;
+
+  /// Whether console is locked.
+  bool console_locked_ = false;
+
+  /// Buffered current line while console is locked.
+  std::string line_buffer_;
+
+  /// Buffered line type while console is locked.
+  LineType line_type_ = LineType::FULL;
+
+  /// Buffered console output while console is locked.
+  std::string output_buffer_;
+
+  /// Print the given data to the console, or buffer it if it is locked.
+  void PrintOrBuffer(std::string_view data);
+};
+
+LinePrinter::LinePrinter() {
+  const char* term = getenv(c"TERM");
+  smart_terminal_ = isatty(1) != 0 && term != nullptr &&
+                    std::string_view{term} != "dumb";
+  supports_color_ = smart_terminal_;
+  if (!supports_color_) {
+    const char* clicolor_force = getenv(c"CLICOLOR_FORCE");
+    supports_color_ = clicolor_force != nullptr &&
+                      std::string_view{clicolor_force} != "0";
+  }
+}
+
+void LinePrinter::Print(std::string to_print, LineType type) {
+  if (console_locked_) {
+    line_buffer_ = to_print;
+    line_type_ = type;
+    return;
+  }
+
+  if (smart_terminal_) {
+    std::print("\r");  // Print over previous line, if any.
+  }
+
+  if (smart_terminal_ && type == LineType::ELIDE) {
+    // Limit output to width of the terminal if provided so we don't cause
+    // line-wrapping.
+    winsize size{};
+    if ((ioctl(1, TIOCGWINSZ, &size) == 0) && size.ws_col != 0) {
+      to_print = ElideMiddle(to_print, size_t(size.ws_col));
+    }
+    std::print("{}", to_print);
+    std::print("\x1B[K");  // Clear to end of line.
+    std::stdout.flush();
+
+    have_blank_line_ = false;
+  } else {
+    std::println("{}", to_print);
+    std::stdout.flush();
+  }
+}
+
+void LinePrinter::PrintOrBuffer(std::string_view data) {
+  if (console_locked_) {
+    output_buffer_.append(data);
+  } else {
+    std::print("{}", data);
+    // C++'s Ninja has made its output line-buffered.
+    std::stdout.flush();
+  }
+}
+
+void LinePrinter::PrintOnNewLine(const std::string& to_print) {
+  if (console_locked_ && !line_buffer_.empty()) {
+    output_buffer_.append(line_buffer_);
+    output_buffer_.push_back('\n');
+    line_buffer_.clear();
+  }
+  if (!have_blank_line_) {
+    PrintOrBuffer("\n");
+  }
+  if (!to_print.empty()) {
+    PrintOrBuffer(to_print);
+  }
+  have_blank_line_ = to_print.empty() || to_print.back() == '\n';
+}
+
+void LinePrinter::SetConsoleLocked(bool locked) {
+  if (locked == console_locked_)
+    return;
+
+  if (locked)
+    PrintOnNewLine("");
+
+  console_locked_ = locked;
+
+  if (!locked) {
+    PrintOnNewLine(output_buffer_);
+    if (!line_buffer_.empty()) {
+      Print(line_buffer_, line_type_);
+    }
+    output_buffer_.clear();
+    line_buffer_.clear();
+  }
+}

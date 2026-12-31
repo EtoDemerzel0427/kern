@@ -1,0 +1,783 @@
+// Ninja in Kern: src/dyndep_parser_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2015 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::DyndepFile;
+using ninja::DyndepParser;
+using ninja::State;
+
+struct DyndepParserTest : public Test {
+  void AssertParse(const std::string& input) {
+    DyndepParser parser{&state_, &fs_, &dyndep_file_};
+    std::string err;
+    std::assert(parser.ParseTest(input, &err));
+    AssertEqual("", err);
+  }
+
+  void SetUp() override {
+  tests::AssertParse(&state_,
+"""
+rule touch
+  command = touch $out
+build out otherout: touch
+
+""");
+  }
+
+  State state_;
+  VirtualFileSystem fs_;
+  DyndepFile dyndep_file_;
+};
+
+class DyndepParserTest_Empty : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_Empty::Run() {
+  const std::string_view kInput = "";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:1: expected 'ninja_dyndep_version = ...'\n", err);
+}
+
+class DyndepParserTest_Version1 : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_Version1::Run() {
+  AssertParse(
+"ninja_dyndep_version = 1\n");
+}
+
+class DyndepParserTest_Version1Extra : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_Version1Extra::Run() {
+  AssertParse(
+"ninja_dyndep_version = 1-extra\n");
+}
+
+class DyndepParserTest_Version1_0 : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_Version1_0::Run() {
+  AssertParse(
+"ninja_dyndep_version = 1.0\n");
+}
+
+class DyndepParserTest_Version1_0Extra : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_Version1_0Extra::Run() {
+  AssertParse(
+"ninja_dyndep_version = 1.0-extra\n");
+}
+
+class DyndepParserTest_CommentVersion : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_CommentVersion::Run() {
+  AssertParse(
+"""
+# comment
+ninja_dyndep_version = 1
+
+""");
+}
+
+class DyndepParserTest_BlankLineVersion : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_BlankLineVersion::Run() {
+  AssertParse(
+"""
+
+ninja_dyndep_version = 1
+
+""");
+}
+
+class DyndepParserTest_VersionCRLF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_VersionCRLF::Run() {
+  AssertParse(
+"ninja_dyndep_version = 1\r\n");
+}
+
+class DyndepParserTest_CommentVersionCRLF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_CommentVersionCRLF::Run() {
+  AssertParse(
+"# comment\r\nninja_dyndep_version = 1\r\n");
+}
+
+class DyndepParserTest_BlankLineVersionCRLF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_BlankLineVersionCRLF::Run() {
+  AssertParse(
+"\r\nninja_dyndep_version = 1\r\n");
+}
+
+class DyndepParserTest_VersionUnexpectedEOF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_VersionUnexpectedEOF::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1.0";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:1: unexpected EOF
+ninja_dyndep_version = 1.0
+                          ^ near here
+""", err);
+}
+
+class DyndepParserTest_UnsupportedVersion0 : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_UnsupportedVersion0::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 0\n";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:1: unsupported 'ninja_dyndep_version = 0'
+ninja_dyndep_version = 0
+                        ^ near here
+""", err);
+}
+
+class DyndepParserTest_UnsupportedVersion1_1 : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_UnsupportedVersion1_1::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1.1\n";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:1: unsupported 'ninja_dyndep_version = 1.1'
+ninja_dyndep_version = 1.1
+                          ^ near here
+""", err);
+}
+
+class DyndepParserTest_DuplicateVersion : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_DuplicateVersion::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+ninja_dyndep_version = 1
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:2: unexpected identifier\n", err);
+}
+
+class DyndepParserTest_MissingVersionOtherVar : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_MissingVersionOtherVar::Run() {
+  const std::string_view kInput = "not_ninja_dyndep_version = 1\n";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:1: expected 'ninja_dyndep_version = ...'
+not_ninja_dyndep_version = 1
+                            ^ near here
+""", err);
+}
+
+class DyndepParserTest_MissingVersionBuild : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_MissingVersionBuild::Run() {
+  const std::string_view kInput = "build out: dyndep\n";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:1: expected 'ninja_dyndep_version = ...'\n", err);
+}
+
+class DyndepParserTest_UnexpectedEqual : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_UnexpectedEqual::Run() {
+  const std::string_view kInput = "= 1\n";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:1: unexpected '='\n", err);
+}
+
+class DyndepParserTest_UnexpectedIndent : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_UnexpectedIndent::Run() {
+  const std::string_view kInput = " = 1\n";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:1: unexpected indent\n", err);
+}
+
+class DyndepParserTest_OutDuplicate : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OutDuplicate::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out: dyndep
+build out: dyndep
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:3: multiple statements for 'out'
+build out: dyndep
+         ^ near here
+""", err);
+}
+
+class DyndepParserTest_OutDuplicateThroughOther : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OutDuplicateThroughOther::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out: dyndep
+build otherout: dyndep
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:3: multiple statements for 'otherout'
+build otherout: dyndep
+              ^ near here
+""", err);
+}
+
+class DyndepParserTest_NoOutEOF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_NoOutEOF::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1\nbuild";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: unexpected EOF
+build
+     ^ near here
+""", err);
+}
+
+class DyndepParserTest_NoOutColon : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_NoOutColon::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build :
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: expected path
+build :
+      ^ near here
+""", err);
+}
+
+class DyndepParserTest_OutNoStatement : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OutNoStatement::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build missing: dyndep
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: no build statement exists for 'missing'
+build missing: dyndep
+             ^ near here
+""", err);
+}
+
+class DyndepParserTest_OutEOF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OutEOF::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1\nbuild out";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: unexpected EOF
+build out
+         ^ near here
+""", err);
+}
+
+class DyndepParserTest_OutNoRule : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OutNoRule::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1\nbuild out:";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: expected build command name 'dyndep'
+build out:
+          ^ near here
+""", err);
+}
+
+class DyndepParserTest_OutBadRule : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OutBadRule::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1\nbuild out: touch";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: expected build command name 'dyndep'
+build out: touch
+           ^ near here
+""", err);
+}
+
+class DyndepParserTest_BuildEOF : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_BuildEOF::Run() {
+  const std::string_view kInput = "ninja_dyndep_version = 1\nbuild out: dyndep";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: unexpected EOF
+build out: dyndep
+                 ^ near here
+""", err);
+}
+
+class DyndepParserTest_ExplicitOut : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ExplicitOut::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out exp: dyndep
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: outputs not supported
+build out exp: dyndep
+             ^ near here
+""", err);
+}
+
+class DyndepParserTest_ExplicitIn : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ExplicitIn::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out: dyndep exp
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: inputs not supported
+build out: dyndep exp
+                     ^ near here
+""", err);
+}
+
+class DyndepParserTest_OrderOnlyIn : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OrderOnlyIn::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out: dyndep ||
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:2: order-only inputs not supported
+build out: dyndep ||
+                  ^ near here
+""", err);
+}
+
+class DyndepParserTest_BadBinding : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_BadBinding::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out: dyndep
+  not_restat = 1
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("""
+input:3: binding is not 'restat'
+  not_restat = 1
+                ^ near here
+""", err);
+}
+
+class DyndepParserTest_RestatTwice : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_RestatTwice::Run() {
+  const std::string_view kInput = """
+ninja_dyndep_version = 1
+build out: dyndep
+  restat = 1
+  restat = 1
+
+""";
+  DyndepParser parser{&state_, &fs_, &dyndep_file_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:4: unexpected indent\n", err);
+}
+
+class DyndepParserTest_NoImplicit : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_NoImplicit::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out: dyndep
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(0, i->second.implicit_outputs_.size());
+  AssertEqual(0, i->second.implicit_inputs_.size());
+}
+
+class DyndepParserTest_EmptyImplicit : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_EmptyImplicit::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out | : dyndep |
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(0, i->second.implicit_outputs_.size());
+  AssertEqual(0, i->second.implicit_inputs_.size());
+}
+
+class DyndepParserTest_ImplicitIn : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ImplicitIn::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out: dyndep | impin
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(0, i->second.implicit_outputs_.size());
+  AssertEqual(1, i->second.implicit_inputs_.size());
+  AssertEqual("impin", i->second.implicit_inputs_[0]->path());
+}
+
+class DyndepParserTest_ImplicitIns : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ImplicitIns::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out: dyndep | impin1 impin2
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(0, i->second.implicit_outputs_.size());
+  AssertEqual(2, i->second.implicit_inputs_.size());
+  AssertEqual("impin1", i->second.implicit_inputs_[0]->path());
+  AssertEqual("impin2", i->second.implicit_inputs_[1]->path());
+}
+
+class DyndepParserTest_ImplicitOut : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ImplicitOut::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out | impout: dyndep
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(1, i->second.implicit_outputs_.size());
+  AssertEqual("impout", i->second.implicit_outputs_[0]->path());
+  AssertEqual(0, i->second.implicit_inputs_.size());
+}
+
+class DyndepParserTest_ImplicitOuts : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ImplicitOuts::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out | impout1 impout2 : dyndep
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(2, i->second.implicit_outputs_.size());
+  AssertEqual("impout1", i->second.implicit_outputs_[0]->path());
+  AssertEqual("impout2", i->second.implicit_outputs_[1]->path());
+  AssertEqual(0, i->second.implicit_inputs_.size());
+}
+
+class DyndepParserTest_ImplicitInsAndOuts : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_ImplicitInsAndOuts::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out | impout1 impout2: dyndep | impin1 impin2
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(2, i->second.implicit_outputs_.size());
+  AssertEqual("impout1", i->second.implicit_outputs_[0]->path());
+  AssertEqual("impout2", i->second.implicit_outputs_[1]->path());
+  AssertEqual(2, i->second.implicit_inputs_.size());
+  AssertEqual("impin1", i->second.implicit_inputs_[0]->path());
+  AssertEqual("impin2", i->second.implicit_inputs_[1]->path());
+}
+
+class DyndepParserTest_Restat : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_Restat::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out: dyndep
+  restat = 1
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(true, i->second.restat_);
+  AssertEqual(0, i->second.implicit_outputs_.size());
+  AssertEqual(0, i->second.implicit_inputs_.size());
+}
+
+class DyndepParserTest_OtherOutput : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_OtherOutput::Run() {
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build otherout: dyndep
+
+""");
+
+  AssertEqual(1, dyndep_file_.size());
+  DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+  AssertNotEqual(i, dyndep_file_.end());
+  AssertEqual(false, i->second.restat_);
+  AssertEqual(0, i->second.implicit_outputs_.size());
+  AssertEqual(0, i->second.implicit_inputs_.size());
+}
+
+class DyndepParserTest_MultipleEdges : public DyndepParserTest {
+ public:
+  void Run();
+};
+
+void DyndepParserTest_MultipleEdges::Run() {
+  tests::AssertParse(&state_,
+"build out2: touch\n");
+  AssertEqual(2, state_.edges_.size());
+  AssertEqual(1, state_.edges_[1]->outputs_.size());
+  AssertEqual("out2", state_.edges_[1]->outputs_[0]->path());
+  AssertEqual(0, state_.edges_[0]->inputs_.size());
+
+  AssertParse(
+"""
+ninja_dyndep_version = 1
+build out: dyndep
+build out2: dyndep
+  restat = 1
+
+""");
+
+  AssertEqual(2, dyndep_file_.size());
+  {
+    DyndepFile::iterator i = dyndep_file_.find(state_.edges_[0]);
+    AssertNotEqual(i, dyndep_file_.end());
+    AssertEqual(false, i->second.restat_);
+    AssertEqual(0, i->second.implicit_outputs_.size());
+    AssertEqual(0, i->second.implicit_inputs_.size());
+  }
+  {
+    DyndepFile::iterator i = dyndep_file_.find(state_.edges_[1]);
+    AssertNotEqual(i, dyndep_file_.end());
+    AssertEqual(true, i->second.restat_);
+    AssertEqual(0, i->second.implicit_outputs_.size());
+    AssertEqual(0, i->second.implicit_inputs_.size());
+  }
+}

@@ -1,0 +1,40 @@
+// Ninja in Kern: src/edit_distance_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::EditDistance;
+
+void EditDistanceTest_TestEmpty() {
+  AssertEqual(5, EditDistance("", "ninja"));
+  AssertEqual(5, EditDistance("ninja", ""));
+  AssertEqual(0, EditDistance("", ""));
+}
+
+void EditDistanceTest_TestMaxDistance() {
+  const bool allow_replacements = true;
+  for (int32_t max_distance = 1; max_distance < 7; ++max_distance) {
+    AssertEqual(max_distance + 1,
+                EditDistance("abcdefghijklmnop", "ponmlkjihgfedcba",
+                             allow_replacements, max_distance));
+  }
+}
+
+void EditDistanceTest_TestAllowReplacements() {
+  bool allow_replacements = true;
+  AssertEqual(1, EditDistance("ninja", "njnja", allow_replacements));
+  AssertEqual(1, EditDistance("njnja", "ninja", allow_replacements));
+
+  allow_replacements = false;
+  AssertEqual(2, EditDistance("ninja", "njnja", allow_replacements));
+  AssertEqual(2, EditDistance("njnja", "ninja", allow_replacements));
+}
+
+void EditDistanceTest_TestBasics() {
+  AssertEqual(0, EditDistance("browser_tests", "browser_tests"));
+  AssertEqual(1, EditDistance("browser_test", "browser_tests"));
+  AssertEqual(1, EditDistance("browser_tests", "browser_test"));
+}

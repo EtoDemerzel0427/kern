@@ -1,0 +1,398 @@
+// Ninja in Kern: src/lexer.h and src/lexer.in.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+// The original has its tables made by re2c from the rules that are in the
+// comments here. re2c writes "goto", so the port has the same rules by hand.
+
+/// varname = [a-zA-Z0-9_.-]+;  simple_varname has no '.'.
+bool IsVarnameChar(char c) {
+  return islatinalpha(c) || (c >= '0' && c <= '9') || c == '_' ||
+         c == '.' || c == '-';
+}
+
+export struct Lexer {
+  Lexer() {}
+  /// Helper ctor useful for tests.
+  Lexer(std::string_view input);
+
+  enum class Token {
+    ERROR,
+    BUILD,
+    COLON,
+    DEFAULT,
+    EQUALS,
+    IDENT,
+    INCLUDE,
+    INDENT,
+    NEWLINE,
+    PIPE,
+    PIPE2,
+    PIPEAT,
+    POOL,
+    RULE,
+    SUBNINJA,
+    TEOF,
+  };
+
+  /// Return a human-readable form of a token, used in error messages.
+  static std::string_view TokenName(Token t);
+
+  /// Return a human-readable token hint, used in error messages.
+  static std::string_view TokenErrorHint(Token expected);
+
+  /// If the last token read was an ERROR token, provide more info
+  /// or the empty string.
+  std::string DescribeLastError();
+
+  /// Start parsing some input.
+  void Start(StringPiece filename, StringPiece input);
+
+  /// Read a Token from the Token enum.
+  Token ReadToken();
+
+  /// Rewind to the last read Token.
+  void UnreadToken();
+
+  /// If the next token is \a token, read it and return true.
+  bool PeekToken(Token token);
+
+  /// Read a simple identifier (a rule or variable name).
+  /// Returns false if a name can't be read.
+  bool ReadIdent(std::string* out);
+
+  /// Read a path (complete with $escapes).
+  /// Returns false only on error, returned path may be empty if a delimiter
+  /// (space, newline) is hit.
+  bool ReadPath(EvalString* path, std::string* err) {
+    return ReadEvalString(path, true, err);
+  }
+
+  /// Read the value side of a var = value line (complete with $escapes).
+  /// Returns false only on error.
+  bool ReadVarValue(EvalString* value, std::string* err) {
+    return ReadEvalString(value, false, err);
+  }
+
+  /// Construct an error message with context.
+  bool Error(const std::string& message, std::string* err);
+
+private:
+  const char* end() const { return input_.str_ + input_.len_; }
+
+  /// The character at |p|, or NUL at the end of the input.
+  char At(const char* p) const { return p < end() ? *p : '\0'; }
+
+  /// The first character from |p| on that is not a space.
+  const char* SkipSpaces(const char* p) const {
+    while (At(p) == ' ')
+      ++p;
+    return p;
+  }
+
+  /// The end of the line break at |p|, "\n" or "\r\n"; |p| if there is none.
+  const char* SkipNewline(const char* p) const {
+    if (At(p) == '\n')
+      return p + 1;
+    if (At(p) == '\r' && At(p + 1) == '\n')
+      return p + 2;
+    return p;
+  }
+
+  /// The end of the name at |p|; |p| if there is none.
+  const char* SkipVarname(const char* p, bool simple = false) const {
+    while (IsVarnameChar(At(p)) && !(simple && *p == '.'))
+      ++p;
+    return p;
+  }
+
+  /// Skip past whitespace (called after each read token/ident/etc.).
+  void EatWhitespace();
+
+  /// Read a $-escaped string.
+  bool ReadEvalString(EvalString* eval, bool path, std::string* err);
+
+  StringPiece filename_;
+  StringPiece input_;
+  const char* ofs_ = nullptr;
+  const char* last_token_ = nullptr;
+};
+
+bool Lexer::Error(const std::string& message, std::string* err) {
+  // Compute line/column.
+  int32_t line = 1;
+  const char* line_start = input_.str_;
+  for (const char* p = input_.str_; p < last_token_; ++p) {
+    if (*p == '\n') {
+      ++line;
+      line_start = p + 1;
+    }
+  }
+  int32_t col = last_token_ != nullptr ? int32_t(last_token_ - line_start) : 0;
+
+  *err = std::format("{}:{}: {}\n", filename_.view(), line, message);
+
+  // Add some context to the message.
+  const int32_t kTruncateColumn = 72;
+  if (col > 0 && col < kTruncateColumn) {
+    const std::string_view rest{line_start, size_t(end() - line_start)};
+    size_t len = rest.find_first_of("\n\0").value_or(rest.size());
+    const bool truncated = len >= size_t(kTruncateColumn);
+    if (truncated)
+      len = size_t(kTruncateColumn);
+    *err += rest.substr(0, len);
+    if (truncated)
+      *err += "...";
+    *err += "\n";
+    *err += std::string{size_t(col), ' '};
+    *err += "^ near here";
+  }
+
+  return false;
+}
+
+Lexer::Lexer(std::string_view input) {
+  Start("input", input);
+}
+
+void Lexer::Start(StringPiece filename, StringPiece input) {
+  filename_ = filename;
+  input_ = input;
+  ofs_ = input_.str_;
+  last_token_ = nullptr;
+}
+
+std::string_view Lexer::TokenName(Token t) {
+  switch (t) {
+  case Token::ERROR: return "lexing error";
+  case Token::BUILD: return "'build'";
+  case Token::COLON: return "':'";
+  case Token::DEFAULT: return "'default'";
+  case Token::EQUALS: return "'='";
+  case Token::IDENT: return "identifier";
+  case Token::INCLUDE: return "'include'";
+  case Token::INDENT: return "indent";
+  case Token::NEWLINE: return "newline";
+  case Token::PIPE2: return "'||'";
+  case Token::PIPE: return "'|'";
+  case Token::PIPEAT: return "'|@'";
+  case Token::POOL: return "'pool'";
+  case Token::RULE: return "'rule'";
+  case Token::SUBNINJA: return "'subninja'";
+  case Token::TEOF: return "eof";
+  }
+  std::panic(c"not reached");
+}
+
+std::string_view Lexer::TokenErrorHint(Token expected) {
+  switch (expected) {
+  case Token::COLON:
+    return " ($ also escapes ':')";
+  default:
+    return "";
+  }
+}
+
+std::string Lexer::DescribeLastError() {
+  if (last_token_ != nullptr) {
+    switch (last_token_[0]) {
+    case '\t':
+      return "tabs are not allowed, use spaces";
+    }
+  }
+  return "lexing error";
+}
+
+void Lexer::UnreadToken() {
+  ofs_ = last_token_;
+}
+
+Lexer::Token Lexer::ReadToken() {
+  const char* p = ofs_;
+  const char* start = p;
+  Token token = Token::ERROR;
+  for (;;) {
+    start = p;
+    // [ ]*"#"[^\000\n]*"\n" { continue; }
+    // [ ]*"\r\n"            { token = NEWLINE;  break; }
+    // [ ]*"\n"              { token = NEWLINE;  break; }
+    // [ ]+                  { token = INDENT;   break; }
+    const char* after = SkipSpaces(p);
+    if (At(after) == '#') {
+      const char* q = after;
+      while (q < end() && *q != '\n' && *q != '\0')
+        ++q;
+      if (At(q) == '\n') {
+        p = q + 1;
+        continue;
+      }
+    }
+    if (const char* q = SkipNewline(after); q != after) {
+      p = q;
+      token = Token::NEWLINE;
+      break;
+    }
+    if (after != p) {
+      p = after;
+      token = Token::INDENT;
+      break;
+    }
+
+    // varname, and the names that are keywords
+    if (const char* q = SkipVarname(p); q != p) {
+      const std::string_view name{p, size_t(q - p)};
+      p = q;
+      token = name == "build"      ? Token::BUILD
+              : name == "pool"     ? Token::POOL
+              : name == "rule"     ? Token::RULE
+              : name == "default"  ? Token::DEFAULT
+              : name == "include"  ? Token::INCLUDE
+              : name == "subninja" ? Token::SUBNINJA
+                                   : Token::IDENT;
+      break;
+    }
+
+    switch (At(p)) {
+    case '=': token = Token::EQUALS; break;
+    case ':': token = Token::COLON; break;
+    case '\0': token = Token::TEOF; break;
+    case '|':
+      if (At(p + 1) == '@') {
+        ++p;
+        token = Token::PIPEAT;
+      } else if (At(p + 1) == '|') {
+        ++p;
+        token = Token::PIPE2;
+      } else {
+        token = Token::PIPE;
+      }
+      break;
+    default: token = Token::ERROR; break;
+    }
+    ++p;
+    break;
+  }
+
+  last_token_ = start;
+  ofs_ = p;
+  if (token != Token::NEWLINE && token != Token::TEOF)
+    EatWhitespace();
+  return token;
+}
+
+bool Lexer::PeekToken(Token token) {
+  Token t = ReadToken();
+  if (t == token)
+    return true;
+  UnreadToken();
+  return false;
+}
+
+void Lexer::EatWhitespace() {
+  // [ ]+    { continue; }
+  // "$\r\n" { continue; }
+  // "$\n"   { continue; }
+  // nul     { break; }
+  // [^]     { break; }
+  for (;;) {
+    ofs_ = SkipSpaces(ofs_);
+    if (At(ofs_) != '$')
+      break;
+    const char* after = SkipNewline(ofs_ + 1);
+    if (after == ofs_ + 1)
+      break;
+    ofs_ = after;
+  }
+}
+
+bool Lexer::ReadIdent(std::string* out) {
+  last_token_ = ofs_;
+  const char* p = SkipVarname(ofs_);
+  if (p == ofs_)
+    return false;
+  out->assign(std::string_view{ofs_, size_t(p - ofs_)});
+  ofs_ = p;
+  EatWhitespace();
+  return true;
+}
+
+bool Lexer::ReadEvalString(EvalString* eval, bool path, std::string* err) {
+  const char* p = ofs_;
+  const char* start = p;
+  for (;;) {
+    start = p;
+    switch (At(p)) {
+    case '\0':
+      last_token_ = start;
+      return Error("unexpected EOF", err);
+    case '\r':
+      // "\r\n"
+      if (At(p + 1) != '\n') {
+        last_token_ = start;
+        return Error(DescribeLastError(), err);
+      }
+      if (!path)
+        p += 2;
+      break;
+    case ' ':
+    case ':':
+    case '|':
+    case '\n':
+      if (path)
+        break;
+      ++p;
+      if (*start == '\n')
+        break;
+      eval->AddText(StringPiece(start, 1));
+      continue;
+    case '$': {
+      ++p;
+      const char c = At(p);
+      if (c == '$' || c == ' ' || c == ':') {
+        eval->AddText(StringPiece(p, 1));
+        ++p;
+        continue;
+      }
+      // "$\r\n"[ ]* and "$\n"[ ]*
+      if (const char* after = SkipNewline(p); after != p) {
+        p = SkipSpaces(after);
+        continue;
+      }
+      // "${"varname"}"
+      if (c == '{') {
+        const char* after = SkipVarname(p + 1);
+        if (after != p + 1 && At(after) == '}') {
+          eval->AddSpecial(StringPiece(p + 1, size_t(after - (p + 1))));
+          p = after + 1;
+          continue;
+        }
+      }
+      // "$"simple_varname
+      if (const char* after = SkipVarname(p, true); after != p) {
+        eval->AddSpecial(StringPiece(p, size_t(after - p)));
+        p = after;
+        continue;
+      }
+      last_token_ = start;
+      return Error("bad $-escape (literal $ must be written as $$)", err);
+    }
+    default: {
+      // [^$ :\r\n|\000]+
+      const std::string_view rest{p, size_t(end() - p)};
+      p += rest.find_first_of("$ :\r\n|\0").value_or(rest.size());
+      eval->AddText(StringPiece(start, size_t(p - start)));
+      continue;
+    }
+    }
+    break;
+  }
+  last_token_ = start;
+  ofs_ = p;
+  if (path)
+    EatWhitespace();
+  // Non-path strings end in newlines, so there's no whitespace to eat.
+  return true;
+}

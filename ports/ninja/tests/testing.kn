@@ -1,0 +1,327 @@
+// Ninja in Kern: src/test.h, src/test.cc and what the tests use of googletest.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::BuildLog;
+using ninja::DiskInterface;
+using ninja::Edge;
+using ninja::ErrorText;
+using ninja::Fatal;
+using ninja::FileReader;
+using ninja::LastError;
+using ninja::ManifestParser;
+using ninja::ManifestParserOptions;
+using ninja::Node;
+using ninja::State;
+using ninja::TimeStamp;
+using ninja::chdir;
+using ninja::getenv;
+using ninja::unlink;
+
+extern "C" char* mkdtemp(char* name_template);
+extern "C" int32_t system(const char* command);
+
+/// The base of the classes that hold what several tests share.
+class Test {
+ public:
+  virtual ~Test() {}
+  virtual void SetUp() {}
+  virtual void TearDown() {}
+};
+
+/// Whether a test of that name is to run.
+bool IsWanted(std::span<const std::string_view> filter,
+              std::string_view name) {
+  return filter.empty() ||
+         std::any_of(filter, [&](std::string_view text) {
+           return name.contains(text);
+         });
+}
+
+template <typename T>
+void RunTest(std::span<const std::string_view> filter, std::string_view name) {
+  if (!IsWanted(filter, name)) return;
+  {
+    T test;
+    test.SetUp();
+    test.Run();
+    test.TearDown();
+  }
+  std::println("{}", name);
+}
+
+using TestFunction = void (*)();
+
+void RunTest(std::span<const std::string_view> filter, std::string_view name,
+             TestFunction test) {
+  if (!IsWanted(filter, name)) return;
+  test();
+  std::println("{}", name);
+}
+
+[[noreturn]] void Fail(const std::string& what, std::source_location at) {
+  std::stdout.flush();
+  std::panic(what.c_str(), at);
+}
+
+/// Numbers are equal when their values are, whatever their types.
+template <typename A, typename B>
+void AssertEqual(const A& a, const B& b,
+                 std::source_location at = std::source_location::current()) {
+  bool equal = false;
+  if constexpr (std::integral<A> && std::integral<B>) {
+    equal = int64_t(a) == int64_t(b);
+  } else {
+    equal = a == b;
+  }
+  if (equal) return;
+  if constexpr (std::is_pointer_v<A> || std::is_pointer_v<B>) {
+    Fail("not the same pointer", at);
+  } else if constexpr (std::formattable<A> && std::formattable<B>) {
+    Fail(std::format("{} is not {}", a, b), at);
+  } else {
+    Fail("not equal", at);
+  }
+}
+
+template <typename A, typename B>
+void AssertNotEqual(const A& a, const B& b,
+                    std::source_location at = std::source_location::current()) {
+  if constexpr (std::integral<A> && std::integral<B>) {
+    if (int64_t(a) != int64_t(b)) return;
+  } else {
+    if (a != b) return;
+  }
+  Fail("equal", at);
+}
+
+template <std::integral A, std::integral B>
+void AssertGreater(A a, B b,
+                   std::source_location at = std::source_location::current()) {
+  if (int64_t(a) <= int64_t(b)) Fail(std::format("{} <= {}", a, b), at);
+}
+
+template <std::integral A, std::integral B>
+void AssertLess(A a, B b,
+                std::source_location at = std::source_location::current()) {
+  AssertGreater(b, a, at);
+}
+
+template <std::integral A, std::integral B>
+void AssertAtLeast(A a, B b,
+                   std::source_location at = std::source_location::current()) {
+  if (int64_t(a) < int64_t(b)) Fail(std::format("{} < {}", a, b), at);
+}
+
+/// A base test fixture that includes a State object with a
+/// builtin "cat" rule.
+class StateTestWithBuiltinRules : public Test {
+ public:
+  StateTestWithBuiltinRules() { AddCatRule(&state_); }
+
+  /// Add a "cat" rule to \a state.  Used by some tests; it's
+  /// otherwise done by the ctor to state_.
+  void AddCatRule(State* state) {
+    AssertParse(state, "rule cat\n  command = cat $in > $out\n");
+  }
+
+  /// Short way to get a Node by its path from state_.
+  Node* GetNode(const std::string& path) {
+    std::assert(!path.contains('/') && !path.contains('\\'));
+    return state_.GetNode(path, 0);
+  }
+
+  State state_;
+};
+
+void AssertParse(State* state, const std::string& input,
+                 ManifestParserOptions opts = ManifestParserOptions{}) {
+  ManifestParser parser{state, nullptr, opts};
+  std::string err;
+  const bool parsed = parser.ParseTest(input, &err);
+  AssertEqual("", err);
+  std::assert(parsed);
+  VerifyGraph(*state);
+}
+
+void AssertHash(std::string_view expected, uint64_t actual) {
+  std::assert(BuildLog::LogEntry::HashCommand(expected) == actual);
+}
+
+void VerifyGraph(const State& state) {
+  for (Edge* e : state.edges_) {
+    // All edges need at least one output.
+    std::assert(!e->outputs_.empty());
+    // Check that the edge's inputs have the edge as out-edge.
+    for (Node* in_node : e->inputs_)
+      std::assert(std::contains(in_node->out_edges(), e));
+    // Check that the edge's outputs have the edge as in-edge.
+    for (Node* out_node : e->outputs_)
+      std::assert(out_node->in_edge() == e);
+  }
+
+  // The union of all in- and out-edges of each nodes should be exactly edges_.
+  std::unordered_set<const Edge*> node_edge_set;
+  for (const auto& [path, n] : state.paths_) {
+    if (n->in_edge() != nullptr)
+      node_edge_set.insert(n->in_edge());
+    for (const Edge* e : n->out_edges())
+      node_edge_set.insert(e);
+  }
+  for (const Edge* e : state.edges_)
+    std::assert(node_edge_set.contains(e));
+  AssertEqual(node_edge_set.size(), state.edges_.size());
+}
+
+/// An implementation of DiskInterface that uses an in-memory representation
+/// of disk state.  It also logs file accesses and directory creations
+/// so it can be used by tests to verify disk access patterns.
+struct VirtualFileSystem : public DiskInterface {
+  VirtualFileSystem() {}
+
+  /// "Create" a file with contents.
+  void Create(const std::string& path, const std::string& contents) {
+    Entry& entry = files_[path];
+    entry.mtime = now_;
+    entry.contents = contents;
+    files_created_.insert(path);
+  }
+
+  /// Tick "time" forwards; subsequent file operations will be newer than
+  /// previous ones.
+  int32_t Tick() {
+    return ++now_;
+  }
+
+  // DiskInterface
+  TimeStamp Stat(const std::string& path, std::string* err) const override {
+    if (const auto i = files_.find(path); i != files_.end()) {
+      *err = i->second.stat_error;
+      return TimeStamp(i->second.mtime);
+    }
+    return 0;
+  }
+
+  bool WriteFile(const std::string& path,
+                 const std::string& contents) override {
+    Create(path, contents);
+    return true;
+  }
+
+  bool MakeDir(const std::string& path) override {
+    directories_made_.push_back(path);
+    return true;  // success
+  }
+
+  FileReader::Status ReadFile(const std::string& path, std::string* contents,
+                              std::string* err) override {
+    files_read_.push_back(path);
+    if (const auto i = files_.find(path); i != files_.end()) {
+      *contents = i->second.contents;
+      return FileReader::Status::Okay;
+    }
+    *err = ErrorText(ninja::ENOENT);
+    return FileReader::Status::NotFound;
+  }
+
+  int32_t RemoveFile(const std::string& path) override {
+    if (std::contains(directories_made_, path))
+      return -1;
+    if (files_.erase(path) == 0)
+      return 1;
+    files_removed_.insert(path);
+    return 0;
+  }
+
+  /// An entry for a single in-memory file.
+  struct Entry {
+    int32_t mtime = 0;
+    std::string stat_error;  // If mtime is -1.
+    std::string contents;
+  };
+
+  std::vector<std::string> directories_made_;
+  std::vector<std::string> files_read_;
+  using FileMap = std::flat_map<std::string, Entry>;
+  FileMap files_;
+  std::flat_set<std::string> files_removed_;
+  std::flat_set<std::string> files_created_;
+
+  /// A simple fake timestamp for file operations.
+  int32_t now_ = 1;
+};
+
+struct ScopedTempDir {
+  /// Create a temporary directory and chdir into it.
+  void CreateAndEnter(const std::string& name) {
+    // First change into the system temp dir and save it for cleanup.
+    const char* tempdir = getenv(c"TMPDIR");
+    start_dir_ = std::string_view{tempdir != nullptr ? tempdir : c"/tmp"};
+    if (chdir(start_dir_.c_str()) < 0)
+      Fatal("chdir: {}", ErrorText(LastError()));
+
+    // Create a temporary subdirectory of that.
+    std::string name_template = name + "-XXXXXX";
+    if (mkdtemp(name_template.data()) == nullptr)
+      Fatal("mkdtemp: {}", ErrorText(LastError()));
+    temp_dir_name_ = name_template;
+
+    // chdir into the new temporary directory.
+    if (chdir(temp_dir_name_.c_str()) < 0)
+      Fatal("chdir: {}", ErrorText(LastError()));
+  }
+
+  /// Clean up the temporary directory.
+  void Cleanup() {
+    if (temp_dir_name_.empty())
+      return;  // Something went wrong earlier.
+
+    // Move out of the directory we're about to clobber.
+    if (chdir(start_dir_.c_str()) < 0)
+      Fatal("chdir: {}", ErrorText(LastError()));
+
+    const std::string command = "rm -rf " + temp_dir_name_;
+    if (system(command.c_str()) < 0)
+      Fatal("system: {}", ErrorText(LastError()));
+
+    temp_dir_name_.clear();
+  }
+
+  /// The temp directory containing our dir.
+  std::string start_dir_;
+  /// The subdirectory name for our dir, or empty if it hasn't been set up.
+  std::string temp_dir_name_;
+};
+
+/// A class that records a file path and ensures that it is removed
+/// on destruction. This ensures that tests do not keep stale files in the
+/// current directory where they run, even in case of assertion failure.
+struct ScopedFilePath {
+  /// Constructor just records the file path.
+  ScopedFilePath(const std::string& path) : path_(path) {}
+  ScopedFilePath(const ScopedFilePath&) = delete;
+  ScopedFilePath& operator=(const ScopedFilePath&) = delete;
+
+  ~ScopedFilePath() { unlink(path_.c_str()); }
+
+  const char* c_str() const { return path_.c_str(); }
+  const std::string& path() const { return path_; }
+
+ private:
+  std::string path_;
+};
+
+void WriteText(std::string_view path, std::string_view text) {
+  std::write_file(path, text).value();
+}
+
+int64_t FileSize(std::string_view path) {
+  return int64_t(std::read_file(path).value().size());
+}
+
+/// Nothing happens when there is no such file.
+void Unlink(std::string_view path) { unlink(std::string{path}.c_str()); }

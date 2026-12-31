@@ -1,0 +1,264 @@
+// Ninja in Kern: src/util_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::CanonicalizePath;
+using ninja::ElideMiddle;
+using ninja::GetShellEscapedString;
+using ninja::GetWin32EscapedString;
+using ninja::StripAnsiEscapeCodes;
+
+void CanonicalizePath(std::string* path) {
+  uint64_t unused{};
+  ninja::CanonicalizePath(path, &unused);
+}
+
+void CanonicalizePath_PathSamples() {
+  std::string path;
+
+  CanonicalizePath(&path);
+  AssertEqual("", path);
+
+  path = "foo.h";
+  CanonicalizePath(&path);
+  AssertEqual("foo.h", path);
+
+  path = "./foo.h";
+  CanonicalizePath(&path);
+  AssertEqual("foo.h", path);
+
+  path = "./foo/./bar.h";
+  CanonicalizePath(&path);
+  AssertEqual("foo/bar.h", path);
+
+  path = "./x/foo/../bar.h";
+  CanonicalizePath(&path);
+  AssertEqual("x/bar.h", path);
+
+  path = "./x/foo/../../bar.h";
+  CanonicalizePath(&path);
+  AssertEqual("bar.h", path);
+
+  path = "foo//bar";
+  CanonicalizePath(&path);
+  AssertEqual("foo/bar", path);
+
+  path = "foo//.//..///bar";
+  CanonicalizePath(&path);
+  AssertEqual("bar", path);
+
+  path = "./x/../foo/../../bar.h";
+  CanonicalizePath(&path);
+  AssertEqual("../bar.h", path);
+
+  path = "foo/./.";
+  CanonicalizePath(&path);
+  AssertEqual("foo", path);
+
+  path = "foo/bar/..";
+  CanonicalizePath(&path);
+  AssertEqual("foo", path);
+
+  path = "foo/.hidden_bar";
+  CanonicalizePath(&path);
+  AssertEqual("foo/.hidden_bar", path);
+
+  path = "/foo";
+  CanonicalizePath(&path);
+  AssertEqual("/foo", path);
+
+  path = "//foo";
+  CanonicalizePath(&path);
+  AssertEqual("/foo", path);
+
+  path = "..";
+  CanonicalizePath(&path);
+  AssertEqual("..", path);
+
+  path = "../";
+  CanonicalizePath(&path);
+  AssertEqual("..", path);
+
+  path = "../foo";
+  CanonicalizePath(&path);
+  AssertEqual("../foo", path);
+
+  path = "../foo/";
+  CanonicalizePath(&path);
+  AssertEqual("../foo", path);
+
+  path = "../..";
+  CanonicalizePath(&path);
+  AssertEqual("../..", path);
+
+  path = "../../";
+  CanonicalizePath(&path);
+  AssertEqual("../..", path);
+
+  path = "./../";
+  CanonicalizePath(&path);
+  AssertEqual("..", path);
+
+  path = "/..";
+  CanonicalizePath(&path);
+  AssertEqual("/..", path);
+
+  path = "/../";
+  CanonicalizePath(&path);
+  AssertEqual("/..", path);
+
+  path = "/../..";
+  CanonicalizePath(&path);
+  AssertEqual("/../..", path);
+
+  path = "/../../";
+  CanonicalizePath(&path);
+  AssertEqual("/../..", path);
+
+  path = "/";
+  CanonicalizePath(&path);
+  AssertEqual("/", path);
+
+  path = "/foo/..";
+  CanonicalizePath(&path);
+  AssertEqual("/", path);
+
+  path = ".";
+  CanonicalizePath(&path);
+  AssertEqual(".", path);
+
+  path = "./.";
+  CanonicalizePath(&path);
+  AssertEqual(".", path);
+
+  path = "foo/..";
+  CanonicalizePath(&path);
+  AssertEqual(".", path);
+
+  path = "foo/.._bar";
+  CanonicalizePath(&path);
+  AssertEqual("foo/.._bar", path);
+}
+
+void CanonicalizePath_TooManyComponents() {
+  std::string path;
+  uint64_t slash_bits{};
+
+  // More than 60 components is now completely ok.
+  path =
+      "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/x/y.h";
+  AssertEqual(218, std::count(path, '/'));
+  CanonicalizePath(&path, &slash_bits);
+  AssertEqual(slash_bits, 0x0);
+}
+
+void CanonicalizePath_UpDir() {
+  std::string path;
+  std::string err;
+  path = "../../foo/bar.h";
+  CanonicalizePath(&path);
+  AssertEqual("../../foo/bar.h", path);
+
+  path = "test/../../foo/bar.h";
+  CanonicalizePath(&path);
+  AssertEqual("../foo/bar.h", path);
+}
+
+void CanonicalizePath_AbsolutePath() {
+  std::string path = "/usr/include/stdio.h";
+  std::string err;
+  CanonicalizePath(&path);
+  AssertEqual("/usr/include/stdio.h", path);
+}
+
+void CanonicalizePath_NotNullTerminated() {
+  std::string path;
+  size_t len{};
+  uint64_t unused{};
+
+  path = "foo/. bar/.";
+  len = 5;  // Canonicalize only the part before the space.
+  CanonicalizePath(path.data(), &len, &unused);
+  AssertEqual(3, len);
+  AssertEqual("foo/. bar/.", std::string(path));
+
+  // Verify that foo/..file gets canonicalized to 'file' without
+  // touching the rest of the string.
+  path = "foo/../file bar/.";
+  len = 11;
+  CanonicalizePath(path.data(), &len, &unused);
+  AssertEqual(4, len);
+  AssertEqual("file../file bar/.", std::string(path));
+}
+
+void PathEscaping_TortureTest() {
+  std::string result;
+
+  GetWin32EscapedString("foo bar\\\"'$@d!st!c'\\path'\\", &result);
+  AssertEqual("\"foo bar\\\\\\\"'$@d!st!c'\\path'\\\\\"", result);
+  result.clear();
+
+  GetShellEscapedString("foo bar\"/'$@d!st!c'/path'", &result);
+  AssertEqual("'foo bar\"/'\\''$@d!st!c'\\''/path'\\'''", result);
+}
+
+void PathEscaping_SensiblePathsAreNotNeedlesslyEscaped() {
+  const std::string_view path =
+      "some/sensible/path/without/crazy/characters.c++";
+  std::string result;
+
+  GetWin32EscapedString(path, &result);
+  AssertEqual(path, result);
+  result.clear();
+
+  GetShellEscapedString(path, &result);
+  AssertEqual(path, result);
+}
+
+void PathEscaping_SensibleWin32PathsAreNotNeedlesslyEscaped() {
+  const std::string_view path =
+      "some\\sensible\\path\\without\\crazy\\characters.c++";
+  std::string result;
+
+  GetWin32EscapedString(path, &result);
+  AssertEqual(path, result);
+}
+
+void StripAnsiEscapeCodes_EscapeAtEnd() {
+  std::string stripped = StripAnsiEscapeCodes("foo\x{1b}");
+  AssertEqual("foo", stripped);
+
+  stripped = StripAnsiEscapeCodes("foo\x{1b}[");
+  AssertEqual("foo", stripped);
+}
+
+void StripAnsiEscapeCodes_StripColors() {
+  // An actual clang warning.
+  std::string input =
+      "\x{1b}[1maffixmgr.cxx:286:15: \x{1b}[0m\x{1b}[0;1;35mwarning: \x{1b}[0m\x{1b}[1musing the result... [-Wparentheses]\x{1b}[0m";
+  std::string stripped = StripAnsiEscapeCodes(input);
+  AssertEqual(
+      "affixmgr.cxx:286:15: warning: using the result... [-Wparentheses]",
+      stripped);
+}
+
+void ElideMiddle_NothingToElide() {
+  std::string input = "Nothing to elide in this short string.";
+  AssertEqual(input, ElideMiddle(input, 80));
+  AssertEqual(input, ElideMiddle(input, 38));
+  AssertEqual("", ElideMiddle(input, 0));
+  AssertEqual(".", ElideMiddle(input, 1));
+  AssertEqual("..", ElideMiddle(input, 2));
+  AssertEqual("...", ElideMiddle(input, 3));
+}
+
+void ElideMiddle_ElideInTheMiddle() {
+  std::string input = "01234567890123456789";
+  std::string elided = ElideMiddle(input, 10);
+  AssertEqual("012...789", elided);
+  AssertEqual("01234567...23456789", ElideMiddle(input, 19));
+}

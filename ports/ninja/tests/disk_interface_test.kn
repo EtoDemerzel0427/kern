@@ -1,0 +1,306 @@
+// Ninja in Kern: src/disk_interface_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::DependencyScan;
+using ninja::DiskInterface;
+using ninja::FILE;
+using ninja::Node;
+using ninja::ReadFile;
+using ninja::RealDiskInterface;
+using ninja::Status;
+using ninja::TimeStamp;
+
+struct DiskInterfaceTest : public Test {
+  void SetUp() override {
+    // These tests do real disk accesses, so create a temp dir.
+    temp_dir_.CreateAndEnter("Ninja-DiskInterfaceTest");
+  }
+
+  void TearDown() override {
+    temp_dir_.Cleanup();
+  }
+
+  bool Touch(const std::string& path) {
+    return std::write_file(path, "").has_value();
+  }
+
+  ScopedTempDir temp_dir_;
+  RealDiskInterface disk_;
+};
+
+class DiskInterfaceTest_StatMissingFile : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_StatMissingFile::Run() {
+  std::string err;
+  AssertEqual(0, disk_.Stat("nosuchfile", &err));
+  AssertEqual("", err);
+
+  // On Windows, the errno for a file in a nonexistent directory
+  // is different.
+  AssertEqual(0, disk_.Stat("nosuchdir/nosuchfile", &err));
+  AssertEqual("", err);
+
+  // On POSIX systems, the errno is different if a component of the
+  // path prefix is not a directory.
+  std::assert(Touch("notadir"));
+  AssertEqual(0, disk_.Stat("notadir/nosuchfile", &err));
+  AssertEqual("", err);
+}
+
+class DiskInterfaceTest_StatBadPath : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_StatBadPath::Run() {
+  std::string err;
+  std::string too_long_name{512, 'x'};
+  AssertEqual(-1, disk_.Stat(too_long_name, &err));
+  AssertNotEqual("", err);
+}
+
+class DiskInterfaceTest_StatExistingFile : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_StatExistingFile::Run() {
+  std::string err;
+  std::assert(Touch("file"));
+  AssertGreater(disk_.Stat("file", &err), 1);
+  AssertEqual("", err);
+}
+
+class DiskInterfaceTest_StatExistingDir : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_StatExistingDir::Run() {
+  std::string err;
+  std::assert(disk_.MakeDir("subdir"));
+  std::assert(disk_.MakeDir("subdir/subsubdir"));
+  AssertGreater(disk_.Stat("..", &err), 1);
+  AssertEqual("", err);
+  AssertGreater(disk_.Stat(".", &err), 1);
+  AssertEqual("", err);
+  AssertGreater(disk_.Stat("subdir", &err), 1);
+  AssertEqual("", err);
+  AssertGreater(disk_.Stat("subdir/subsubdir", &err), 1);
+  AssertEqual("", err);
+
+  AssertEqual(disk_.Stat("subdir", &err), disk_.Stat("subdir/.", &err));
+  AssertEqual(disk_.Stat("subdir", &err),
+              disk_.Stat("subdir/subsubdir/..", &err));
+  AssertEqual(disk_.Stat("subdir/subsubdir", &err),
+              disk_.Stat("subdir/subsubdir/.", &err));
+}
+
+class DiskInterfaceTest_ReadFile : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_ReadFile::Run() {
+  std::string err;
+  std::string content;
+  AssertEqual(DiskInterface::Status::NotFound,
+              disk_.ReadFile("foobar", &content, &err));
+  AssertEqual("", content);
+  AssertNotEqual("", err); // actual value is platform-specific
+  err.clear();
+
+  const std::string_view kTestFile = "testfile";
+  const std::string_view kTestContent = "test content\nok";
+  WriteText(kTestFile, kTestContent);
+
+  AssertEqual(DiskInterface::Status::Okay,
+              disk_.ReadFile(kTestFile, &content, &err));
+  AssertEqual(kTestContent, content);
+  AssertEqual("", err);
+}
+
+class DiskInterfaceTest_MakeDirs : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_MakeDirs::Run() {
+  std::string path = "path/with/double//slash/";
+  std::assert(disk_.MakeDirs(path));
+  WriteText(path + "a_file", "");
+}
+
+class DiskInterfaceTest_RemoveFile : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_RemoveFile::Run() {
+  const std::string_view kFileName = "file-to-remove";
+  std::assert(Touch(kFileName));
+  AssertEqual(0, disk_.RemoveFile(kFileName));
+  AssertEqual(1, disk_.RemoveFile(kFileName));
+  AssertEqual(1, disk_.RemoveFile("does not exist"));
+}
+
+class DiskInterfaceTest_RemoveDirectory : public DiskInterfaceTest {
+ public:
+  void Run();
+};
+
+void DiskInterfaceTest_RemoveDirectory::Run() {
+  const std::string_view kDirectoryName = "directory-to-remove";
+  std::assert(disk_.MakeDir(kDirectoryName));
+  AssertEqual(0, disk_.RemoveFile(kDirectoryName));
+  AssertEqual(1, disk_.RemoveFile(kDirectoryName));
+  AssertEqual(1, disk_.RemoveFile("does not exist"));
+}
+
+struct StatTest : public StateTestWithBuiltinRules,
+                  public DiskInterface {
+  StatTest() : scan_(&state_, nullptr, nullptr, this, nullptr) {}
+
+  // DiskInterface implementation.
+  TimeStamp Stat(const std::string& path, std::string* err) const override;
+  bool WriteFile(const std::string& path,
+                 const std::string& contents) override {
+    std::assert(false);
+    return true;
+  }
+  bool MakeDir(const std::string& path) override {
+    std::assert(false);
+    return false;
+  }
+  Status ReadFile(const std::string& path, std::string* contents,
+                  std::string* err) override {
+    std::assert(false);
+    return Status::NotFound;
+  }
+  int32_t RemoveFile(const std::string& path) override {
+    std::assert(false);
+    return 0;
+  }
+
+  DependencyScan scan_;
+  std::flat_map<std::string, TimeStamp> mtimes_;
+  mutable std::vector<std::string> stats_;
+};
+
+TimeStamp StatTest::Stat(const std::string& path, std::string* err) const {
+  stats_.push_back(path);
+  std::flat_map<std::string, TimeStamp>::const_iterator i = mtimes_.find(path);
+  if (i == mtimes_.end())
+    return 0;  // File not found.
+  return i->second;
+}
+
+class StatTest_Simple : public StatTest {
+ public:
+  void Run();
+};
+
+void StatTest_Simple::Run() {
+  AssertParse(&state_,
+"build out: cat in\n");
+
+  Node* out = GetNode("out");
+  std::string err;
+  std::assert(out->Stat(this, &err));
+  AssertEqual("", err);
+  AssertEqual(1, stats_.size());
+  scan_.RecomputeDirty(out, nullptr, nullptr);
+  AssertEqual(2, stats_.size());
+  AssertEqual("out", stats_[0]);
+  AssertEqual("in", stats_[1]);
+}
+
+class StatTest_TwoStep : public StatTest {
+ public:
+  void Run();
+};
+
+void StatTest_TwoStep::Run() {
+  AssertParse(&state_,
+"""
+build out: cat mid
+build mid: cat in
+
+""");
+
+  Node* out = GetNode("out");
+  std::string err;
+  std::assert(out->Stat(this, &err));
+  AssertEqual("", err);
+  AssertEqual(1, stats_.size());
+  scan_.RecomputeDirty(out, nullptr, nullptr);
+  AssertEqual(3, stats_.size());
+  AssertEqual("out", stats_[0]);
+  std::assert(GetNode("out")->dirty());
+  AssertEqual("mid", stats_[1]);
+  std::assert(GetNode("mid")->dirty());
+  AssertEqual("in", stats_[2]);
+}
+
+class StatTest_Tree : public StatTest {
+ public:
+  void Run();
+};
+
+void StatTest_Tree::Run() {
+  AssertParse(&state_,
+"""
+build out: cat mid1 mid2
+build mid1: cat in11 in12
+build mid2: cat in21 in22
+
+""");
+
+  Node* out = GetNode("out");
+  std::string err;
+  std::assert(out->Stat(this, &err));
+  AssertEqual("", err);
+  AssertEqual(1, stats_.size());
+  scan_.RecomputeDirty(out, nullptr, nullptr);
+  AssertEqual(1 + 6, stats_.size());
+  AssertEqual("mid1", stats_[1]);
+  std::assert(GetNode("mid1")->dirty());
+  AssertEqual("in11", stats_[2]);
+}
+
+class StatTest_Middle : public StatTest {
+ public:
+  void Run();
+};
+
+void StatTest_Middle::Run() {
+  AssertParse(&state_,
+"""
+build out: cat mid
+build mid: cat in
+
+""");
+
+  mtimes_["in"] = 1;
+  mtimes_["mid"] = 0;  // missing
+  mtimes_["out"] = 1;
+
+  Node* out = GetNode("out");
+  std::string err;
+  std::assert(out->Stat(this, &err));
+  AssertEqual("", err);
+  AssertEqual(1, stats_.size());
+  scan_.RecomputeDirty(out, nullptr, nullptr);
+  std::assert(!GetNode("in")->dirty());
+  std::assert(GetNode("mid")->dirty());
+  std::assert(GetNode("out")->dirty());
+}
+

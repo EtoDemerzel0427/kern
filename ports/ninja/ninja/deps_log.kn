@@ -1,0 +1,541 @@
+// Ninja in Kern: src/deps_log.h and src/deps_log.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2012 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// As build commands run they can output extra dependency information
+/// (e.g. header dependencies for C source) dynamically.  DepsLog collects
+/// that information at build time and uses it for subsequent builds.
+///
+/// The on-disk format is based on two primary design constraints:
+/// - it must be written to as a stream (during the build, which may be
+///   interrupted);
+/// - it can be read all at once on startup.  (Alternative designs, where
+///   it contains indexing information, were considered and discarded as
+///   too complicated to implement; if the file is small than reading it
+///   fully on startup is acceptable.)
+/// Here are some stats from the Windows Chrome dependency files, to
+/// help guide the design space.  The total text in the files sums to
+/// 90mb so some compression is warranted to keep load-time fast.
+/// There's about 10k files worth of dependencies that reference about
+/// 40k total paths totalling 2mb of unique strings.
+///
+/// Based on these stats, here's the current design.
+/// The file is structured as version header followed by a sequence of records.
+/// Each record is either a path string or a dependency list.
+/// Numbering the path strings in file order gives them dense integer ids.
+/// A dependency list maps an output id to a list of input ids.
+///
+/// Concretely, a record is:
+///    four bytes record length, high bit indicates record type
+///      (but max record sizes are capped at 512kB)
+///    path records contain the string name of the path, followed by up to 3
+///      padding bytes to align on 4 byte boundaries, followed by the
+///      one's complement of the expected index of the record (to detect
+///      concurrent writes of multiple ninja processes to the log).
+///    dependency records are an array of 4-byte integers
+///      [output path id,
+///       output path mtime (lower 4 bytes), output path mtime (upper 4 bytes),
+///       input path id, input path id...]
+///      (The mtime is compared against the on-disk output path mtime
+///      to verify the stored data is up-to-date.)
+/// If two records reference the same output the latter one in the file
+/// wins, allowing updates to just be appended to the file.  A separate
+/// repacking step can run occasionally to remove dead records.
+export struct DepsLog {
+  DepsLog() : needs_recompaction_(false), file_(nullptr) {}
+  ~DepsLog();
+
+  // Writing (build-time) interface.
+  bool OpenForWrite(const std::string& path, std::string* err);
+  bool RecordDeps(Node* node, TimeStamp mtime, const std::vector<Node*>& nodes);
+  bool RecordDeps(Node* node, TimeStamp mtime, int32_t node_count,
+                  Node* const* nodes);
+  void Close();
+
+  // Reading (startup-time) interface.
+  struct Deps {
+    Deps(int64_t mtime, int32_t node_count)
+        : mtime(mtime), node_count(node_count),
+          nodes(std::allocate<Node*>(size_t(node_count))) {}
+    ~Deps() { std::deallocate(nodes, size_t(node_count)); }
+
+    Deps(const Deps&) = delete;
+    Deps& operator=(const Deps&) = delete;
+
+    TimeStamp mtime;
+    int32_t node_count;
+    Node** nodes;
+  };
+  LoadStatus Load(const std::string& path, State* state, std::string* err);
+  Deps* GetDeps(Node* node);
+  Node* GetFirstReverseDepsNode(Node* node);
+
+  /// Rewrite the known log entries, throwing away old data.
+  bool Recompact(const std::string& path, std::string* err);
+
+  /// Returns if the deps entry for a node is still reachable from the manifest.
+  ///
+  /// The deps log can contain deps entries for files that were built in the
+  /// past but are no longer part of the manifest.  This function returns if
+  /// this is the case for a given node.  This function is slow, don't call
+  /// it from code that runs on every build.
+  static bool IsDepsEntryLiveFor(const Node* node);
+
+  /// Used for tests.
+  const std::vector<Node*>& nodes() const { return nodes_; }
+  const std::vector<Deps*>& deps() const { return deps_; }
+
+ private:
+  // Updates the in-memory representation.  Takes ownership of |deps|.
+  // Returns true if a prior deps record was deleted.
+  bool UpdateDeps(int32_t out_id, Deps* deps);
+  // Write a node name record, assigning it an id.
+  bool RecordId(Node* node);
+
+  /// Should be called before using file_. When false is returned, LastError() will
+  /// be set.
+  bool OpenForWriteIfNeeded();
+
+  bool needs_recompaction_;
+  FILE* file_;
+  std::string file_path_;
+
+  /// Maps id -> Node.
+  std::vector<Node*> nodes_;
+  /// Maps id -> deps of that id.
+  std::vector<Deps*> deps_;
+
+};
+
+// The version is stored as 4 bytes after the signature and also serves as a
+// byte order mark. Signature and version combined are 16 bytes long.
+constexpr std::string_view kDepsLogSignature = "# ninjadeps\n";
+constexpr int32_t kDepsLogVersion = 4;
+
+// Record size is currently limited to less than the full 32 bit, due to
+// internal buffers having to have this size.
+constexpr uint32_t kMaxRecordSize = (1 << 19) - 1;
+
+DepsLog::~DepsLog() {
+  Close();
+}
+
+bool DepsLog::OpenForWrite(const std::string& path, std::string* err) {
+  if (needs_recompaction_) {
+    if (!Recompact(path, err))
+      return false;
+  }
+
+  std::assert(file_ == nullptr);
+  file_path_ = path;  // we don't actually open the file right now, but will do
+                      // so on the first write attempt
+  return true;
+}
+
+bool DepsLog::RecordDeps(Node* node, TimeStamp mtime,
+                         const std::vector<Node*>& nodes) {
+  return RecordDeps(node, mtime, int32_t(nodes.size()),
+                    nodes.empty() ? nullptr : nodes.data());
+}
+
+bool DepsLog::RecordDeps(Node* node, TimeStamp mtime,
+                         int32_t node_count, Node* const* nodes) {
+  // Track whether there's any new data to be recorded.
+  bool made_change = false;
+
+  // Assign ids to all nodes that are missing one.
+  if (node->id() < 0) {
+    if (!RecordId(node))
+      return false;
+    made_change = true;
+  }
+  for (int32_t i = 0; i < node_count; ++i) {
+    if (nodes[i]->id() < 0) {
+      if (!RecordId(nodes[i]))
+        return false;
+      made_change = true;
+    }
+  }
+
+  // See if the new data is different than the existing data, if any.
+  if (!made_change) {
+    Deps* deps = GetDeps(node);
+    if (deps == nullptr ||
+        deps->mtime != mtime ||
+        deps->node_count != node_count) {
+      made_change = true;
+    } else {
+      for (int32_t i = 0; i < node_count; ++i) {
+        if (deps->nodes[i] != nodes[i]) {
+          made_change = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Don't write anything if there's no new info.
+  if (!made_change)
+    return true;
+
+  // Update on-disk representation.
+  uint32_t size = uint32_t(4 * (1 + 2 + node_count));
+  if (size > kMaxRecordSize) {
+    SetLastError(ERANGE);
+    return false;
+  }
+
+  if (!OpenForWriteIfNeeded()) {
+    return false;
+  }
+  size |= 0x80000000;  // Deps record: set high bit.
+  if (fwrite(&size, 4, 1, file_) < 1)
+    return false;
+  int32_t id = node->id();
+  if (fwrite(&id, 4, 1, file_) < 1)
+    return false;
+  uint32_t mtime_part = uint32_t(mtime & 0xffffffff);
+  if (fwrite(&mtime_part, 4, 1, file_) < 1)
+    return false;
+  mtime_part = uint32_t((mtime >> 32) & 0xffffffff);
+  if (fwrite(&mtime_part, 4, 1, file_) < 1)
+    return false;
+  for (int32_t i = 0; i < node_count; ++i) {
+    id = nodes[i]->id();
+    if (fwrite(&id, 4, 1, file_) < 1)
+      return false;
+  }
+  if (fflush(file_) != 0)
+    return false;
+
+  // Update in-memory representation.
+  Deps* deps = New<Deps>(mtime, node_count);
+  for (int32_t i = 0; i < node_count; ++i)
+    deps->nodes[i] = nodes[i];
+  UpdateDeps(node->id(), deps);
+
+  return true;
+}
+
+void DepsLog::Close() {
+  OpenForWriteIfNeeded();  // create the file even if nothing has been recorded
+  if (file_ != nullptr)
+    fclose(file_);
+  file_ = nullptr;
+}
+
+LoadStatus DepsLog::Load(const std::string& path, State* state,
+                         std::string* err) {
+  static constinit Metric* metric = nullptr;
+  ScopedMetric scoped_metric{&metric, ".ninja_deps load"};
+  // Of integers, for the alignment.
+  std::array<int32_t, (kMaxRecordSize + 1) / 4> words{};
+  char* buf = reinterpret_cast<char*>(words.data());
+  FILE* f = fopen(path.c_str(), c"rb");
+  if (f == nullptr) {
+    if (LastError() == ENOENT)
+      return LoadStatus::LOAD_NOT_FOUND;
+    *err = ErrorText(LastError());
+    return LoadStatus::LOAD_ERROR;
+  }
+
+  bool valid_header = true;
+  int32_t version = 0;
+  if (fgets(buf, int32_t(sizeof(words)), f) == nullptr ||
+      fread(&version, 4, 1, f) < 1)
+    valid_header = false;
+  // Note: For version differences, this should migrate to the new format.
+  // But the v1 format could sometimes (rarely) end up with invalid data, so
+  // don't migrate v1 to v3 to force a rebuild. (v2 only existed for a few days,
+  // and there was no release with it, so pretend that it never happened.)
+  if (!valid_header || std::string_view{buf} != kDepsLogSignature ||
+      version != kDepsLogVersion) {
+    if (version == 1)
+      *err = "deps log version change; rebuilding";
+    else
+      *err = "bad deps log signature or version; starting over";
+    fclose(f);
+    unlink(path.c_str());
+    // Don't report this as a failure.  An empty deps log will cause
+    // us to rebuild the outputs anyway.
+    return LoadStatus::LOAD_SUCCESS;
+  }
+
+  int64_t offset{};
+  bool read_failed = false;
+  int32_t unique_dep_record_count = 0;
+  int32_t total_dep_record_count = 0;
+  for (;;) {
+    offset = ftell(f);
+
+    uint32_t size{};
+    if (fread(&size, 4, 1, f) < 1) {
+      if (feof(f) == 0)
+        read_failed = true;
+      break;
+    }
+    bool is_deps = (size >> 31) != 0;
+    size = size & 0x7FFFFFFF;
+
+    if (size > kMaxRecordSize || fread(buf, size_t(size), 1, f) < 1) {
+      read_failed = true;
+      break;
+    }
+
+    if (is_deps) {
+      std::assert(size % 4 == 0);
+      int32_t* deps_data = words.data();
+      int32_t out_id = deps_data[0];
+      TimeStamp mtime{};
+      mtime = TimeStamp((uint64_t(uint32_t(deps_data[2])) << 32) |
+                          uint64_t(uint32_t(deps_data[1])));
+      deps_data += 3;
+      int32_t deps_count = int32_t((size / 4) - 3);
+
+      Deps* deps = New<Deps>(mtime, deps_count);
+      for (int32_t i = 0; i < deps_count; ++i) {
+        std::assert(deps_data[i] < int32_t(nodes_.size()));
+        std::assert(nodes_[size_t(deps_data[i])] != nullptr);
+        deps->nodes[i] = nodes_[size_t(deps_data[i])];
+      }
+
+      total_dep_record_count++;
+      if (!UpdateDeps(out_id, deps))
+        ++unique_dep_record_count;
+    } else {
+      int32_t path_size = int32_t(size - 4);
+      std::assert(path_size > 0);  // CanonicalizePath() rejects empty paths.
+      // There can be up to 3 bytes of padding.
+      if (buf[path_size - 1] == '\0') --path_size;
+      if (buf[path_size - 1] == '\0') --path_size;
+      if (buf[path_size - 1] == '\0') --path_size;
+      StringPiece subpath{buf, size_t(path_size)};
+      // It is not necessary to pass in a correct slash_bits here. It will
+      // either be a Node that's in the manifest (in which case it will already
+      // have a correct slash_bits that GetNode will look up), or it is an
+      // implicit dependency from a .d which does not affect the build command
+      // (and so need not have its slashes maintained).
+      Node* node = state->GetNode(subpath, 0);
+
+      // Check that the expected index matches the actual index. This can only
+      // happen if two ninja processes write to the same deps log concurrently.
+      // (This uses unary complement to make the checksum look less like a
+      // dependency record entry.)
+      uint32_t checksum = 0;
+      memcpy(&checksum, buf + size - 4, 4);
+      int32_t expected_id = int32_t(~checksum);
+      int32_t id = int32_t(nodes_.size());
+      if (id != expected_id) {
+        read_failed = true;
+        break;
+      }
+
+      std::assert(node->id() < 0);
+      node->set_id(id);
+      nodes_.push_back(node);
+    }
+  }
+
+  if (read_failed) {
+    // An error occurred while loading; try to recover by truncating the
+    // file to the last fully-read record.
+    if (ferror(f) != 0) {
+      *err = ErrorText(ferror(f));
+    } else {
+      *err = "premature end of file";
+    }
+    fclose(f);
+
+    if (!Truncate(path, size_t(offset), err))
+      return LoadStatus::LOAD_ERROR;
+
+    // The truncate succeeded; we'll just report the load error as a
+    // warning because the build can proceed.
+    *err += "; recovering";
+    return LoadStatus::LOAD_SUCCESS;
+  }
+
+  fclose(f);
+
+  // Rebuild the log if there are too many dead records.
+  int32_t kMinCompactionEntryCount = 1000;
+  int32_t kCompactionRatio = 3;
+  if (total_dep_record_count > kMinCompactionEntryCount &&
+      total_dep_record_count > unique_dep_record_count * kCompactionRatio) {
+    needs_recompaction_ = true;
+  }
+
+  return LoadStatus::LOAD_SUCCESS;
+}
+
+DepsLog::Deps* DepsLog::GetDeps(Node* node) {
+  // Abort if the node has no id (never referenced in the deps) or if
+  // there's no deps recorded for the node.
+  if (node->id() < 0 || node->id() >= int32_t(deps_.size()))
+    return nullptr;
+  return deps_[size_t(node->id())];
+}
+
+Node* DepsLog::GetFirstReverseDepsNode(Node* node) {
+  for (size_t id = 0; id < deps_.size(); ++id) {
+    Deps* deps = deps_[id];
+    if (deps == nullptr)
+      continue;
+    for (int32_t i = 0; i < deps->node_count; ++i) {
+      if (deps->nodes[i] == node)
+        return nodes_[id];
+    }
+  }
+  return nullptr;
+}
+
+bool DepsLog::Recompact(const std::string& path, std::string* err) {
+  static constinit Metric* metric = nullptr;
+  ScopedMetric scoped_metric{&metric, ".ninja_deps recompact"};
+
+  Close();
+  std::string temp_path = path + ".recompact";
+
+  // OpenForWrite() opens for append.  Make sure it's not appending to a
+  // left-over file from a previous recompaction attempt that crashed somehow.
+  unlink(temp_path.c_str());
+
+  DepsLog new_log;
+  if (!new_log.OpenForWrite(temp_path, err))
+    return false;
+
+  // Clear all known ids so that new ones can be reassigned.  The new indices
+  // will refer to the ordering in new_log, not in the current log.
+  for (std::vector<Node*>::iterator i = nodes_.begin(); i != nodes_.end(); ++i)
+    (*i)->set_id(-1);
+
+  // Write out all deps again.
+  for (size_t old_id = 0; old_id < deps_.size(); ++old_id) {
+    Deps* deps = deps_[old_id];
+    if (deps == nullptr)
+      continue;  // If nodes_[old_id] is a leaf, it has no deps.
+
+    if (!IsDepsEntryLiveFor(nodes_[old_id]))
+      continue;
+
+    if (!new_log.RecordDeps(nodes_[old_id], deps->mtime,
+                            deps->node_count, deps->nodes)) {
+      new_log.Close();
+      return false;
+    }
+  }
+
+  new_log.Close();
+
+  // All nodes now have ids that refer to new_log, so steal its data.
+  deps_.swap(new_log.deps_);
+  nodes_.swap(new_log.nodes_);
+
+  if (unlink(path.c_str()) < 0) {
+    *err = ErrorText(LastError());
+    return false;
+  }
+
+  if (rename(temp_path.c_str(), path.c_str()) < 0) {
+    *err = ErrorText(LastError());
+    return false;
+  }
+
+  return true;
+}
+
+bool DepsLog::IsDepsEntryLiveFor(const Node* node) {
+  // Skip entries that don't have in-edges or whose edges don't have a
+  // "deps" attribute. They were in the deps log from previous builds, but
+  // the the files they were for were removed from the build and their deps
+  // entries are no longer needed.
+  // (Without the check for "deps", a chain of two or more nodes that each
+  // had deps wouldn't be collected in a single recompaction.)
+  return node->in_edge() != nullptr &&
+         !node->in_edge()->GetBinding("deps").empty();
+}
+
+bool DepsLog::UpdateDeps(int32_t out_id, Deps* deps) {
+  if (out_id >= int32_t(deps_.size()))
+    deps_.resize(size_t(out_id + 1));
+
+  Deps*& entry = deps_[size_t(out_id)];
+  bool delete_old = entry != nullptr;
+  if (delete_old)
+    Delete(entry);
+  entry = deps;
+  return delete_old;
+}
+
+bool DepsLog::RecordId(Node* node) {
+  int32_t path_size = int32_t(node->path().size());
+  int32_t padding = (4 - path_size % 4) % 4;  // Pad path to 4 byte boundary.
+
+  uint32_t size = uint32_t(path_size + padding + 4);
+  if (size > kMaxRecordSize) {
+    SetLastError(ERANGE);
+    return false;
+  }
+
+  if (!OpenForWriteIfNeeded()) {
+    return false;
+  }
+  if (fwrite(&size, 4, 1, file_) < 1)
+    return false;
+  if (fwrite(node->path().data(), size_t(path_size), 1, file_) < 1) {
+    std::assert(!node->path().empty());
+    return false;
+  }
+  if (padding != 0 && fwrite(c"\0\0", size_t(padding), 1, file_) < 1)
+    return false;
+  int32_t id = int32_t(nodes_.size());
+  uint32_t checksum = ~uint32_t(id);
+  if (fwrite(&checksum, 4, 1, file_) < 1)
+    return false;
+  if (fflush(file_) != 0)
+    return false;
+
+  node->set_id(id);
+  nodes_.push_back(node);
+
+  return true;
+}
+
+bool DepsLog::OpenForWriteIfNeeded() {
+  if (file_path_.empty()) {
+    return true;
+  }
+  file_ = fopen(file_path_.c_str(), c"ab");
+  if (file_ == nullptr) {
+    return false;
+  }
+  // Set the buffer size to this and flush the file buffer after every record
+  // to make sure records aren't written partially.
+  if (setvbuf(file_, nullptr, _IOFBF, size_t(kMaxRecordSize) + 1) != 0) {
+    return false;
+  }
+  SetCloseOnExec(fileno(file_));
+
+  // Opening a file in append mode doesn't set the file pointer to the file's
+  // end on Windows. Do that explicitly.
+  fseek(file_, 0, SEEK_END);
+
+  if (ftell(file_) == 0) {
+    if (fwrite(kDepsLogSignature.data(), kDepsLogSignature.size(), 1, file_) <
+        1) {
+      return false;
+    }
+    const int32_t version = kDepsLogVersion;
+    if (fwrite(&version, 4, 1, file_) < 1) {
+      return false;
+    }
+  }
+  if (fflush(file_) != 0) {
+    return false;
+  }
+  file_path_.clear();
+  return true;
+}

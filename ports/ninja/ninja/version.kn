@@ -1,0 +1,49 @@
+// Ninja in Kern: src/version.h and src/version.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2013 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// The version number of the Ninja release that this is made from.
+export constexpr std::string_view kNinjaVersion = "1.12.1";
+
+/// Parse the major/minor components of a version string.
+export void ParseVersion(std::string_view version, int32_t* major,
+                         int32_t* minor) {
+  const std::optional<size_t> dot = version.find('.');
+  *major = atoi(
+      std::string{version.substr(0, dot.value_or(version.size()))}.c_str());
+  *minor = 0;
+  if (dot) {
+    const std::string_view rest = version.substr(*dot + 1);
+    *minor =
+        atoi(std::string{rest.substr(0, rest.find('.').value_or(rest.size()))}
+                 .c_str());
+  }
+}
+
+/// Check whether \a version is compatible with the current Ninja version,
+/// aborting if not.
+export void CheckNinjaVersion(const std::string& version) {
+  int32_t bin_major = 0;
+  int32_t bin_minor = 0;
+  ParseVersion(kNinjaVersion, &bin_major, &bin_minor);
+  int32_t file_major = 0;
+  int32_t file_minor = 0;
+  ParseVersion(version, &file_major, &file_minor);
+
+  if (bin_major > file_major) {
+    Warning(
+        "ninja executable version ({}) greater than build file ninja_required_version ({}); versions may be incompatible.",
+        kNinjaVersion, version);
+    return;
+  }
+
+  if ((bin_major == file_major && bin_minor < file_minor) ||
+      bin_major < file_major) {
+    Fatal(
+        "ninja version ({}) incompatible with build file ninja_required_version version ({}).",
+        kNinjaVersion, version);
+  }
+}

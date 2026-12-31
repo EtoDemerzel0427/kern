@@ -1,0 +1,61 @@
+// Ninja in Kern: src/parser.h and src/parser.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2018 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Base class for parsers.
+export struct Parser {
+  Parser(State* state, FileReader* file_reader)
+      : state_(state), file_reader_(file_reader) {}
+
+  /// Load and parse a file.
+  bool Load(const std::string& filename, std::string* err,
+            Lexer* parent = nullptr);
+
+ protected:
+  /// If the next token is not \a expected, produce an error string
+  /// saying "expected foo, got bar".
+  bool ExpectToken(Lexer::Token expected, std::string* err);
+
+  State* state_;
+  FileReader* file_reader_;
+  Lexer lexer_;
+
+private:
+  /// Parse a file, given its contents as a string.
+  virtual bool Parse(const std::string& filename, const std::string& input,
+                     std::string* err) = 0;
+};
+
+bool Parser::Load(const std::string& filename, std::string* err,
+                  Lexer* parent) {
+  // If |parent| is not nullptr, metrics collection has been started by a parent
+  // Parser::Load() in our call stack. Do not start a new one here to avoid
+  // over-counting parsing times.
+  static constinit Metric* metric = nullptr;
+  ScopedMetric scoped_metric{&metric, ".ninja parse", parent == nullptr};
+  std::string contents;
+  std::string read_err;
+  if (file_reader_->ReadFile(filename, &contents, &read_err) !=
+      FileReader::Status::Okay) {
+    *err = "loading '" + filename + "': " + read_err;
+    if (parent != nullptr)
+      parent->Error(std::string(*err), err);
+    return false;
+  }
+
+  return Parse(filename, contents, err);
+}
+
+bool Parser::ExpectToken(Lexer::Token expected, std::string* err) {
+  Lexer::Token token = lexer_.ReadToken();
+  if (token != expected) {
+    std::string message = std::string("expected ") + Lexer::TokenName(expected);
+    message += std::string(", got ") + Lexer::TokenName(token);
+    message += Lexer::TokenErrorHint(expected);
+    return lexer_.Error(message, err);
+  }
+  return true;
+}

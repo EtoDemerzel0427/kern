@@ -1,0 +1,527 @@
+// Ninja in Kern: src/deps_log_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2012 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::DepsLog;
+using ninja::FILE;
+using ninja::LoadStatus;
+using ninja::Node;
+using ninja::State;
+using ninja::Truncate;
+
+constexpr std::string_view kDepsLogTestFile = "DepsLogTest-tempfile";
+
+struct DepsLogTest : public Test {
+  void SetUp() override {
+    // In case a crashing test left a stale file behind.
+    Unlink(kDepsLogTestFile);
+  }
+  void TearDown() override {
+    Unlink(kDepsLogTestFile);
+  }
+};
+
+class DepsLogTest_WriteRead : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_WriteRead::Run() {
+  State state1;
+  DepsLog log1;
+  std::string err;
+  std::assert(log1.OpenForWrite(kDepsLogTestFile, &err));
+  AssertEqual("", err);
+
+  {
+    std::vector<Node*> deps;
+    deps.push_back(state1.GetNode("foo.h", 0));
+    deps.push_back(state1.GetNode("bar.h", 0));
+    log1.RecordDeps(state1.GetNode("out.o", 0), 1, deps);
+
+    deps.clear();
+    deps.push_back(state1.GetNode("foo.h", 0));
+    deps.push_back(state1.GetNode("bar2.h", 0));
+    log1.RecordDeps(state1.GetNode("out2.o", 0), 2, deps);
+
+    DepsLog::Deps* log_deps = log1.GetDeps(state1.GetNode("out.o", 0));
+    std::assert(log_deps != nullptr);
+    AssertEqual(1, log_deps->mtime);
+    AssertEqual(2, log_deps->node_count);
+    AssertEqual("foo.h", log_deps->nodes[0]->path());
+    AssertEqual("bar.h", log_deps->nodes[1]->path());
+  }
+
+  log1.Close();
+
+  State state2;
+  DepsLog log2;
+  std::assert(log2.Load(kDepsLogTestFile, &state2, &err) !=
+              LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  AssertEqual(log1.nodes().size(), log2.nodes().size());
+  for (int32_t i = 0; i < int32_t(log1.nodes().size()); ++i) {
+    Node* node1 = log1.nodes()[size_t(i)];
+    Node* node2 = log2.nodes()[size_t(i)];
+    AssertEqual(i, node1->id());
+    AssertEqual(node1->id(), node2->id());
+  }
+
+  // Spot-check the entries in log2.
+  DepsLog::Deps* log_deps = log2.GetDeps(state2.GetNode("out2.o", 0));
+  std::assert(log_deps != nullptr);
+  AssertEqual(2, log_deps->mtime);
+  AssertEqual(2, log_deps->node_count);
+  AssertEqual("foo.h", log_deps->nodes[0]->path());
+  AssertEqual("bar2.h", log_deps->nodes[1]->path());
+}
+
+class DepsLogTest_LotsOfDeps : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_LotsOfDeps::Run() {
+  const int32_t kNumDeps = 100000;  // More than 64k.
+
+  State state1;
+  DepsLog log1;
+  std::string err;
+  std::assert(log1.OpenForWrite(kDepsLogTestFile, &err));
+  AssertEqual("", err);
+
+  {
+    std::vector<Node*> deps;
+    for (int32_t i = 0; i < kNumDeps; ++i) {
+      deps.push_back(state1.GetNode(std::format("file{}.h", i), 0));
+    }
+    log1.RecordDeps(state1.GetNode("out.o", 0), 1, deps);
+
+    DepsLog::Deps* log_deps = log1.GetDeps(state1.GetNode("out.o", 0));
+    AssertEqual(kNumDeps, log_deps->node_count);
+  }
+
+  log1.Close();
+
+  State state2;
+  DepsLog log2;
+  std::assert(log2.Load(kDepsLogTestFile, &state2, &err) !=
+              LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  DepsLog::Deps* log_deps = log2.GetDeps(state2.GetNode("out.o", 0));
+  AssertEqual(kNumDeps, log_deps->node_count);
+}
+
+// Verify that adding the same deps twice doesn't grow the file.
+class DepsLogTest_DoubleEntry : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_DoubleEntry::Run() {
+  // Write some deps to the file and grab its size.
+  int32_t file_size{};
+  {
+    State state;
+    DepsLog log;
+    std::string err;
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar.h", 0));
+    log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+    log.Close();
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    file_size = int32_t(file_bytes);
+    AssertGreater(file_size, 0);
+  }
+
+  // Now reload the file, and read the same deps.
+  {
+    State state;
+    DepsLog log;
+    std::string err;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar.h", 0));
+    log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+    log.Close();
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    int32_t file_size_2 = int32_t(file_bytes);
+    AssertEqual(file_size, file_size_2);
+  }
+}
+
+// Verify that adding the new deps works and can be compacted away.
+class DepsLogTest_Recompact : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_Recompact::Run() {
+  const std::string_view kManifest = """
+rule cc
+  command = cc
+  deps = gcc
+build out.o: cc
+build other_out.o: cc
+
+""";
+
+  // Write some deps to the file and grab its size.
+  int32_t file_size{};
+  {
+    State state;
+    AssertParse(&state, kManifest);
+    DepsLog log;
+    std::string err;
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar.h", 0));
+    log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+
+    deps.clear();
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("baz.h", 0));
+    log.RecordDeps(state.GetNode("other_out.o", 0), 1, deps);
+
+    log.Close();
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    file_size = int32_t(file_bytes);
+    AssertGreater(file_size, 0);
+  }
+
+  // Now reload the file, and add slightly different deps.
+  int32_t file_size_2{};
+  {
+    State state;
+    AssertParse(&state, kManifest);
+    DepsLog log;
+    std::string err;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+    log.Close();
+
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    file_size_2 = int32_t(file_bytes);
+    // The file should grow to record the new deps.
+    AssertGreater(file_size_2, file_size);
+  }
+
+  // Now reload the file, verify the new deps have replaced the old, then
+  // recompact.
+  int32_t file_size_3{};
+  {
+    State state;
+    AssertParse(&state, kManifest);
+    DepsLog log;
+    std::string err;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+
+    Node* out = state.GetNode("out.o", 0);
+    DepsLog::Deps* deps = log.GetDeps(out);
+    std::assert(deps != nullptr);
+    AssertEqual(1, deps->mtime);
+    AssertEqual(1, deps->node_count);
+    AssertEqual("foo.h", deps->nodes[0]->path());
+
+    Node* other_out = state.GetNode("other_out.o", 0);
+    deps = log.GetDeps(other_out);
+    std::assert(deps != nullptr);
+    AssertEqual(1, deps->mtime);
+    AssertEqual(2, deps->node_count);
+    AssertEqual("foo.h", deps->nodes[0]->path());
+    AssertEqual("baz.h", deps->nodes[1]->path());
+
+    std::assert(log.Recompact(kDepsLogTestFile, &err));
+
+    // The in-memory deps graph should still be valid after recompaction.
+    deps = log.GetDeps(out);
+    std::assert(deps != nullptr);
+    AssertEqual(1, deps->mtime);
+    AssertEqual(1, deps->node_count);
+    AssertEqual("foo.h", deps->nodes[0]->path());
+    AssertEqual(out, log.nodes()[size_t(out->id())]);
+
+    deps = log.GetDeps(other_out);
+    std::assert(deps != nullptr);
+    AssertEqual(1, deps->mtime);
+    AssertEqual(2, deps->node_count);
+    AssertEqual("foo.h", deps->nodes[0]->path());
+    AssertEqual("baz.h", deps->nodes[1]->path());
+    AssertEqual(other_out, log.nodes()[size_t(other_out->id())]);
+
+    // The file should have shrunk a bit for the smaller deps.
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    file_size_3 = int32_t(file_bytes);
+    AssertLess(file_size_3, file_size_2);
+  }
+
+  // Now reload the file and recompact with an empty manifest. The previous
+  // entries should be removed.
+  {
+    State state;
+    // Intentionally not parsing kManifest here.
+    DepsLog log;
+    std::string err;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+
+    Node* out = state.GetNode("out.o", 0);
+    DepsLog::Deps* deps = log.GetDeps(out);
+    std::assert(deps != nullptr);
+    AssertEqual(1, deps->mtime);
+    AssertEqual(1, deps->node_count);
+    AssertEqual("foo.h", deps->nodes[0]->path());
+
+    Node* other_out = state.GetNode("other_out.o", 0);
+    deps = log.GetDeps(other_out);
+    std::assert(deps != nullptr);
+    AssertEqual(1, deps->mtime);
+    AssertEqual(2, deps->node_count);
+    AssertEqual("foo.h", deps->nodes[0]->path());
+    AssertEqual("baz.h", deps->nodes[1]->path());
+
+    std::assert(log.Recompact(kDepsLogTestFile, &err));
+
+    // The previous entries should have been removed.
+    deps = log.GetDeps(out);
+    std::assert(deps == nullptr);
+
+    deps = log.GetDeps(other_out);
+    std::assert(deps == nullptr);
+
+    // The .h files pulled in via deps should no longer have ids either.
+    AssertEqual(-1, state.LookupNode("foo.h")->id());
+    AssertEqual(-1, state.LookupNode("baz.h")->id());
+
+    // The file should have shrunk more.
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    int32_t file_size_4 = int32_t(file_bytes);
+    AssertLess(file_size_4, file_size_3);
+  }
+}
+
+// Verify that invalid file headers cause a new build.
+class DepsLogTest_InvalidHeader : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_InvalidHeader::Run() {
+  const std::array<std::string_view, 5> kInvalidHeaders = {
+    "",                              // Empty file.
+    "# ninjad",                      // Truncated first line.
+    "# ninjadeps\n",                 // No version int.
+    "# ninjadeps\n\x{1}\x{2}",         // Truncated version int.
+    "# ninjadeps\n\x{1}\x{2}\x{3}\x{4}"  // Invalid version int.
+  };
+  for (size_t i = 0; i < kInvalidHeaders.size();
+       ++i) {
+    WriteText(kDepsLogTestFile, kInvalidHeaders[i]);
+
+    std::string err;
+    DepsLog log;
+    State state;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+    AssertEqual("bad deps log signature or version; starting over", err);
+  }
+}
+
+// Simulate what happens when loading a truncated log file.
+class DepsLogTest_Truncated : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_Truncated::Run() {
+  // Create a file with some entries.
+  {
+    State state;
+    DepsLog log;
+    std::string err;
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar.h", 0));
+    log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+
+    deps.clear();
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar2.h", 0));
+    log.RecordDeps(state.GetNode("out2.o", 0), 2, deps);
+
+    log.Close();
+  }
+
+  // Get the file size.
+  const int64_t file_bytes = FileSize(kDepsLogTestFile);
+
+  // Try reloading at truncated sizes.
+  // Track how many nodes/deps were found; they should decrease with
+  // smaller sizes.
+  int32_t node_count = 5;
+  int32_t deps_count = 2;
+  for (int32_t size = int32_t(file_bytes); size > 0; --size) {
+    std::string err;
+    std::assert(Truncate(kDepsLogTestFile, size_t(size), &err));
+
+    State state;
+    DepsLog log;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+    if (!err.empty()) {
+      // At some point the log will be so short as to be unparsable.
+      break;
+    }
+
+    AssertAtLeast(node_count, int32_t(log.nodes().size()));
+    node_count = int32_t(log.nodes().size());
+
+    // Count how many non-nullptr deps entries there are.
+    int32_t new_deps_count = 0;
+    for (std::vector<DepsLog::Deps*>::const_iterator i = log.deps().begin();
+         i != log.deps().end(); ++i) {
+      if (*i != nullptr)
+        ++new_deps_count;
+    }
+    AssertAtLeast(deps_count, new_deps_count);
+    deps_count = new_deps_count;
+  }
+}
+
+// Run the truncation-recovery logic.
+class DepsLogTest_TruncatedRecovery : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_TruncatedRecovery::Run() {
+  // Create a file with some entries.
+  {
+    State state;
+    DepsLog log;
+    std::string err;
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar.h", 0));
+    log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+
+    deps.clear();
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar2.h", 0));
+    log.RecordDeps(state.GetNode("out2.o", 0), 2, deps);
+
+    log.Close();
+  }
+
+  // Shorten the file, corrupting the last record.
+  {
+    const int64_t file_bytes = FileSize(kDepsLogTestFile);
+    std::string err;
+    std::assert(Truncate(kDepsLogTestFile, size_t(file_bytes - 2), &err));
+  }
+
+  // Load the file again, add an entry.
+  {
+    State state;
+    DepsLog log;
+    std::string err;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+    AssertEqual("premature end of file; recovering", err);
+    err.clear();
+
+    // The truncated entry should've been discarded.
+    AssertEqual(nullptr, log.GetDeps(state.GetNode("out2.o", 0)));
+
+    std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+    AssertEqual("", err);
+
+    // Add a new entry.
+    std::vector<Node*> deps;
+    deps.push_back(state.GetNode("foo.h", 0));
+    deps.push_back(state.GetNode("bar2.h", 0));
+    log.RecordDeps(state.GetNode("out2.o", 0), 3, deps);
+
+    log.Close();
+  }
+
+  // Load the file a third time to verify appending after a mangled
+  // entry doesn't break things.
+  {
+    State state;
+    DepsLog log;
+    std::string err;
+    std::assert(log.Load(kDepsLogTestFile, &state, &err) !=
+                LoadStatus::LOAD_ERROR);
+
+    // The truncated entry should exist.
+    DepsLog::Deps* deps = log.GetDeps(state.GetNode("out2.o", 0));
+    std::assert(deps != nullptr);
+  }
+}
+
+class DepsLogTest_ReverseDepsNodes : public DepsLogTest {
+ public:
+  void Run();
+};
+
+void DepsLogTest_ReverseDepsNodes::Run() {
+  State state;
+  DepsLog log;
+  std::string err;
+  std::assert(log.OpenForWrite(kDepsLogTestFile, &err));
+  AssertEqual("", err);
+
+  std::vector<Node*> deps;
+  deps.push_back(state.GetNode("foo.h", 0));
+  deps.push_back(state.GetNode("bar.h", 0));
+  log.RecordDeps(state.GetNode("out.o", 0), 1, deps);
+
+  deps.clear();
+  deps.push_back(state.GetNode("foo.h", 0));
+  deps.push_back(state.GetNode("bar2.h", 0));
+  log.RecordDeps(state.GetNode("out2.o", 0), 2, deps);
+
+  log.Close();
+
+  Node* rev_deps = log.GetFirstReverseDepsNode(state.GetNode("foo.h", 0));
+  std::assert(rev_deps == state.GetNode("out.o", 0) ||
+              rev_deps == state.GetNode("out2.o", 0));
+
+  rev_deps = log.GetFirstReverseDepsNode(state.GetNode("bar.h", 0));
+  std::assert(rev_deps == state.GetNode("out.o", 0));
+}
+

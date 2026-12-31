@@ -1,0 +1,305 @@
+// Ninja in Kern: src/subprocess_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2012 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::ExitStatus;
+using ninja::Subprocess;
+using ninja::isatty;
+using ninja::SubprocessSet;
+
+// SetWithLots need setrlimit.
+
+/// rlimit.
+struct Limits {
+  uint64_t current = 0;
+  uint64_t maximum = 0;
+};
+extern "C" int32_t getrlimit(int32_t resource, Limits* limits);
+// Linux, the only system where the test asks.
+constexpr int32_t RLIMIT_NOFILE = 7;
+
+constexpr std::string_view kSimpleCommand = "ls /";
+
+struct SubprocessTest : public Test {
+  SubprocessSet subprocs_;
+};
+
+// Run a command that fails and emits to stderr.
+class SubprocessTest_BadCommandStderr : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_BadCommandStderr::Run() {
+  Subprocess* subproc = subprocs_.Add("cmd /c ninja_no_such_command");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    // Pretend we discovered that stderr was ready for writing.
+    subprocs_.DoWork();
+  }
+
+  AssertEqual(ExitStatus::ExitFailure, subproc->Finish());
+  AssertNotEqual("", subproc->GetOutput());
+}
+
+// Run a command that does not exist
+class SubprocessTest_NoSuchCommand : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_NoSuchCommand::Run() {
+  Subprocess* subproc = subprocs_.Add("ninja_no_such_command");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    // Pretend we discovered that stderr was ready for writing.
+    subprocs_.DoWork();
+  }
+
+  AssertEqual(ExitStatus::ExitFailure, subproc->Finish());
+  AssertNotEqual("", subproc->GetOutput());
+}
+
+class SubprocessTest_InterruptChild : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_InterruptChild::Run() {
+  Subprocess* subproc = subprocs_.Add("kill -INT $$");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    subprocs_.DoWork();
+  }
+
+  AssertEqual(ExitStatus::ExitInterrupted, subproc->Finish());
+}
+
+class SubprocessTest_InterruptParent : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_InterruptParent::Run() {
+  Subprocess* subproc = subprocs_.Add("kill -INT $PPID ; sleep 1");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    bool interrupted = subprocs_.DoWork();
+    if (interrupted)
+      return;
+  }
+
+  Fail("We should have been interrupted", std::source_location::current());
+}
+
+class SubprocessTest_InterruptChildWithSigTerm : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_InterruptChildWithSigTerm::Run() {
+  Subprocess* subproc = subprocs_.Add("kill -TERM $$");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    subprocs_.DoWork();
+  }
+
+  AssertEqual(ExitStatus::ExitInterrupted, subproc->Finish());
+}
+
+class SubprocessTest_InterruptParentWithSigTerm : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_InterruptParentWithSigTerm::Run() {
+  Subprocess* subproc = subprocs_.Add("kill -TERM $PPID ; sleep 1");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    bool interrupted = subprocs_.DoWork();
+    if (interrupted)
+      return;
+  }
+
+  Fail("We should have been interrupted", std::source_location::current());
+}
+
+class SubprocessTest_InterruptChildWithSigHup : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_InterruptChildWithSigHup::Run() {
+  Subprocess* subproc = subprocs_.Add("kill -HUP $$");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    subprocs_.DoWork();
+  }
+
+  AssertEqual(ExitStatus::ExitInterrupted, subproc->Finish());
+}
+
+class SubprocessTest_InterruptParentWithSigHup : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_InterruptParentWithSigHup::Run() {
+  Subprocess* subproc = subprocs_.Add("kill -HUP $PPID ; sleep 1");
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    bool interrupted = subprocs_.DoWork();
+    if (interrupted)
+      return;
+  }
+
+  Fail("We should have been interrupted", std::source_location::current());
+}
+
+class SubprocessTest_Console : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_Console::Run() {
+  // Skip test if we don't have the console ourselves.
+  if (isatty(0) != 0 && isatty(1) != 0 && isatty(2) != 0) {
+    Subprocess* subproc =
+        subprocs_.Add("test -t 0 -a -t 1 -a -t 2", /*use_console=*/true);
+    AssertNotEqual(nullptr, subproc);
+
+    while (!subproc->Done()) {
+      subprocs_.DoWork();
+    }
+
+    AssertEqual(ExitStatus::ExitSuccess, subproc->Finish());
+  }
+}
+
+class SubprocessTest_SetWithSingle : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_SetWithSingle::Run() {
+  Subprocess* subproc = subprocs_.Add(kSimpleCommand);
+  AssertNotEqual(nullptr, subproc);
+
+  while (!subproc->Done()) {
+    subprocs_.DoWork();
+  }
+  AssertEqual(ExitStatus::ExitSuccess, subproc->Finish());
+  AssertNotEqual("", subproc->GetOutput());
+
+  AssertEqual(1, subprocs_.finished_.size());
+}
+
+class SubprocessTest_SetWithMulti : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_SetWithMulti::Run() {
+  std::array<Subprocess*, 3> processes{};
+  const std::array<std::string_view, 3> kCommands = {
+    kSimpleCommand,
+    "id -u",
+    "pwd",
+  };
+
+  for (size_t i = 0; i < 3; ++i) {
+    processes[i] = subprocs_.Add(kCommands[i]);
+    AssertNotEqual(nullptr, processes[i]);
+  }
+
+  AssertEqual(3, subprocs_.running_.size());
+  for (size_t i = 0; i < 3; ++i) {
+    std::assert(!processes[i]->Done());
+    AssertEqual("", processes[i]->GetOutput());
+  }
+
+  while (!processes[0]->Done() || !processes[1]->Done() ||
+         !processes[2]->Done()) {
+    AssertGreater(subprocs_.running_.size(), 0);
+    subprocs_.DoWork();
+  }
+
+  AssertEqual(0, subprocs_.running_.size());
+  AssertEqual(3, subprocs_.finished_.size());
+
+  for (size_t i = 0; i < 3; ++i) {
+    AssertEqual(ExitStatus::ExitSuccess, processes[i]->Finish());
+    AssertNotEqual("", processes[i]->GetOutput());
+    ninja::Delete(processes[i]);
+  }
+}
+
+class SubprocessTest_SetWithLots : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_SetWithLots::Run() {
+  // On macOS, which has no ppoll, it is pselect that is used.
+  if constexpr (ninja::kMacos) {
+    return;
+  }
+
+  // Arbitrary big number; needs to be over 1024 to confirm we're no longer
+  // hostage to pselect.
+  const size_t kNumProcs = 1025;
+
+  // Make sure [ulimit -n] isn't going to stop us from working.
+  Limits rlim;
+  AssertEqual(0, getrlimit(RLIMIT_NOFILE, &rlim));
+  if (rlim.current < uint64_t(kNumProcs)) {
+    std::println(
+        "Raise [ulimit -n] above {} (currently {}) to make this test go",
+        kNumProcs, rlim.current);
+    return;
+  }
+
+  std::vector<Subprocess*> procs;
+  for (size_t i = 0; i < kNumProcs; ++i) {
+    Subprocess* subproc = subprocs_.Add("/bin/echo");
+    AssertNotEqual(nullptr, subproc);
+    procs.push_back(subproc);
+  }
+  while (!subprocs_.running_.empty())
+    subprocs_.DoWork();
+  for (size_t i = 0; i < procs.size(); ++i) {
+    AssertEqual(ExitStatus::ExitSuccess, procs[i]->Finish());
+    AssertNotEqual("", procs[i]->GetOutput());
+  }
+  AssertEqual(kNumProcs, subprocs_.finished_.size());
+}
+
+// TODO: this test could work on Windows, just not sure how to simply
+// read stdin.
+// Verify that a command that attempts to read stdin correctly thinks
+// that stdin is closed.
+class SubprocessTest_ReadStdin : public SubprocessTest {
+ public:
+  void Run();
+};
+
+void SubprocessTest_ReadStdin::Run() {
+  Subprocess* subproc = subprocs_.Add("cat -");
+  while (!subproc->Done()) {
+    subprocs_.DoWork();
+  }
+  AssertEqual(ExitStatus::ExitSuccess, subproc->Finish());
+  AssertEqual(1, subprocs_.finished_.size());
+}

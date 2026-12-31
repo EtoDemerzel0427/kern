@@ -1,0 +1,8 @@
+// The port of Ninja 1.12.1 (ports/ninja) builds a small project, notices what
+// changed in it and answers questions about it as the C++ program does
+// (expected.txt). ninja-units.kn has Ninja's own tests.
+//
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: %kernc %S/../../ports/ninja/main.kn -o %t/ninja
+// RUN: %S/../../ports/ninja/scenario.sh %t/ninja %t/project > %t/output.txt
+// RUN: diff %S/../../ports/ninja/expected.txt %t/output.txt

@@ -1,0 +1,1536 @@
+// Ninja in Kern: src/manifest_parser_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::Edge;
+using ninja::ManifestParser;
+using ninja::ManifestParserOptions;
+using ninja::Node;
+using ninja::PhonyCycleAction;
+using ninja::Rule;
+using ninja::State;
+
+struct ParserTest : public Test {
+  void AssertParse(const std::string& input) {
+    ManifestParser parser{&state, &fs_};
+    std::string err;
+    std::assert(parser.ParseTest(input, &err));
+    AssertEqual("", err);
+    VerifyGraph(state);
+  }
+
+  State state;
+  VirtualFileSystem fs_;
+};
+
+class ParserTest_Empty : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Empty::Run() {
+  AssertParse("");
+}
+
+class ParserTest_Rules : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Rules::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+
+rule date
+  command = date > $out
+
+build result: cat in_1.cc in-2.O
+
+""");
+
+  AssertEqual(3, state.bindings_.GetRules().size());
+  const Rule* rule = state.bindings_.GetRules().begin()->second;
+  AssertEqual("cat", rule->name());
+  AssertEqual("[cat ][$in][ > ][$out]",
+              rule->GetBinding("command")->Serialize());
+}
+
+class ParserTest_RuleAttributes : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_RuleAttributes::Run() {
+  // Check that all of the allowed rule attributes are parsed ok.
+  AssertParse(
+"""
+rule cat
+  command = a
+  depfile = a
+  deps = a
+  description = a
+  generator = a
+  restat = a
+  rspfile = a
+  rspfile_content = a
+
+""");
+}
+
+class ParserTest_IgnoreIndentedComments : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_IgnoreIndentedComments::Run() {
+  AssertParse(
+"""
+  #indented comment
+rule cat
+  command = cat $in > $out
+  #generator = 1
+  restat = 1 # comment
+  #comment
+build result: cat in_1.cc in-2.O
+  #comment
+
+""");
+
+  AssertEqual(2, state.bindings_.GetRules().size());
+  const Rule* rule = state.bindings_.GetRules().begin()->second;
+  AssertEqual("cat", rule->name());
+  Edge* edge = state.GetNode("result", 0)->in_edge();
+  std::assert(edge->GetBindingBool("restat"));
+  std::assert(!edge->GetBindingBool("generator"));
+}
+
+class ParserTest_IgnoreIndentedBlankLines : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_IgnoreIndentedBlankLines::Run() {
+  // the indented blanks used to cause parse errors
+  AssertParse(
+      "  \nrule cat\n  command = cat $in > $out\n  \nbuild result: cat in_1.cc in-2.O\n  \nvariable=1\n");
+
+  // the variable must be in the top level environment
+  AssertEqual("1", state.bindings_.LookupVariable("variable"));
+}
+
+class ParserTest_ResponseFiles : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_ResponseFiles::Run() {
+  AssertParse(
+"""
+rule cat_rsp
+  command = cat $rspfile > $out
+  rspfile = $rspfile
+  rspfile_content = $in
+
+build out: cat_rsp in
+  rspfile=out.rsp
+
+""");
+
+  AssertEqual(2, state.bindings_.GetRules().size());
+  const Rule* rule = state.bindings_.GetRules().begin()->second;
+  AssertEqual("cat_rsp", rule->name());
+  AssertEqual("[cat ][$rspfile][ > ][$out]",
+              rule->GetBinding("command")->Serialize());
+  AssertEqual("[$rspfile]", rule->GetBinding("rspfile")->Serialize());
+  AssertEqual("[$in]", rule->GetBinding("rspfile_content")->Serialize());
+}
+
+class ParserTest_InNewline : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_InNewline::Run() {
+  AssertParse(
+"""
+rule cat_rsp
+  command = cat $in_newline > $out
+
+build out: cat_rsp in in2
+  rspfile=out.rsp
+
+""");
+
+  AssertEqual(2, state.bindings_.GetRules().size());
+  const Rule* rule = state.bindings_.GetRules().begin()->second;
+  AssertEqual("cat_rsp", rule->name());
+  AssertEqual("[cat ][$in_newline][ > ][$out]",
+              rule->GetBinding("command")->Serialize());
+
+  Edge* edge = state.edges_[0];
+  AssertEqual("cat in\nin2 > out", edge->EvaluateCommand());
+}
+
+class ParserTest_Variables : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Variables::Run() {
+  AssertParse(
+"""
+l = one-letter-test
+rule link
+  command = ld $l $extra $with_under -o $out $in
+
+extra = -pthread
+with_under = -under
+build a: link b c
+nested1 = 1
+nested2 = $nested1/2
+build supernested: link x
+  extra = $nested2/3
+
+""");
+
+  AssertEqual(2, state.edges_.size());
+  Edge* edge = state.edges_[0];
+  AssertEqual("ld one-letter-test -pthread -under -o a b c",
+              edge->EvaluateCommand());
+  AssertEqual("1/2", state.bindings_.LookupVariable("nested2"));
+
+  edge = state.edges_[1];
+  AssertEqual("ld one-letter-test 1/2/3 -under -o supernested x",
+              edge->EvaluateCommand());
+}
+
+class ParserTest_VariableScope : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_VariableScope::Run() {
+  AssertParse(
+"""
+foo = bar
+rule cmd
+  command = cmd $foo $in $out
+
+build inner: cmd a
+  foo = baz
+build outer: cmd b
+
+"""  // Extra newline after build line tickles a regression.
+);
+
+  AssertEqual(2, state.edges_.size());
+  AssertEqual("cmd baz a inner", state.edges_[0]->EvaluateCommand());
+  AssertEqual("cmd bar b outer", state.edges_[1]->EvaluateCommand());
+}
+
+class ParserTest_Continuation : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Continuation::Run() {
+  AssertParse(
+"""
+rule link
+  command = foo bar $
+    baz
+
+build a: link c $
+ d e f
+
+""");
+
+  AssertEqual(2, state.bindings_.GetRules().size());
+  const Rule* rule = state.bindings_.GetRules().begin()->second;
+  AssertEqual("link", rule->name());
+  AssertEqual("[foo bar baz]", rule->GetBinding("command")->Serialize());
+}
+
+class ParserTest_Backslash : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Backslash::Run() {
+  AssertParse(
+"""
+foo = bar\\baz
+foo2 = bar\\ baz
+
+""");
+  AssertEqual("bar\\baz", state.bindings_.LookupVariable("foo"));
+  AssertEqual("bar\\ baz", state.bindings_.LookupVariable("foo2"));
+}
+
+class ParserTest_Comment : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Comment::Run() {
+  AssertParse(
+"""
+# this is a comment
+foo = not # a comment
+
+""");
+  AssertEqual("not # a comment", state.bindings_.LookupVariable("foo"));
+}
+
+class ParserTest_Dollars : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Dollars::Run() {
+  AssertParse(
+"""
+rule foo
+  command = ${out}bar$$baz$$$
+blah
+x = $$dollar
+build $x: foo y
+
+""");
+  AssertEqual("$dollar", state.bindings_.LookupVariable("x"));
+  AssertEqual("'$dollar'bar$baz$blah", state.edges_[0]->EvaluateCommand());
+}
+
+class ParserTest_EscapeSpaces : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_EscapeSpaces::Run() {
+  AssertParse(
+"""
+rule spaces
+  command = something
+build foo$ bar: spaces $$one two$$$ three
+
+""");
+  std::assert(state.LookupNode("foo bar") != nullptr);
+  AssertEqual(state.edges_[0]->outputs_[0]->path(), "foo bar");
+  AssertEqual(state.edges_[0]->inputs_[0]->path(), "$one");
+  AssertEqual(state.edges_[0]->inputs_[1]->path(), "two$ three");
+  AssertEqual(state.edges_[0]->EvaluateCommand(), "something");
+}
+
+class ParserTest_CanonicalizeFile : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_CanonicalizeFile::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build out: cat in/1 in//2
+build in/1: cat
+build in/2: cat
+
+""");
+
+  std::assert(state.LookupNode("in/1") != nullptr);
+  std::assert(state.LookupNode("in/2") != nullptr);
+  std::assert((state.LookupNode("in//1")) == nullptr);
+  std::assert((state.LookupNode("in//2")) == nullptr);
+}
+
+class ParserTest_PathVariables : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_PathVariables::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+dir = out
+build $dir/exe: cat src
+
+""");
+
+  std::assert((state.LookupNode("$dir/exe")) == nullptr);
+  std::assert(state.LookupNode("out/exe") != nullptr);
+}
+
+class ParserTest_CanonicalizePaths : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_CanonicalizePaths::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build ./out.o: cat ./bar/baz/../foo.cc
+
+""");
+
+  std::assert((state.LookupNode("./out.o")) == nullptr);
+  std::assert(state.LookupNode("out.o") != nullptr);
+  std::assert((state.LookupNode("./bar/baz/../foo.cc")) == nullptr);
+  std::assert(state.LookupNode("bar/foo.cc") != nullptr);
+}
+
+class ParserTest_DuplicateEdgeWithMultipleOutputsError : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DuplicateEdgeWithMultipleOutputsError::Run() {
+  const std::string_view kInput = """
+rule cat
+  command = cat $in > $out
+build out1 out2: cat in1
+build out1: cat in2
+build final: cat out1
+
+""";
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:5: multiple rules generate out1\n", err);
+}
+
+class ParserTest_DuplicateEdgeInIncludedFile : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DuplicateEdgeInIncludedFile::Run() {
+  fs_.Create("sub.ninja",
+    """
+rule cat
+  command = cat $in > $out
+build out1 out2: cat in1
+build out1: cat in2
+build final: cat out1
+
+""");
+  const std::string_view kInput = "subninja sub.ninja\n";
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("sub.ninja:5: multiple rules generate out1\n", err);
+}
+
+class ParserTest_PhonySelfReferenceIgnored : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_PhonySelfReferenceIgnored::Run() {
+  AssertParse(
+"build a: phony a\n"
+);
+
+  Node* node = state.LookupNode("a");
+  Edge* edge = node->in_edge();
+  std::assert(edge->inputs_.empty());
+}
+
+class ParserTest_PhonySelfReferenceKept : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_PhonySelfReferenceKept::Run() {
+  const std::string_view kInput = "build a: phony a\n";
+  ManifestParserOptions parser_opts;
+  parser_opts.phony_cycle_action_ = PhonyCycleAction::kPhonyCycleActionError;
+  ManifestParser parser{&state, &fs_, parser_opts};
+  std::string err;
+  std::assert(parser.ParseTest(kInput, &err));
+  AssertEqual("", err);
+
+  Node* node = state.LookupNode("a");
+  Edge* edge = node->in_edge();
+  AssertEqual(edge->inputs_.size(), 1);
+  AssertEqual(edge->inputs_[0], node);
+}
+
+class ParserTest_ReservedWords : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_ReservedWords::Run() {
+  AssertParse(
+"""
+rule build
+  command = rule run $out
+build subninja: build include default foo.cc
+default subninja
+
+""");
+}
+
+class ParserTest_Errors : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Errors::Run() {
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("subn", &err)));
+    AssertEqual("""
+input:1: expected '=', got eof
+subn
+    ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!parser.ParseTest("foobar", &err));
+    AssertEqual("""
+input:1: expected '=', got eof
+foobar
+      ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!parser.ParseTest("x 3", &err));
+    AssertEqual("""
+input:1: expected '=', got identifier
+x 3
+  ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("x = 3", &err)));
+    AssertEqual("""
+input:1: unexpected EOF
+x = 3
+     ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("x = 3\ny 2", &err)));
+    AssertEqual("""
+input:2: expected '=', got identifier
+y 2
+  ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("x = $", &err)));
+    AssertEqual("""
+input:1: bad $-escape (literal $ must be written as $$)
+x = $
+    ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("x = $\n $[\n", &err)));
+    AssertEqual("""
+input:2: bad $-escape (literal $ must be written as $$)
+ $[
+ ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("x = a$\n b$\n $\n", &err)));
+    AssertEqual("input:4: unexpected EOF\n", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("build\n", &err)));
+    AssertEqual("""
+input:1: expected path
+build
+     ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("build x: y z\n", &err)));
+    AssertEqual("""
+input:1: unknown build rule 'y'
+build x: y z
+         ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("build x:: y z\n", &err)));
+    AssertEqual("""
+input:1: expected build command name
+build x:: y z
+        ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cat
+  command = cat ok
+build x: cat $
+ :
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:4: expected newline, got ':'
+ :
+ ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("rule cat\n",
+                                  &err)));
+    AssertEqual("input:2: expected 'command =' line\n", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cat
+  command = echo
+rule cat
+  command = echo
+
+""", &err)));
+    AssertEqual("""
+input:3: duplicate rule 'cat'
+rule cat
+        ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cat
+  command = echo
+  rspfile = cat.rsp
+
+""", &err)));
+    AssertEqual(
+        "input:4: rspfile and rspfile_content need to be both specified\n",
+        err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cat
+  command = ${fafsd
+foo = bar
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:2: bad $-escape (literal $ must be written as $$)
+  command = ${fafsd
+            ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cat
+  command = cat
+build $.: cat foo
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:3: bad $-escape (literal $ must be written as $$)
+build $.: cat foo
+      ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cat
+  command = cat
+build $: cat foo
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:3: expected ':', got newline ($ also escapes ':')
+build $: cat foo
+                ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("rule %foo\n",
+                                  &err)));
+    AssertEqual("""
+input:1: expected rule name
+rule %foo
+     ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cc
+  command = foo
+  othervar = bar
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:3: unexpected variable 'othervar'
+  othervar = bar
+                ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cc
+  command = foo
+build $.: cc bar.cc
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:3: bad $-escape (literal $ must be written as $$)
+build $.: cc bar.cc
+      ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("rule cc\n  command = foo\n  && bar",
+                                  &err)));
+    AssertEqual("""
+input:3: expected variable name
+  && bar
+  ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule cc
+  command = foo
+build $: cc bar.cc
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:3: expected ':', got newline ($ also escapes ':')
+build $: cc bar.cc
+                  ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("default\n",
+                                  &err)));
+    AssertEqual("""
+input:1: expected target name
+default
+       ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("default nonexistent\n",
+                                  &err)));
+    AssertEqual("""
+input:1: unknown target 'nonexistent'
+default nonexistent
+                   ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule r
+  command = r
+build b: r
+default b:
+
+""",
+                                  &err)));
+    AssertEqual("""
+input:4: expected newline, got ':'
+default b:
+         ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("default $a\n", &err)));
+    AssertEqual("""
+input:1: empty path
+default $a
+          ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+rule r
+  command = r
+build $a: r $c
+
+""", &err)));
+    // XXX the line number is wrong; we should evaluate paths in ParseEdge
+    // as we see them, not after we've read them all!
+    AssertEqual("input:4: empty path\n", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    // the indented blank line must terminate the rule
+    // this also verifies that "unexpected (token)" errors are correct
+    std::assert(!(parser.ParseTest(
+        "rule r\n  command = r\n  \n  generator = 1\n", &err)));
+    AssertEqual("input:4: unexpected indent\n", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("pool\n", &err)));
+    AssertEqual("""
+input:1: expected pool name
+pool
+    ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("pool foo\n", &err)));
+    AssertEqual("input:2: expected 'depth =' line\n", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+pool foo
+  depth = 4
+pool foo
+
+""", &err)));
+    AssertEqual("""
+input:3: duplicate pool 'foo'
+pool foo
+        ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+pool foo
+  depth = -1
+
+""", &err)));
+    AssertEqual("""
+input:2: invalid pool depth
+  depth = -1
+            ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    std::assert(!(parser.ParseTest("""
+pool foo
+  bar = 1
+
+""", &err)));
+    AssertEqual("""
+input:2: unexpected variable 'bar'
+  bar = 1
+         ^ near here
+""", err);
+  }
+
+  {
+    State local_state;
+    ManifestParser parser{&local_state, nullptr};
+    std::string err;
+    // Pool names are dereferenced at edge parsing time.
+    std::assert(!(parser.ParseTest("""
+rule run
+  command = echo
+  pool = unnamed_pool
+build out: run in
+
+""", &err)));
+    AssertEqual("input:5: unknown pool name 'unnamed_pool'\n", err);
+  }
+}
+
+class ParserTest_MissingInput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_MissingInput::Run() {
+  State local_state;
+  ManifestParser parser{&local_state, &fs_};
+  std::string err;
+  std::assert(!parser.Load("build.ninja", &err));
+  AssertEqual("loading 'build.ninja': No such file or directory", err);
+}
+
+class ParserTest_MultipleOutputs : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_MultipleOutputs::Run() {
+  State local_state;
+  ManifestParser parser{&local_state, nullptr};
+  std::string err;
+  std::assert(parser.ParseTest("""
+rule cc
+  command = foo
+  depfile = bar
+build a.o b.o: cc c.cc
+
+""",
+                               &err));
+  AssertEqual("", err);
+}
+
+class ParserTest_MultipleOutputsWithDeps : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_MultipleOutputsWithDeps::Run() {
+  State local_state;
+  ManifestParser parser{&local_state, nullptr};
+  std::string err;
+  std::assert(parser.ParseTest("""
+rule cc
+  command = foo
+  deps = gcc
+build a.o b.o: cc c.cc
+
+""",
+                               &err));
+  AssertEqual("", err);
+}
+
+class ParserTest_SubNinja : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_SubNinja::Run() {
+  fs_.Create("test.ninja",
+    """
+var = inner
+build $builddir/inner: varref
+
+""");
+  AssertParse(
+"""
+builddir = some_dir/
+rule varref
+  command = varref $var
+var = outer
+build $builddir/outer: varref
+subninja test.ninja
+build $builddir/outer2: varref
+
+""");
+  AssertEqual(1, fs_.files_read_.size());
+
+  AssertEqual("test.ninja", fs_.files_read_[0]);
+  std::assert(state.LookupNode("some_dir/outer") != nullptr);
+  // Verify our builddir setting is inherited.
+  std::assert(state.LookupNode("some_dir/inner") != nullptr);
+
+  AssertEqual(3, state.edges_.size());
+  AssertEqual("varref outer", state.edges_[0]->EvaluateCommand());
+  AssertEqual("varref inner", state.edges_[1]->EvaluateCommand());
+  AssertEqual("varref outer", state.edges_[2]->EvaluateCommand());
+}
+
+class ParserTest_MissingSubNinja : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_MissingSubNinja::Run() {
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(!(parser.ParseTest("subninja foo.ninja\n", &err)));
+  AssertEqual("""
+input:1: loading 'foo.ninja': No such file or directory
+subninja foo.ninja
+                  ^ near here
+""", err);
+}
+
+class ParserTest_DuplicateRuleInDifferentSubninjas : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DuplicateRuleInDifferentSubninjas::Run() {
+  // Test that rules are scoped to subninjas.
+  fs_.Create("test.ninja", """
+rule cat
+  command = cat
+
+""");
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(parser.ParseTest("""
+rule cat
+  command = cat
+subninja test.ninja
+
+""", &err));
+}
+
+class ParserTest_DuplicateRuleInDifferentSubninjasWithInclude
+    : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DuplicateRuleInDifferentSubninjasWithInclude::Run() {
+  // Test that rules are scoped to subninjas even with includes.
+  fs_.Create("rules.ninja", """
+rule cat
+  command = cat
+
+""");
+  fs_.Create("test.ninja", """
+include rules.ninja
+build x : cat
+
+""");
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(parser.ParseTest("""
+include rules.ninja
+subninja test.ninja
+build y : cat
+
+""", &err));
+}
+
+class ParserTest_Include : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Include::Run() {
+  fs_.Create("include.ninja", "var = inner\n");
+  AssertParse(
+"""
+var = outer
+include include.ninja
+
+""");
+
+  AssertEqual(1, fs_.files_read_.size());
+  AssertEqual("include.ninja", fs_.files_read_[0]);
+  AssertEqual("inner", state.bindings_.LookupVariable("var"));
+}
+
+class ParserTest_BrokenInclude : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_BrokenInclude::Run() {
+  fs_.Create("include.ninja", "build\n");
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(!(parser.ParseTest("include include.ninja\n", &err)));
+  AssertEqual("""
+include.ninja:1: expected path
+build
+     ^ near here
+""", err);
+}
+
+class ParserTest_Implicit : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Implicit::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build foo: cat bar | baz
+
+""");
+
+  Edge* edge = state.LookupNode("foo")->in_edge();
+  std::assert(edge->is_implicit(1));
+}
+
+class ParserTest_OrderOnly : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_OrderOnly::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build foo: cat bar || baz
+
+""");
+
+  Edge* edge = state.LookupNode("foo")->in_edge();
+  std::assert(edge->is_order_only(1));
+}
+
+class ParserTest_Validations : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_Validations::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build foo: cat bar |@ baz
+
+""");
+
+  Edge* edge = state.LookupNode("foo")->in_edge();
+  AssertEqual(edge->validations_.size(), 1);
+  AssertEqual(edge->validations_[0]->path(), "baz");
+}
+
+class ParserTest_ImplicitOutput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_ImplicitOutput::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build foo | imp: cat bar
+
+""");
+
+  Edge* edge = state.LookupNode("imp")->in_edge();
+  AssertEqual(edge->outputs_.size(), 2);
+  std::assert(edge->is_implicit_out(1));
+}
+
+class ParserTest_ImplicitOutputEmpty : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_ImplicitOutputEmpty::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build foo | : cat bar
+
+""");
+
+  Edge* edge = state.LookupNode("foo")->in_edge();
+  AssertEqual(edge->outputs_.size(), 1);
+  std::assert(!edge->is_implicit_out(0));
+}
+
+class ParserTest_ImplicitOutputDupeError : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_ImplicitOutputDupeError::Run() {
+  const std::string_view kInput = """
+rule cat
+  command = cat $in > $out
+build foo baz | foo baq foo: cat bar
+
+""";
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:4: foo is defined as an output multiple times\n", err);
+}
+
+class ParserTest_ImplicitOutputDupesError : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_ImplicitOutputDupesError::Run() {
+  const std::string_view kInput = """
+rule cat
+  command = cat $in > $out
+build foo foo foo | foo foo foo foo: cat bar
+
+""";
+  ManifestParser parser{&state, &fs_};
+  std::string err;
+  std::assert(!parser.ParseTest(kInput, &err));
+  AssertEqual("input:4: foo is defined as an output multiple times\n", err);
+}
+
+class ParserTest_NoExplicitOutput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_NoExplicitOutput::Run() {
+  ManifestParser parser{&state, nullptr};
+  std::string err;
+  std::assert(parser.ParseTest(
+"""
+rule cat
+  command = cat $in > $out
+build | imp : cat bar
+
+""", &err));
+}
+
+class ParserTest_DefaultDefault : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DefaultDefault::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build a: cat foo
+build b: cat foo
+build c: cat foo
+build d: cat foo
+
+""");
+
+  std::string err;
+  AssertEqual(4, state.DefaultNodes(&err).size());
+  AssertEqual("", err);
+}
+
+class ParserTest_DefaultDefaultCycle : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DefaultDefaultCycle::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build a: cat a
+
+""");
+
+  std::string err;
+  AssertEqual(0, state.DefaultNodes(&err).size());
+  AssertEqual("could not determine root nodes of build graph", err);
+}
+
+class ParserTest_DefaultStatements : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DefaultStatements::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build a: cat foo
+build b: cat foo
+build c: cat foo
+build d: cat foo
+third = c
+default a b
+default $third
+
+""");
+
+  std::string err;
+  std::vector<Node*> nodes = state.DefaultNodes(&err);
+  AssertEqual("", err);
+  AssertEqual(3, nodes.size());
+  AssertEqual("a", nodes[0]->path());
+  AssertEqual("b", nodes[1]->path());
+  AssertEqual("c", nodes[2]->path());
+}
+
+class ParserTest_UTF8 : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_UTF8::Run() {
+  AssertParse(
+"""
+rule utf8
+  command = true
+  description = compilaci\xC3\xB3
+
+""");
+}
+
+class ParserTest_CRLF : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_CRLF::Run() {
+  State local_state;
+  ManifestParser parser{&local_state, nullptr};
+  std::string err;
+
+  std::assert(parser.ParseTest("# comment with crlf\r\n", &err));
+  std::assert(parser.ParseTest("foo = foo\nbar = bar\r\n", &err));
+  std::assert(parser.ParseTest(
+      "pool link_pool\r\n  depth = 15\r\n\r\nrule xyz\r\n  command = something$expand \r\n  description = YAY!\r\n",
+      &err));
+}
+
+class ParserTest_DyndepNotSpecified : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DyndepNotSpecified::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build result: cat in
+
+""");
+  Edge* edge = state.GetNode("result", 0)->in_edge();
+  std::assert(edge->dyndep_ == nullptr);
+}
+
+class ParserTest_DyndepNotInput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DyndepNotInput::Run() {
+  State lstate;
+  ManifestParser parser{&lstate, nullptr};
+  std::string err;
+  std::assert(!(parser.ParseTest(
+"""
+rule touch
+  command = touch $out
+build result: touch
+  dyndep = notin
+
+""",
+                               &err)));
+  AssertEqual("input:5: dyndep 'notin' is not an input\n", err);
+}
+
+class ParserTest_DyndepExplicitInput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DyndepExplicitInput::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build result: cat in
+  dyndep = in
+
+""");
+  Edge* edge = state.GetNode("result", 0)->in_edge();
+  std::assert(edge->dyndep_ != nullptr);
+  std::assert(edge->dyndep_->dyndep_pending());
+  AssertEqual(edge->dyndep_->path(), "in");
+}
+
+class ParserTest_DyndepImplicitInput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DyndepImplicitInput::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build result: cat in | dd
+  dyndep = dd
+
+""");
+  Edge* edge = state.GetNode("result", 0)->in_edge();
+  std::assert(edge->dyndep_ != nullptr);
+  std::assert(edge->dyndep_->dyndep_pending());
+  AssertEqual(edge->dyndep_->path(), "dd");
+}
+
+class ParserTest_DyndepOrderOnlyInput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DyndepOrderOnlyInput::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+build result: cat in || dd
+  dyndep = dd
+
+""");
+  Edge* edge = state.GetNode("result", 0)->in_edge();
+  std::assert(edge->dyndep_ != nullptr);
+  std::assert(edge->dyndep_->dyndep_pending());
+  AssertEqual(edge->dyndep_->path(), "dd");
+}
+
+class ParserTest_DyndepRuleInput : public ParserTest {
+ public:
+  void Run();
+};
+
+void ParserTest_DyndepRuleInput::Run() {
+  AssertParse(
+"""
+rule cat
+  command = cat $in > $out
+  dyndep = $in
+build result: cat in
+
+""");
+  Edge* edge = state.GetNode("result", 0)->in_edge();
+  std::assert(edge->dyndep_ != nullptr);
+  std::assert(edge->dyndep_->dyndep_pending());
+  AssertEqual(edge->dyndep_->path(), "in");
+}

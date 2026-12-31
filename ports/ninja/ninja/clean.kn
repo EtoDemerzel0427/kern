@@ -1,0 +1,368 @@
+// Ninja in Kern: src/clean.h and src/clean.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+export struct Cleaner {
+  /// Build a cleaner object with the given @a disk_interface
+  Cleaner(State* state,
+          const BuildConfig& config,
+          DiskInterface* disk_interface);
+
+  /// Clean the given @a target and all the file built for it.
+  /// @return non-zero if an error occurs.
+  int32_t CleanTarget(Node* target);
+  /// Clean the given target @a target.
+  /// @return non-zero if an error occurs.
+  int32_t CleanTarget(const char* target);
+  /// Clean the given target @a targets.
+  /// @return non-zero if an error occurs.
+  int32_t CleanTargets(int32_t target_count, const char** targets);
+
+  /// Clean all built files, except for files created by generator rules.
+  /// @param generator If set, also clean files created by generator rules.
+  /// @return non-zero if an error occurs.
+  int32_t CleanAll(bool generator = false);
+
+  /// Clean all the file built with the given rule @a rule.
+  /// @return non-zero if an error occurs.
+  int32_t CleanRule(const Rule* rule);
+  /// Clean the file produced by the given @a rule.
+  /// @return non-zero if an error occurs.
+  int32_t CleanRule(const char* rule);
+  /// Clean the file produced by the given @a rules.
+  /// @return non-zero if an error occurs.
+  int32_t CleanRules(int32_t rule_count, const char** rules);
+  /// Clean the files produced by previous builds that are no longer in the
+  /// manifest.
+  /// @return non-zero if an error occurs.
+  int32_t CleanDead(const BuildLog::Entries& entries);
+
+  /// @return the number of file cleaned.
+  int32_t cleaned_files_count() const {
+    return cleaned_files_count_;
+  }
+
+  /// @return whether the cleaner is in verbose mode.
+  bool IsVerbose() const {
+    return (config_.verbosity != BuildConfig::Verbosity::QUIET &&
+            (config_.verbosity == BuildConfig::Verbosity::VERBOSE ||
+             config_.dry_run));
+  }
+
+ private:
+  /// Remove the file @a path.
+  /// @return whether the file has been removed.
+  int32_t RemoveFile(const std::string& path);
+  /// @returns whether the file @a path exists.
+  bool FileExists(const std::string& path);
+  void Report(const std::string& path);
+
+  /// Remove the given @a path file only if it has not been already removed.
+  void Remove(const std::string& path);
+  /// @return whether the given @a path has already been removed.
+  bool IsAlreadyRemoved(const std::string& path);
+  /// Remove the depfile and rspfile for an Edge.
+  void RemoveEdgeFiles(Edge* edge);
+
+  /// Helper recursive method for CleanTarget().
+  void DoCleanTarget(Node* target);
+  void PrintHeader();
+  void PrintFooter();
+  void DoCleanRule(const Rule* rule);
+  void Reset();
+
+  /// Load dependencies from dyndep bindings.
+  void LoadDyndeps();
+
+  State* state_;
+  const BuildConfig& config_;
+  DyndepLoader dyndep_loader_;
+  std::flat_set<std::string> removed_;
+  std::unordered_set<Node*> cleaned_;
+  int32_t cleaned_files_count_;
+  DiskInterface* disk_interface_;
+  int32_t status_;
+};
+
+Cleaner::Cleaner(State* state,
+                 const BuildConfig& config,
+                 DiskInterface* disk_interface)
+  : state_(state),
+    config_(config),
+    dyndep_loader_(state, disk_interface),
+    cleaned_files_count_(0),
+    disk_interface_(disk_interface),
+    status_(0) {
+}
+
+int32_t Cleaner::RemoveFile(const std::string& path) {
+  return disk_interface_->RemoveFile(path);
+}
+
+bool Cleaner::FileExists(const std::string& path) {
+  std::string err;
+  TimeStamp mtime = disk_interface_->Stat(path, &err);
+  if (mtime == -1)
+    Error("{}", err);
+  return mtime > 0;  // Treat Stat() errors as "file does not exist".
+}
+
+void Cleaner::Report(const std::string& path) {
+  ++cleaned_files_count_;
+  if (IsVerbose())
+    std::println("Remove {}", path);
+}
+
+void Cleaner::Remove(const std::string& path) {
+  if (!IsAlreadyRemoved(path)) {
+    removed_.insert(path);
+    if (config_.dry_run) {
+      if (FileExists(path))
+        Report(path);
+    } else {
+      int32_t ret = RemoveFile(path);
+      if (ret == 0)
+        Report(path);
+      else if (ret == -1)
+        status_ = 1;
+    }
+  }
+}
+
+bool Cleaner::IsAlreadyRemoved(const std::string& path) {
+  std::flat_set<std::string>::iterator i = removed_.find(path);
+  return (i != removed_.end());
+}
+
+void Cleaner::RemoveEdgeFiles(Edge* edge) {
+  std::string depfile = edge->GetUnescapedDepfile();
+  if (!depfile.empty())
+    Remove(depfile);
+
+  std::string rspfile = edge->GetUnescapedRspfile();
+  if (!rspfile.empty())
+    Remove(rspfile);
+}
+
+void Cleaner::PrintHeader() {
+  if (config_.verbosity == BuildConfig::Verbosity::QUIET)
+    return;
+  std::print("Cleaning...");
+  if (IsVerbose())
+    std::println("");
+  else
+    std::print(" ");
+  std::stdout.flush();
+}
+
+void Cleaner::PrintFooter() {
+  if (config_.verbosity == BuildConfig::Verbosity::QUIET)
+    return;
+  std::println("{} files.", cleaned_files_count_);
+}
+
+int32_t Cleaner::CleanAll(bool generator) {
+  Reset();
+  PrintHeader();
+  LoadDyndeps();
+  for (std::vector<Edge*>::iterator e = state_->edges_.begin();
+       e != state_->edges_.end(); ++e) {
+    // Do not try to remove phony targets
+    if ((*e)->is_phony())
+      continue;
+    // Do not remove generator's files unless generator specified.
+    if (!generator && (*e)->GetBindingBool("generator"))
+      continue;
+    for (std::vector<Node*>::iterator out_node = (*e)->outputs_.begin();
+         out_node != (*e)->outputs_.end(); ++out_node) {
+      Remove((*out_node)->path());
+    }
+
+    RemoveEdgeFiles(*e);
+  }
+  PrintFooter();
+  return status_;
+}
+
+int32_t Cleaner::CleanDead(const BuildLog::Entries& entries) {
+  Reset();
+  PrintHeader();
+  LoadDyndeps();
+  for (typename BuildLog::Entries::const_iterator i = entries.begin();
+       i != entries.end(); ++i) {
+    Node* n = state_->LookupNode(i->first);
+    // Detecting stale outputs works as follows:
+    //
+    // - If it has no Node, it is not in the build graph, or the deps log
+    //   anymore, hence is stale.
+    //
+    // - If it isn't an output or input for any edge, it comes from a stale
+    //   entry in the deps log, but no longer referenced from the build
+    //   graph.
+    //
+    if (n == nullptr || (n->in_edge() == nullptr && n->out_edges().empty())) {
+      Remove(i->first.AsString());
+    }
+  }
+  PrintFooter();
+  return status_;
+}
+
+void Cleaner::DoCleanTarget(Node* target) {
+  if (Edge* e = target->in_edge(); e != nullptr) {
+    // Do not try to remove phony targets
+    if (!e->is_phony()) {
+      Remove(target->path());
+      RemoveEdgeFiles(e);
+    }
+    for (std::vector<Node*>::iterator n = e->inputs_.begin();
+         n != e->inputs_.end(); ++n) {
+      Node* next = *n;
+      // call DoCleanTarget recursively if this node has not been visited
+      if (cleaned_.count(next) == 0) {
+        DoCleanTarget(next);
+      }
+    }
+  }
+
+  // mark this target to be cleaned already
+  cleaned_.insert(target);
+}
+
+int32_t Cleaner::CleanTarget(Node* target) {
+  std::assert(target != nullptr);
+
+  Reset();
+  PrintHeader();
+  LoadDyndeps();
+  DoCleanTarget(target);
+  PrintFooter();
+  return status_;
+}
+
+int32_t Cleaner::CleanTarget(const char* target) {
+  std::assert(target != nullptr);
+
+  Reset();
+  Node* node = state_->LookupNode(std::string_view{target});
+  if (node != nullptr) {
+    CleanTarget(node);
+  } else {
+    Error("unknown target '{}'", target);
+    status_ = 1;
+  }
+  return status_;
+}
+
+int32_t Cleaner::CleanTargets(int32_t target_count, const char** targets) {
+  Reset();
+  PrintHeader();
+  LoadDyndeps();
+  for (int32_t i = 0; i < target_count; ++i) {
+    std::string target_name = targets[i];
+    if (target_name.empty()) {
+      Error("failed to canonicalize '': empty path");
+      status_ = 1;
+      continue;
+    }
+    uint64_t slash_bits{};
+    CanonicalizePath(&target_name, &slash_bits);
+    Node* target = state_->LookupNode(target_name);
+    if (target != nullptr) {
+      if (IsVerbose())
+        std::println("Target {}", target_name);
+      DoCleanTarget(target);
+    } else {
+      Error("unknown target '{}'", target_name);
+      status_ = 1;
+    }
+  }
+  PrintFooter();
+  return status_;
+}
+
+void Cleaner::DoCleanRule(const Rule* rule) {
+  std::assert(rule != nullptr);
+
+  for (std::vector<Edge*>::iterator e = state_->edges_.begin();
+       e != state_->edges_.end(); ++e) {
+    if ((*e)->rule().name() == rule->name()) {
+      for (std::vector<Node*>::iterator out_node = (*e)->outputs_.begin();
+           out_node != (*e)->outputs_.end(); ++out_node) {
+        Remove((*out_node)->path());
+        RemoveEdgeFiles(*e);
+      }
+    }
+  }
+}
+
+int32_t Cleaner::CleanRule(const Rule* rule) {
+  std::assert(rule != nullptr);
+
+  Reset();
+  PrintHeader();
+  LoadDyndeps();
+  DoCleanRule(rule);
+  PrintFooter();
+  return status_;
+}
+
+int32_t Cleaner::CleanRule(const char* rule) {
+  std::assert(rule != nullptr);
+
+  Reset();
+  const Rule* r = state_->bindings_.LookupRule(rule);
+  if (r != nullptr) {
+    CleanRule(r);
+  } else {
+    Error("unknown rule '{}'", rule);
+    status_ = 1;
+  }
+  return status_;
+}
+
+int32_t Cleaner::CleanRules(int32_t rule_count, const char** rules) {
+  std::assert(rules != nullptr);
+
+  Reset();
+  PrintHeader();
+  LoadDyndeps();
+  for (int32_t i = 0; i < rule_count; ++i) {
+    const char* rule_name = rules[i];
+    const Rule* rule = state_->bindings_.LookupRule(rule_name);
+    if (rule != nullptr) {
+      if (IsVerbose())
+        std::println("Rule {}", rule_name);
+      DoCleanRule(rule);
+    } else {
+      Error("unknown rule '{}'", rule_name);
+      status_ = 1;
+    }
+  }
+  PrintFooter();
+  return status_;
+}
+
+void Cleaner::Reset() {
+  status_ = 0;
+  cleaned_files_count_ = 0;
+  removed_.clear();
+  cleaned_.clear();
+}
+
+void Cleaner::LoadDyndeps() {
+  // Load dyndep files that exist, before they are cleaned.
+  for (std::vector<Edge*>::iterator e = state_->edges_.begin();
+       e != state_->edges_.end(); ++e) {
+    Node* dyndep = (*e)->dyndep_;
+    if (dyndep != nullptr && dyndep->dyndep_pending()) {
+      // Capture and ignore errors loading the dyndep file.
+      // We clean as much of the graph as we know.
+      std::string err;
+      dyndep_loader_.LoadDyndeps(dyndep, &err);
+    }
+  }
+}

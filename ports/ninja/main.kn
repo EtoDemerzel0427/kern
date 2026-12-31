@@ -1,0 +1,11 @@
+// Ninja in Kern: main() of src/ninja.cc.
+// An altered version, not the original software; see README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see LICENSE.txt.
+
+import std;
+import ninja;
+
+int32_t main(int32_t argc, const char** argv) {
+  ninja::real_main(argc, argv);
+}

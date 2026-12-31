@@ -1,0 +1,255 @@
+// The part of C and POSIX that Ninja uses, as macOS and Linux have it: Kern
+// does not read C headers.
+
+import std;
+
+export constexpr bool kMacos = std::target::os == std::os::macos;
+
+extern "C" int32_t* __error();
+extern "C" int32_t* __errno_location();
+
+int32_t* ErrnoLocation() {
+  if constexpr (kMacos) {
+    return __error();
+  } else {
+    return __errno_location();
+  }
+}
+/// C's errno.
+export int32_t LastError() { return *ErrnoLocation(); }
+export void SetLastError(int32_t error) { *ErrnoLocation() = error; }
+
+export constexpr int32_t ENOENT = 2;
+export constexpr int32_t EINTR = 4;
+export constexpr int32_t EEXIST = 17;
+export constexpr int32_t ENOTDIR = 20;
+export constexpr int32_t EMFILE = 24;
+export constexpr int32_t ERANGE = 34;
+
+export constexpr int32_t O_RDONLY = 0;
+export constexpr int32_t F_GETFD = 1;
+export constexpr int32_t F_SETFD = 2;
+export constexpr int32_t FD_CLOEXEC = 1;
+
+export constexpr int32_t SIGHUP = 1;
+export constexpr int32_t SIGINT = 2;
+export constexpr int32_t SIGTERM = 15;
+export constexpr int32_t SIG_BLOCK = kMacos ? 1 : 0;
+export constexpr int32_t SIG_SETMASK = kMacos ? 3 : 2;
+
+export constexpr int16_t POSIX_SPAWN_SETPGROUP = 2;
+export constexpr int16_t POSIX_SPAWN_SETSIGMASK = 8;
+export constexpr int16_t POSIX_SPAWN_USEVFORK = 0x40;  // Linux only.
+
+export constexpr int16_t POLLIN = 1;
+export constexpr int16_t POLLPRI = 2;
+export constexpr int32_t FD_SETSIZE = 1024;
+
+export constexpr int32_t SEEK_END = 2;
+export constexpr int32_t _IOFBF = 0;
+export constexpr int32_t _IOLBF = 1;
+export constexpr size_t BUFSIZ = kMacos ? 1024 : 8192;
+
+export constexpr int32_t _SC_NPROCESSORS_ONLN = kMacos ? 58 : 84;
+export constexpr uint64_t TIOCGWINSZ = kMacos ? 0x40087468 : 0x5413;
+
+/// C's FILE, which only the library looks into.
+export struct FILE {};
+
+/// struct stat: only the time of the last change and the size are used, which
+/// Linux has in the same places on x86-64 and ARM.
+struct MacosFileStat {
+  std::array<uint64_t, 6> before{};
+  int64_t st_mtime = 0;
+  int64_t st_mtime_nsec = 0;
+  std::array<uint64_t, 4> between{};
+  int64_t st_size = 0;
+  std::array<uint64_t, 5> after{};
+
+  int64_t size() const { return st_size; }
+};
+struct LinuxFileStat {
+  std::array<uint64_t, 6> before{};
+  int64_t st_size = 0;
+  std::array<uint64_t, 4> between{};
+  int64_t st_mtime = 0;
+  int64_t st_mtime_nsec = 0;
+  std::array<uint64_t, 5> after{};
+
+  int64_t size() const { return st_size; }
+};
+static_assert(sizeof(MacosFileStat) == 144);
+static_assert(sizeof(LinuxFileStat) == 144);
+export using FileStat =
+    std::conditional_t<kMacos, MacosFileStat, LinuxFileStat>;
+
+export using sigset_t =
+    std::conditional_t<kMacos, uint32_t, std::array<uint64_t, 16>>;
+
+/// struct sigaction.
+using SignalHandler = void (*)(int32_t);
+struct MacosSignalAction {
+  SignalHandler sa_handler = nullptr;
+  uint32_t sa_mask = 0;
+  int32_t sa_flags = 0;
+};
+struct LinuxSignalAction {
+  SignalHandler sa_handler = nullptr;
+  std::array<uint64_t, 16> sa_mask{};
+  int32_t sa_flags = 0;
+  void* sa_restorer = nullptr;
+};
+static_assert(sizeof(MacosSignalAction) == 16);
+static_assert(sizeof(LinuxSignalAction) == 152);
+export using SignalAction =
+    std::conditional_t<kMacos, MacosSignalAction, LinuxSignalAction>;
+
+/// A pointer on macOS; on Linux, 80 and 336 bytes.
+export using posix_spawn_file_actions_t =
+    std::array<uint64_t, size_t(kMacos ? 1 : 10)>;
+export using posix_spawnattr_t = std::array<uint64_t, size_t(kMacos ? 1 : 42)>;
+
+export struct pollfd {
+  int32_t fd = -1;
+  int16_t events = 0;
+  int16_t revents = 0;
+};
+
+export struct fd_set {
+  std::array<uint32_t, 32> bits{};
+
+  void Set(int32_t fd) {
+    bits[size_t(fd / 32)] |= uint32_t(1) << uint32_t(fd % 32);
+  }
+  bool Has(int32_t fd) const {
+    return (bits[size_t(fd / 32)] >> uint32_t(fd % 32) & 1) != 0;
+  }
+};
+
+export struct winsize {
+  uint16_t ws_row = 0;
+  uint16_t ws_col = 0;
+  uint16_t ws_xpixel = 0;
+  uint16_t ws_ypixel = 0;
+};
+
+export extern "C" FILE* fopen(const char* path, const char* mode);
+export extern "C" int32_t fclose(FILE* f);
+export extern "C" size_t fread(void* to, size_t size, size_t n, FILE* f);
+export extern "C" size_t fwrite(const void* from, size_t size, size_t n,
+                                FILE* f);
+export extern "C" char* fgets(char* to, int32_t n, FILE* f);
+export extern "C" int32_t fflush(FILE* f);
+export extern "C" int32_t fseek(FILE* f, int64_t offset, int32_t whence);
+export extern "C" int64_t ftell(FILE* f);
+export extern "C" int32_t feof(FILE* f);
+export extern "C" int32_t ferror(FILE* f);
+export extern "C" int32_t fileno(FILE* f);
+export extern "C" int32_t setvbuf(FILE* f, char* buf, int32_t mode, size_t n);
+
+export extern "C" int32_t close(int32_t fd);
+export extern "C" int64_t read(int32_t fd, void* buf, size_t n);
+export extern "C" int32_t fcntl(int32_t fd, int32_t command, ...);
+export extern "C" int32_t ioctl(int32_t fd, uint64_t request, ...);
+export extern "C" int32_t isatty(int32_t fd);
+export extern "C" int32_t pipe(int32_t* fds);
+export extern "C" int32_t stat(const char* path, FileStat* result);
+export extern "C" int32_t fstat(int32_t fd, FileStat* result);
+export extern "C" int32_t mkdir(const char* path, uint32_t mode);
+export extern "C" int32_t remove(const char* path);
+export extern "C" int32_t unlink(const char* path);
+export extern "C" int32_t rename(const char* from, const char* to);
+export extern "C" int32_t truncate(const char* path, int64_t size);
+export extern "C" int32_t chdir(const char* path);
+export extern "C" char* getcwd(char* buf, size_t n);
+
+export extern "C" int32_t posix_spawn(int32_t* pid, const char* path,
+                                      const posix_spawn_file_actions_t* actions,
+                                      const posix_spawnattr_t* attr,
+                                      char* const* argv, char* const* envp);
+export extern "C" int32_t posix_spawn_file_actions_init(
+    posix_spawn_file_actions_t* actions);
+export extern "C" int32_t posix_spawn_file_actions_destroy(
+    posix_spawn_file_actions_t* actions);
+export extern "C" int32_t posix_spawn_file_actions_addclose(
+    posix_spawn_file_actions_t* actions, int32_t fd);
+export extern "C" int32_t posix_spawn_file_actions_adddup2(
+    posix_spawn_file_actions_t* actions, int32_t fd, int32_t new_fd);
+export extern "C" int32_t posix_spawn_file_actions_addopen(
+    posix_spawn_file_actions_t* actions, int32_t fd, const char* path,
+    int32_t flags, uint32_t mode);
+export extern "C" int32_t posix_spawnattr_init(posix_spawnattr_t* attr);
+export extern "C" int32_t posix_spawnattr_destroy(posix_spawnattr_t* attr);
+export extern "C" int32_t posix_spawnattr_setflags(posix_spawnattr_t* attr,
+                                                   int16_t flags);
+export extern "C" int32_t posix_spawnattr_setsigmask(posix_spawnattr_t* attr,
+                                                     const sigset_t* mask);
+export extern "C" int32_t waitpid(int32_t pid, int32_t* status,
+                                  int32_t options);
+export extern "C" int32_t kill(int32_t pid, int32_t signum);
+export extern "C" int32_t sigaction(int32_t signum, const SignalAction* act,
+                                    SignalAction* old);
+export extern "C" int32_t sigprocmask(int32_t how, const sigset_t* set,
+                                      sigset_t* old);
+export extern "C" int32_t sigpending(sigset_t* set);
+export extern "C" int32_t sigemptyset(sigset_t* set);
+export extern "C" int32_t sigaddset(sigset_t* set, int32_t signum);
+export extern "C" int32_t sigismember(const sigset_t* set, int32_t signum);
+export extern "C" int32_t ppoll(pollfd* fds, uint64_t n, const void* timeout,
+                                const sigset_t* mask);
+export extern "C" int32_t pselect(int32_t n, fd_set* to_read, fd_set* to_write,
+                                  fd_set* errors, const void* timeout,
+                                  const sigset_t* mask);
+
+export extern "C" const char* getenv(const char* name);
+export extern "C" char* strerror(int32_t error_number);
+export extern "C" void perror(const char* message);
+export extern "C" int64_t sysconf(int32_t name);
+export extern "C" int32_t getloadavg(double* loads, int32_t n);
+export extern "C" int32_t sched_getaffinity(int32_t pid, size_t size,
+                                            void* set);
+export extern "C" size_t strlen(const char* s);
+export extern "C" int32_t atoi(const char* s);
+export extern "C" int64_t strtoll(const char* s, char** end, int32_t base);
+export extern "C" uint64_t strtoull(const char* s, char** end, int32_t base);
+export extern "C" double strtod(const char* s, char** end);
+export extern "C" void* memchr(const void* s, int32_t c, size_t n);
+export extern "C" int32_t memcmp(const void* a, const void* b, size_t n);
+export extern "C" void* memcpy(void* to, const void* from, size_t n);
+export extern "C" void* memmove(void* to, const void* from, size_t n);
+export extern "C" void* memset(void* to, int32_t c, size_t n);
+
+// C's environ. It is a variable, and Kern declares only functions of C.
+extern "C" char*** _NSGetEnviron();
+extern "C" void* dlsym(void* library, const char* name);
+export char** Environment() {
+  if constexpr (kMacos) {
+    return *_NSGetEnviron();
+  } else {
+    return *static_cast<char***>(dlsym(nullptr, c"environ"));
+  }
+}
+
+// Of the value that waitpid gives.
+export bool WIFEXITED(int32_t status) { return (status & 0x7f) == 0; }
+export int32_t WEXITSTATUS(int32_t status) { return status >> 8 & 0xff; }
+export int32_t WTERMSIG(int32_t status) { return status & 0x7f; }
+export bool WIFSIGNALED(int32_t status) {
+  return WTERMSIG(status) != 0 && WTERMSIG(status) != 0x7f;
+}
+
+// Memory. Ninja keeps the objects of the graph until it ends and says in
+// comments who owns the others, so this port has functions for C++'s new and
+// delete, not std::unique_ptr.
+
+/// C++'s new T(args...).
+export template <typename T, typename... Args>
+T* New(Args&&... args) {
+  return std::construct_at(std::allocate<T>(1), std::forward<Args>(args)...);
+}
+
+/// C++'s delete p; nothing for a null pointer.
+export template <typename T>
+void Delete(T* p) {
+  if (p != nullptr) std::default_delete<T>{}(p);
+}

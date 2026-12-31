@@ -1,0 +1,724 @@
+// Ninja in Kern: src/clean_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::BuildConfig;
+using ninja::BuildLog;
+using ninja::BuildLogUser;
+using ninja::Cleaner;
+using ninja::LoadStatus;
+using ninja::State;
+using ninja::StringPiece;
+
+constexpr std::string_view kCleanTestFile = "CleanTest-tempfile";
+
+struct CleanTest : public StateTestWithBuiltinRules {
+  VirtualFileSystem fs_;
+  BuildConfig config_;
+  void SetUp() override {
+    config_.verbosity = BuildConfig::Verbosity::QUIET;
+  }
+};
+
+class CleanTest_CleanAll : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanAll::Run() {
+  AssertParse(&state_,
+"""
+build in1: cat src1
+build out1: cat in1
+build in2: cat src2
+build out2: cat in2
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(4, cleaner.cleaned_files_count());
+  AssertEqual(4, fs_.files_removed_.size());
+
+  // Check they are removed.
+  std::string err;
+  AssertEqual(0, fs_.Stat("in1", &err));
+  AssertEqual(0, fs_.Stat("out1", &err));
+  AssertEqual(0, fs_.Stat("in2", &err));
+  AssertEqual(0, fs_.Stat("out2", &err));
+  fs_.files_removed_.clear();
+
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanAllDryRun : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanAllDryRun::Run() {
+  AssertParse(&state_,
+"""
+build in1: cat src1
+build out1: cat in1
+build in2: cat src2
+build out2: cat in2
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  config_.dry_run = true;
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(4, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+
+  // Check they are not removed.
+  std::string err;
+  AssertLess(0, fs_.Stat("in1", &err));
+  AssertLess(0, fs_.Stat("out1", &err));
+  AssertLess(0, fs_.Stat("in2", &err));
+  AssertLess(0, fs_.Stat("out2", &err));
+  fs_.files_removed_.clear();
+
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(4, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanTarget : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanTarget::Run() {
+  AssertParse(&state_,
+"""
+build in1: cat src1
+build out1: cat in1
+build in2: cat src2
+build out2: cat in2
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanTarget(c"out1"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+
+  // Check they are removed.
+  std::string err;
+  AssertEqual(0, fs_.Stat("in1", &err));
+  AssertEqual(0, fs_.Stat("out1", &err));
+  AssertLess(0, fs_.Stat("in2", &err));
+  AssertLess(0, fs_.Stat("out2", &err));
+  fs_.files_removed_.clear();
+
+  AssertEqual(0, cleaner.CleanTarget(c"out1"));
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanTargetDryRun : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanTargetDryRun::Run() {
+  AssertParse(&state_,
+"""
+build in1: cat src1
+build out1: cat in1
+build in2: cat src2
+build out2: cat in2
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  config_.dry_run = true;
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanTarget(c"out1"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+
+  // Check they are not removed.
+  std::string err;
+  AssertLess(0, fs_.Stat("in1", &err));
+  AssertLess(0, fs_.Stat("out1", &err));
+  AssertLess(0, fs_.Stat("in2", &err));
+  AssertLess(0, fs_.Stat("out2", &err));
+  fs_.files_removed_.clear();
+
+  AssertEqual(0, cleaner.CleanTarget(c"out1"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanRule : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanRule::Run() {
+  AssertParse(&state_,
+"""
+rule cat_e
+  command = cat -e $in > $out
+build in1: cat_e src1
+build out1: cat in1
+build in2: cat_e src2
+build out2: cat in2
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanRule(c"cat_e"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+
+  // Check they are removed.
+  std::string err;
+  AssertEqual(0, fs_.Stat("in1", &err));
+  AssertLess(0, fs_.Stat("out1", &err));
+  AssertEqual(0, fs_.Stat("in2", &err));
+  AssertLess(0, fs_.Stat("out2", &err));
+  fs_.files_removed_.clear();
+
+  AssertEqual(0, cleaner.CleanRule(c"cat_e"));
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanRuleDryRun : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanRuleDryRun::Run() {
+  AssertParse(&state_,
+"""
+rule cat_e
+  command = cat -e $in > $out
+build in1: cat_e src1
+build out1: cat in1
+build in2: cat_e src2
+build out2: cat in2
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  config_.dry_run = true;
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanRule(c"cat_e"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+
+  // Check they are not removed.
+  std::string err;
+  AssertLess(0, fs_.Stat("in1", &err));
+  AssertLess(0, fs_.Stat("out1", &err));
+  AssertLess(0, fs_.Stat("in2", &err));
+  AssertLess(0, fs_.Stat("out2", &err));
+  fs_.files_removed_.clear();
+
+  AssertEqual(0, cleaner.CleanRule(c"cat_e"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanRuleGenerator : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanRuleGenerator::Run() {
+  AssertParse(&state_,
+"""
+rule regen
+  command = cat $in > $out
+  generator = 1
+build out1: cat in1
+build out2: regen in2
+
+""");
+  fs_.Create("out1", "");
+  fs_.Create("out2", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(1, cleaner.cleaned_files_count());
+  AssertEqual(1, fs_.files_removed_.size());
+
+  fs_.Create("out1", "");
+
+  AssertEqual(0, cleaner.CleanAll(/*generator=*/true));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanDepFile : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanDepFile::Run() {
+  AssertParse(&state_,
+"""
+rule cc
+  command = cc $in > $out
+  depfile = $out.d
+build out1: cc in1
+
+""");
+  fs_.Create("out1", "");
+  fs_.Create("out1.d", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanDepFileOnCleanTarget : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanDepFileOnCleanTarget::Run() {
+  AssertParse(&state_,
+"""
+rule cc
+  command = cc $in > $out
+  depfile = $out.d
+build out1: cc in1
+
+""");
+  fs_.Create("out1", "");
+  fs_.Create("out1.d", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanTarget(c"out1"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanDepFileOnCleanRule : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanDepFileOnCleanRule::Run() {
+  AssertParse(&state_,
+"""
+rule cc
+  command = cc $in > $out
+  depfile = $out.d
+build out1: cc in1
+
+""");
+  fs_.Create("out1", "");
+  fs_.Create("out1.d", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanRule(c"cc"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanDyndep : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanDyndep::Run() {
+  // Verify that a dyndep file can be loaded to discover a new output
+  // to be cleaned.
+  AssertParse(&state_,
+"""
+build out: cat in || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("in", "");
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out | out.imp: dyndep
+
+""");
+  fs_.Create("out", "");
+  fs_.Create("out.imp", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+
+  std::string err;
+  AssertEqual(0, fs_.Stat("out", &err));
+  AssertEqual(0, fs_.Stat("out.imp", &err));
+}
+
+class CleanTest_CleanDyndepMissing : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanDyndepMissing::Run() {
+  // Verify that a missing dyndep file is tolerated.
+  AssertParse(&state_,
+"""
+build out: cat in || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("in", "");
+  fs_.Create("out", "");
+  fs_.Create("out.imp", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(1, cleaner.cleaned_files_count());
+  AssertEqual(1, fs_.files_removed_.size());
+
+  std::string err;
+  AssertEqual(0, fs_.Stat("out", &err));
+  AssertEqual(1, fs_.Stat("out.imp", &err));
+}
+
+class CleanTest_CleanRspFile : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanRspFile::Run() {
+  AssertParse(&state_,
+"""
+rule cc
+  command = cc $in > $out
+  rspfile = $rspfile
+  rspfile_content=$in
+build out1: cc in1
+  rspfile = cc1.rsp
+
+""");
+  fs_.Create("out1", "");
+  fs_.Create("cc1.rsp", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(2, fs_.files_removed_.size());
+}
+
+class CleanTest_CleanRsp : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanRsp::Run() {
+  AssertParse(
+      &state_,
+      "rule cat_rsp \n  command = cat $rspfile > $out\n  rspfile = $rspfile\n  rspfile_content = $in\nbuild in1: cat src1\nbuild out1: cat in1\nbuild in2: cat_rsp src2\n  rspfile=in2.rsp\nbuild out2: cat_rsp in2\n  rspfile=out2.rsp\n");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  fs_.Create("in2.rsp", "");
+  fs_.Create("out2.rsp", "");
+  fs_.Create("in2", "");
+  fs_.Create("out2", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanTarget(c"out1"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanTarget(c"in2"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertEqual(0, cleaner.CleanRule(c"cat_rsp"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+
+  AssertEqual(6, fs_.files_removed_.size());
+
+  // Check they are removed.
+  std::string err;
+  AssertEqual(0, fs_.Stat("in1", &err));
+  AssertEqual(0, fs_.Stat("out1", &err));
+  AssertEqual(0, fs_.Stat("in2", &err));
+  AssertEqual(0, fs_.Stat("out2", &err));
+  AssertEqual(0, fs_.Stat("in2.rsp", &err));
+  AssertEqual(0, fs_.Stat("out2.rsp", &err));
+}
+
+class CleanTest_CleanFailure : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanFailure::Run() {
+  AssertParse(&state_,
+                                      "build dir: cat src1\n");
+  fs_.MakeDir("dir");
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertNotEqual(0, cleaner.CleanAll());
+}
+
+class CleanTest_CleanPhony : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanPhony::Run() {
+  std::string err;
+  AssertParse(&state_,
+"""
+build phony: phony t1 t2
+build t1: cat
+build t2: cat
+
+""");
+
+  fs_.Create("phony", "");
+  fs_.Create("t1", "");
+  fs_.Create("t2", "");
+
+  // Check that CleanAll does not remove "phony".
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertLess(0, fs_.Stat("phony", &err));
+
+  fs_.Create("t1", "");
+  fs_.Create("t2", "");
+
+  // Check that CleanTarget does not remove "phony".
+  AssertEqual(0, cleaner.CleanTarget(c"phony"));
+  AssertEqual(2, cleaner.cleaned_files_count());
+  AssertLess(0, fs_.Stat("phony", &err));
+}
+
+class CleanTest_CleanDepFileAndRspFileWithSpaces : public CleanTest {
+ public:
+  void Run();
+};
+
+void CleanTest_CleanDepFileAndRspFileWithSpaces::Run() {
+  AssertParse(&state_,
+"""
+rule cc_dep
+  command = cc $in > $out
+  depfile = $out.d
+rule cc_rsp
+  command = cc $in > $out
+  rspfile = $out.rsp
+  rspfile_content = $in
+build out$ 1: cc_dep in$ 1
+build out$ 2: cc_rsp in$ 1
+
+""");
+  fs_.Create("out 1", "");
+  fs_.Create("out 2", "");
+  fs_.Create("out 1.d", "");
+  fs_.Create("out 2.rsp", "");
+
+  Cleaner cleaner{&state_, config_, &fs_};
+  AssertEqual(0, cleaner.CleanAll());
+  AssertEqual(4, cleaner.cleaned_files_count());
+  AssertEqual(4, fs_.files_removed_.size());
+
+  std::string err;
+  AssertEqual(0, fs_.Stat("out 1", &err));
+  AssertEqual(0, fs_.Stat("out 2", &err));
+  AssertEqual(0, fs_.Stat("out 1.d", &err));
+  AssertEqual(0, fs_.Stat("out 2.rsp", &err));
+}
+
+struct CleanDeadTest : public CleanTest, public BuildLogUser{
+  void SetUp() override {
+    // In case a crashing test left a stale file behind.
+    Unlink(kCleanTestFile);
+    CleanTest::SetUp();
+  }
+  void TearDown() override {
+    Unlink(kCleanTestFile);
+  }
+  bool IsPathDead(StringPiece) const override { return false; }
+};
+
+class CleanDeadTest_CleanDead : public CleanDeadTest {
+ public:
+  void Run();
+};
+
+void CleanDeadTest_CleanDead::Run() {
+  State state;
+  AssertParse(&state,
+"""
+rule cat
+  command = cat $in > $out
+build out1: cat in
+build out2: cat in
+
+""");
+  AssertParse(&state_,
+"build out2: cat in\n"
+);
+  fs_.Create("in", "");
+  fs_.Create("out1", "");
+  fs_.Create("out2", "");
+
+  BuildLog log1;
+  std::string err;
+  std::assert(log1.OpenForWrite(kCleanTestFile, *this, &err));
+  AssertEqual("", err);
+  log1.RecordCommand(state.edges_[0], 15, 18);
+  log1.RecordCommand(state.edges_[1], 20, 25);
+  log1.Close();
+
+  BuildLog log2;
+  std::assert(log2.Load(kCleanTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+  AssertEqual(2, log2.entries().size());
+  std::assert(log2.LookupByOutput("out1") != nullptr);
+  std::assert(log2.LookupByOutput("out2") != nullptr);
+
+  // First use the manifest that describe how to build out1.
+  Cleaner cleaner1{&state, config_, &fs_};
+  AssertEqual(0, cleaner1.CleanDead(log2.entries()));
+  AssertEqual(0, cleaner1.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+  AssertNotEqual(0, fs_.Stat("in", &err));
+  AssertNotEqual(0, fs_.Stat("out1", &err));
+  AssertNotEqual(0, fs_.Stat("out2", &err));
+
+  // Then use the manifest that does not build out1 anymore.
+  Cleaner cleaner2{&state_, config_, &fs_};
+  AssertEqual(0, cleaner2.CleanDead(log2.entries()));
+  AssertEqual(1, cleaner2.cleaned_files_count());
+  AssertEqual(1, fs_.files_removed_.size());
+  AssertEqual("out1", *(fs_.files_removed_.begin()));
+  AssertNotEqual(0, fs_.Stat("in", &err));
+  AssertEqual(0, fs_.Stat("out1", &err));
+  AssertNotEqual(0, fs_.Stat("out2", &err));
+
+  // Nothing to do now.
+  AssertEqual(0, cleaner2.CleanDead(log2.entries()));
+  AssertEqual(0, cleaner2.cleaned_files_count());
+  AssertEqual(1, fs_.files_removed_.size());
+  AssertEqual("out1", *(fs_.files_removed_.begin()));
+  AssertNotEqual(0, fs_.Stat("in", &err));
+  AssertEqual(0, fs_.Stat("out1", &err));
+  AssertNotEqual(0, fs_.Stat("out2", &err));
+  log2.Close();
+}
+
+class CleanDeadTest_CleanDeadPreservesInputs : public CleanDeadTest {
+ public:
+  void Run();
+};
+
+void CleanDeadTest_CleanDeadPreservesInputs::Run() {
+  State state;
+  AssertParse(&state,
+"""
+rule cat
+  command = cat $in > $out
+build out1: cat in
+build out2: cat in
+
+""");
+  // This manifest does not build out1 anymore, but makes
+  // it an implicit input. CleanDead should detect this
+  // and preserve it.
+  AssertParse(&state_,
+"build out2: cat in | out1\n"
+);
+  fs_.Create("in", "");
+  fs_.Create("out1", "");
+  fs_.Create("out2", "");
+
+  BuildLog log1;
+  std::string err;
+  std::assert(log1.OpenForWrite(kCleanTestFile, *this, &err));
+  AssertEqual("", err);
+  log1.RecordCommand(state.edges_[0], 15, 18);
+  log1.RecordCommand(state.edges_[1], 20, 25);
+  log1.Close();
+
+  BuildLog log2;
+  std::assert(log2.Load(kCleanTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+  AssertEqual(2, log2.entries().size());
+  std::assert(log2.LookupByOutput("out1") != nullptr);
+  std::assert(log2.LookupByOutput("out2") != nullptr);
+
+  // First use the manifest that describe how to build out1.
+  Cleaner cleaner1{&state, config_, &fs_};
+  AssertEqual(0, cleaner1.CleanDead(log2.entries()));
+  AssertEqual(0, cleaner1.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+  AssertNotEqual(0, fs_.Stat("in", &err));
+  AssertNotEqual(0, fs_.Stat("out1", &err));
+  AssertNotEqual(0, fs_.Stat("out2", &err));
+
+  // Then use the manifest that does not build out1 anymore.
+  Cleaner cleaner2{&state_, config_, &fs_};
+  AssertEqual(0, cleaner2.CleanDead(log2.entries()));
+  AssertEqual(0, cleaner2.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+  AssertNotEqual(0, fs_.Stat("in", &err));
+  AssertNotEqual(0, fs_.Stat("out1", &err));
+  AssertNotEqual(0, fs_.Stat("out2", &err));
+
+  // Nothing to do now.
+  AssertEqual(0, cleaner2.CleanDead(log2.entries()));
+  AssertEqual(0, cleaner2.cleaned_files_count());
+  AssertEqual(0, fs_.files_removed_.size());
+  AssertNotEqual(0, fs_.Stat("in", &err));
+  AssertNotEqual(0, fs_.Stat("out1", &err));
+  AssertNotEqual(0, fs_.Stat("out2", &err));
+  log2.Close();
+}

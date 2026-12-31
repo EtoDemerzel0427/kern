@@ -1,0 +1,353 @@
+// Ninja in Kern: src/subprocess.h and src/subprocess-posix.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2012 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Subprocess wraps a single async subprocess.  It is entirely
+/// passive: it expects the caller to notify it when its fds are ready
+/// for reading, as well as call Finish() to reap the child once done()
+/// is true.
+export struct Subprocess {
+  ~Subprocess();
+
+  /// Returns ExitSuccess on successful process exit, ExitInterrupted if
+  /// the process was interrupted, ExitFailure if it otherwise failed.
+  ExitStatus Finish();
+
+  bool Done() const;
+
+  const std::string& GetOutput() const;
+
+  /// Only for SubprocessSet, which makes them all. Public for New().
+  Subprocess(bool use_console);
+
+ private:
+  bool Start(SubprocessSet* set, const std::string& command);
+  void OnPipeReady();
+
+  std::string buf_;
+
+  int32_t fd_;
+  int32_t pid_;
+  bool use_console_;
+
+  friend struct SubprocessSet;
+};
+
+/// SubprocessSet runs a ppoll/pselect() loop around a set of Subprocesses.
+/// DoWork() waits for any state change in subprocesses; finished_
+/// is a queue of subprocesses as they finish.
+export struct SubprocessSet {
+  SubprocessSet();
+  ~SubprocessSet();
+
+  Subprocess* Add(const std::string& command, bool use_console = false);
+  bool DoWork();
+  Subprocess* NextFinished();
+  void Clear();
+
+  std::vector<Subprocess*> running_;
+  std::queue<Subprocess*> finished_;
+
+  static void SetInterruptedFlag(int32_t signum);
+  static void HandlePendingInterruption();
+  /// Store the signal number that causes the interruption.
+  /// 0 if not interruption.
+  static constinit int32_t interrupted_ = 0;
+
+  static bool IsInterrupted() { return interrupted_ != 0; }
+
+  SignalAction old_int_act_{};
+  SignalAction old_term_act_{};
+  SignalAction old_hup_act_{};
+  sigset_t old_mask_{};
+};
+
+Subprocess::Subprocess(bool use_console) : fd_(-1), pid_(-1),
+                                           use_console_(use_console) {
+}
+
+Subprocess::~Subprocess() {
+  if (fd_ >= 0)
+    close(fd_);
+  // Reap child if forgotten.
+  if (pid_ != -1)
+    Finish();
+}
+
+bool Subprocess::Start(SubprocessSet* set, const std::string& command) {
+  std::array<int32_t, 2> output_pipe{};
+  if (pipe(output_pipe.data()) < 0)
+    Fatal("pipe: {}", ErrorText(LastError()));
+  fd_ = output_pipe[0];
+  // On Linux, we use ppoll in DoWork(); on macOS we use pselect
+  // and so must avoid overly-large FDs.
+  if (kMacos && fd_ >= FD_SETSIZE)
+    Fatal("pipe: {}", ErrorText(EMFILE));
+  SetCloseOnExec(fd_);
+
+  posix_spawn_file_actions_t action{};
+  int32_t err = posix_spawn_file_actions_init(&action);
+  if (err != 0)
+    Fatal("posix_spawn_file_actions_init: {}", ErrorText(err));
+
+  err = posix_spawn_file_actions_addclose(&action, output_pipe[0]);
+  if (err != 0)
+    Fatal("posix_spawn_file_actions_addclose: {}", ErrorText(err));
+
+  posix_spawnattr_t attr{};
+  err = posix_spawnattr_init(&attr);
+  if (err != 0)
+    Fatal("posix_spawnattr_init: {}", ErrorText(err));
+
+  int16_t flags = 0;
+
+  flags |= POSIX_SPAWN_SETSIGMASK;
+  err = posix_spawnattr_setsigmask(&attr, &set->old_mask_);
+  if (err != 0)
+    Fatal("posix_spawnattr_setsigmask: {}", ErrorText(err));
+  // Signals which are set to be caught in the calling process image are set to
+  // default action in the new process image, so no explicit
+  // POSIX_SPAWN_SETSIGDEF parameter is needed.
+
+  if (!use_console_) {
+    // Put the child in its own process group, so ctrl-c won't reach it.
+    flags |= POSIX_SPAWN_SETPGROUP;
+    // No need to posix_spawnattr_setpgroup(&attr, 0), it's the default.
+
+    // Open /dev/null over stdin.
+    err = posix_spawn_file_actions_addopen(&action, 0, c"/dev/null", O_RDONLY,
+          0);
+    if (err != 0) {
+      Fatal("posix_spawn_file_actions_addopen: {}", ErrorText(err));
+    }
+
+    err = posix_spawn_file_actions_adddup2(&action, output_pipe[1], 1);
+    if (err != 0)
+      Fatal("posix_spawn_file_actions_adddup2: {}", ErrorText(err));
+    err = posix_spawn_file_actions_adddup2(&action, output_pipe[1], 2);
+    if (err != 0)
+      Fatal("posix_spawn_file_actions_adddup2: {}", ErrorText(err));
+    err = posix_spawn_file_actions_addclose(&action, output_pipe[1]);
+    if (err != 0)
+      Fatal("posix_spawn_file_actions_addclose: {}", ErrorText(err));
+    // In the console case, output_pipe is still inherited by the child and
+    // closed when the subprocess finishes, which then notifies ninja.
+  }
+  if constexpr (!kMacos) {
+    flags |= POSIX_SPAWN_USEVFORK;
+  }
+
+  err = posix_spawnattr_setflags(&attr, flags);
+  if (err != 0)
+    Fatal("posix_spawnattr_setflags: {}", ErrorText(err));
+
+  // posix_spawn does not write to the arguments.
+  std::array<char*, 4> spawned_args = {
+      const_cast<char*>(c"/bin/sh"), const_cast<char*>(c"-c"),
+      const_cast<char*>(command.c_str()), nullptr };
+  err = posix_spawn(&pid_, c"/bin/sh", &action, &attr, spawned_args.data(),
+                    Environment());
+  if (err != 0)
+    Fatal("posix_spawn: {}", ErrorText(err));
+
+  err = posix_spawnattr_destroy(&attr);
+  if (err != 0)
+    Fatal("posix_spawnattr_destroy: {}", ErrorText(err));
+  err = posix_spawn_file_actions_destroy(&action);
+  if (err != 0)
+    Fatal("posix_spawn_file_actions_destroy: {}", ErrorText(err));
+
+  close(output_pipe[1]);
+  return true;
+}
+
+void Subprocess::OnPipeReady() {
+  std::array<char, 4096> buf{};
+  int64_t len = read(fd_, buf.data(), buf.size());
+  if (len > 0) {
+    buf_.append(std::string_view{buf.data(), size_t(len)});
+  } else {
+    if (len < 0)
+      Fatal("read: {}", ErrorText(LastError()));
+    close(fd_);
+    fd_ = -1;
+  }
+}
+
+ExitStatus Subprocess::Finish() {
+  std::assert(pid_ != -1);
+  int32_t status{};
+  if (waitpid(pid_, &status, 0) < 0)
+    Fatal("waitpid({}): {}", pid_, ErrorText(LastError()));
+  pid_ = -1;
+
+  if (WIFEXITED(status)) {
+    int32_t exit = WEXITSTATUS(status);
+    if (exit == 0)
+      return ExitStatus::ExitSuccess;
+  } else if (WIFSIGNALED(status)) {
+    if (WTERMSIG(status) == SIGINT || WTERMSIG(status) == SIGTERM
+        || WTERMSIG(status) == SIGHUP)
+      return ExitStatus::ExitInterrupted;
+  }
+  return ExitStatus::ExitFailure;
+}
+
+bool Subprocess::Done() const {
+  return fd_ == -1;
+}
+
+const std::string& Subprocess::GetOutput() const {
+  return buf_;
+}
+
+void SubprocessSet::SetInterruptedFlag(int32_t signum) {
+  interrupted_ = signum;
+}
+
+void SubprocessSet::HandlePendingInterruption() {
+  sigset_t pending{};
+  sigemptyset(&pending);
+  if (sigpending(&pending) == -1) {
+    perror(c"ninja: sigpending");
+    return;
+  }
+  if (sigismember(&pending, SIGINT) != 0)
+    interrupted_ = SIGINT;
+  else if (sigismember(&pending, SIGTERM) != 0)
+    interrupted_ = SIGTERM;
+  else if (sigismember(&pending, SIGHUP) != 0)
+    interrupted_ = SIGHUP;
+}
+
+SubprocessSet::SubprocessSet() {
+  sigset_t set{};
+  sigemptyset(&set);
+  sigaddset(&set, SIGINT);
+  sigaddset(&set, SIGTERM);
+  sigaddset(&set, SIGHUP);
+  if (sigprocmask(SIG_BLOCK, &set, &old_mask_) < 0)
+    Fatal("sigprocmask: {}", ErrorText(LastError()));
+
+  SignalAction act{};
+  act.sa_handler = SetInterruptedFlag;
+  if (sigaction(SIGINT, &act, &old_int_act_) < 0)
+    Fatal("sigaction: {}", ErrorText(LastError()));
+  if (sigaction(SIGTERM, &act, &old_term_act_) < 0)
+    Fatal("sigaction: {}", ErrorText(LastError()));
+  if (sigaction(SIGHUP, &act, &old_hup_act_) < 0)
+    Fatal("sigaction: {}", ErrorText(LastError()));
+}
+
+SubprocessSet::~SubprocessSet() {
+  Clear();
+
+  if (sigaction(SIGINT, &old_int_act_, nullptr) < 0)
+    Fatal("sigaction: {}", ErrorText(LastError()));
+  if (sigaction(SIGTERM, &old_term_act_, nullptr) < 0)
+    Fatal("sigaction: {}", ErrorText(LastError()));
+  if (sigaction(SIGHUP, &old_hup_act_, nullptr) < 0)
+    Fatal("sigaction: {}", ErrorText(LastError()));
+  if (sigprocmask(SIG_SETMASK, &old_mask_, nullptr) < 0)
+    Fatal("sigprocmask: {}", ErrorText(LastError()));
+}
+
+Subprocess* SubprocessSet::Add(const std::string& command, bool use_console) {
+  Subprocess* subprocess = New<Subprocess>(use_console);
+  if (!subprocess->Start(this, command)) {
+    Delete(subprocess);
+    return nullptr;
+  }
+  running_.push_back(subprocess);
+  return subprocess;
+}
+
+bool SubprocessSet::DoWork() {
+  // One way for each system, as in the original: ppoll on Linux, and on macOS,
+  // which has no ppoll, pselect.
+  std::vector<pollfd> fds;
+  fd_set set{};
+  int32_t nfds = 0;
+
+  for (std::vector<Subprocess*>::iterator i = running_.begin();
+       i != running_.end(); ++i) {
+    int32_t fd = (*i)->fd_;
+    if (fd < 0)
+      continue;
+    if constexpr (kMacos) {
+      set.Set(fd);
+      nfds = std::max(nfds, fd + 1);
+    } else {
+      fds.push_back(pollfd{.fd = fd, .events = POLLIN | POLLPRI});
+    }
+  }
+
+  interrupted_ = 0;
+  int32_t ret = 0;
+  if constexpr (kMacos) {
+    ret = pselect(nfds, &set, nullptr, nullptr, nullptr, &old_mask_);
+  } else {
+    ret = ppoll(fds.data(), uint64_t(fds.size()), nullptr, &old_mask_);
+  }
+  if (ret == -1) {
+    if (LastError() != EINTR) {
+      perror(kMacos ? c"ninja: pselect" : c"ninja: ppoll");
+      return false;
+    }
+    return IsInterrupted();
+  }
+
+  HandlePendingInterruption();
+  if (IsInterrupted())
+    return true;
+
+  size_t cur_nfd = 0;
+  for (std::vector<Subprocess*>::iterator i = running_.begin();
+       i != running_.end(); ) {
+    int32_t fd = (*i)->fd_;
+    bool ready = false;
+    if (fd >= 0) {
+      if constexpr (kMacos) {
+        ready = set.Has(fd);
+      } else {
+        std::assert(fd == fds[cur_nfd].fd);
+        ready = fds[cur_nfd++].revents != 0;
+      }
+    }
+    if (ready) {
+      (*i)->OnPipeReady();
+      if ((*i)->Done()) {
+        finished_.push(*i);
+        i = running_.erase(i);
+        continue;
+      }
+    }
+    ++i;
+  }
+
+  return IsInterrupted();
+}
+
+Subprocess* SubprocessSet::NextFinished() {
+  if (finished_.empty())
+    return nullptr;
+  Subprocess* subproc = finished_.front();
+  finished_.pop();
+  return subproc;
+}
+
+void SubprocessSet::Clear() {
+  for (std::vector<Subprocess*>::iterator i = running_.begin();
+       i != running_.end(); ++i)
+    // Since the foreground process is in our process group, it will receive
+    // the interruption signal (i.e. SIGINT or SIGTERM) at the same time as us.
+    if (!(*i)->use_console_)
+      kill(-(*i)->pid_, interrupted_);
+  for (std::vector<Subprocess*>::iterator i = running_.begin();
+       i != running_.end(); ++i)
+    Delete(*i);
+  running_.clear();
+}

@@ -1,0 +1,42 @@
+// Ninja in Kern: src/json.h and src/json.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2021 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+// Encode a string in JSON format without encolsing quotes
+export std::string EncodeJSONString(const std::string& in) {
+  constexpr std::string_view hex_digits = "0123456789abcdef";
+  std::string out;
+  out.reserve(size_t(double(in.length()) * 1.2));
+  for (std::string::const_iterator it = in.begin(); it != in.end(); ++it) {
+    char c = *it;
+    if (c == '\b')
+      out += "\\b";
+    else if (c == '\f')
+      out += "\\f";
+    else if (c == '\n')
+      out += "\\n";
+    else if (c == '\r')
+      out += "\\r";
+    else if (c == '\t')
+      out += "\\t";
+    else if ('\0' <= c && c < ' ') {
+      out += "\\u00";
+      out += hex_digits[size_t(c) >> 4];
+      out += hex_digits[size_t(c) & 0xf];
+    } else if (c == '\\')
+      out += "\\\\";
+    else if (c == '\"')
+      out += "\\\"";
+    else
+      out += c;
+  }
+  return out;
+}
+
+// Print a string in JSON format to stdout without enclosing quotes
+export void PrintJSONString(const std::string& in) {
+  std::print("{}", EncodeJSONString(in));
+}

@@ -1,0 +1,1366 @@
+// Ninja in Kern: src/graph_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::DependencyScan;
+using ninja::Edge;
+using ninja::EdgePriorityQueue;
+using ninja::ManifestParserOptions;
+using ninja::Node;
+using ninja::PhonyCycleAction;
+using ninja::Plan;
+using ninja::TimeStamp;
+
+struct GraphTest : public StateTestWithBuiltinRules {
+  GraphTest() : scan_(&state_, nullptr, nullptr, &fs_, nullptr) {}
+
+  VirtualFileSystem fs_;
+  DependencyScan scan_;
+};
+
+class GraphTest_MissingImplicit : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_MissingImplicit::Run() {
+  AssertParse(&state_,
+"build out: cat in | implicit\n");
+  fs_.Create("in", "");
+  fs_.Create("out", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  // A missing implicit dep *should* make the output dirty.
+  // (In fact, a build will fail.)
+  // This is a change from prior semantics of ninja.
+  std::assert(GetNode("out")->dirty());
+}
+
+class GraphTest_ModifiedImplicit : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ModifiedImplicit::Run() {
+  AssertParse(&state_,
+"build out: cat in | implicit\n");
+  fs_.Create("in", "");
+  fs_.Create("out", "");
+  fs_.Tick();
+  fs_.Create("implicit", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  // A modified implicit dep should make the output dirty.
+  std::assert(GetNode("out")->dirty());
+}
+
+class GraphTest_FunkyMakefilePath : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_FunkyMakefilePath::Run() {
+  AssertParse(&state_,
+"""
+rule catdep
+  depfile = $out.d
+  command = cat $in > $out
+build out.o: catdep foo.cc
+
+""");
+  fs_.Create("foo.cc",  "");
+  fs_.Create("out.o.d", "out.o: ./foo/../implicit.h\n");
+  fs_.Create("out.o", "");
+  fs_.Tick();
+  fs_.Create("implicit.h", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.o"), nullptr, &err));
+  AssertEqual("", err);
+
+  // implicit.h has changed, though our depfile refers to it with a
+  // non-canonical path; we should still find it.
+  std::assert(GetNode("out.o")->dirty());
+}
+
+class GraphTest_ExplicitImplicit : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ExplicitImplicit::Run() {
+  AssertParse(&state_,
+"""
+rule catdep
+  depfile = $out.d
+  command = cat $in > $out
+build implicit.h: cat data
+build out.o: catdep foo.cc || implicit.h
+
+""");
+  fs_.Create("implicit.h", "");
+  fs_.Create("foo.cc", "");
+  fs_.Create("out.o.d", "out.o: implicit.h\n");
+  fs_.Create("out.o", "");
+  fs_.Tick();
+  fs_.Create("data", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.o"), nullptr, &err));
+  AssertEqual("", err);
+
+  // We have both an implicit and an dep on implicit.h.
+  // The implicit dep should "win" (in the sense that it should cause
+  // the output to be dirty).
+  std::assert(GetNode("out.o")->dirty());
+}
+
+class GraphTest_ImplicitOutputParse : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ImplicitOutputParse::Run() {
+  AssertParse(&state_,
+"build out | out.imp: cat in\n");
+
+  Edge* edge = GetNode("out")->in_edge();
+  AssertEqual(2, edge->outputs_.size());
+  AssertEqual("out", edge->outputs_[0]->path());
+  AssertEqual("out.imp", edge->outputs_[1]->path());
+  AssertEqual(1, edge->implicit_outs_);
+  AssertEqual(edge, GetNode("out.imp")->in_edge());
+}
+
+class GraphTest_ImplicitOutputMissing : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ImplicitOutputMissing::Run() {
+  AssertParse(&state_,
+"build out | out.imp: cat in\n");
+  fs_.Create("in", "");
+  fs_.Create("out", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(GetNode("out")->dirty());
+  std::assert(GetNode("out.imp")->dirty());
+}
+
+class GraphTest_ImplicitOutputOutOfDate : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ImplicitOutputOutOfDate::Run() {
+  AssertParse(&state_,
+"build out | out.imp: cat in\n");
+  fs_.Create("out.imp", "");
+  fs_.Tick();
+  fs_.Create("in", "");
+  fs_.Create("out", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(GetNode("out")->dirty());
+  std::assert(GetNode("out.imp")->dirty());
+}
+
+class GraphTest_ImplicitOutputOnlyParse : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ImplicitOutputOnlyParse::Run() {
+  AssertParse(&state_,
+"build | out.imp: cat in\n");
+
+  Edge* edge = GetNode("out.imp")->in_edge();
+  AssertEqual(1, edge->outputs_.size());
+  AssertEqual("out.imp", edge->outputs_[0]->path());
+  AssertEqual(1, edge->implicit_outs_);
+  AssertEqual(edge, GetNode("out.imp")->in_edge());
+}
+
+class GraphTest_ImplicitOutputOnlyMissing : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ImplicitOutputOnlyMissing::Run() {
+  AssertParse(&state_,
+"build | out.imp: cat in\n");
+  fs_.Create("in", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.imp"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(GetNode("out.imp")->dirty());
+}
+
+class GraphTest_ImplicitOutputOnlyOutOfDate : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_ImplicitOutputOnlyOutOfDate::Run() {
+  AssertParse(&state_,
+"build | out.imp: cat in\n");
+  fs_.Create("out.imp", "");
+  fs_.Tick();
+  fs_.Create("in", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.imp"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(GetNode("out.imp")->dirty());
+}
+
+class GraphTest_PathWithCurrentDirectory : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_PathWithCurrentDirectory::Run() {
+  AssertParse(&state_,
+"""
+rule catdep
+  depfile = $out.d
+  command = cat $in > $out
+build ./out.o: catdep ./foo.cc
+
+""");
+  fs_.Create("foo.cc", "");
+  fs_.Create("out.o.d", "out.o: foo.cc\n");
+  fs_.Create("out.o", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.o"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(!GetNode("out.o")->dirty());
+}
+
+class GraphTest_RootNodes : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_RootNodes::Run() {
+  AssertParse(&state_,
+"""
+build out1: cat in1
+build mid1: cat in1
+build out2: cat mid1
+build out3 out4: cat mid1
+
+""");
+
+  std::string err;
+  std::vector<Node*> root_nodes = state_.RootNodes(&err);
+  AssertEqual(4, root_nodes.size());
+  for (size_t i = 0; i < root_nodes.size(); ++i) {
+    std::string name = root_nodes[i]->path();
+    AssertEqual("out", name.substr(0, 3));
+  }
+}
+
+class GraphTest_CollectInputs : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CollectInputs::Run() {
+  AssertParse(
+      &state_,
+      "build out$ 1: cat in1 in2 in$ with$ space | implicit || order_only\n");
+
+  std::vector<std::string> inputs;
+  Edge* edge = GetNode("out 1")->in_edge();
+
+  // Test without shell escaping.
+  inputs.clear();
+  edge->CollectInputs(false, &inputs);
+  AssertEqual(5, inputs.size());
+  AssertEqual("in1", inputs[0]);
+  AssertEqual("in2", inputs[1]);
+  AssertEqual("in with space", inputs[2]);
+  AssertEqual("implicit", inputs[3]);
+  AssertEqual("order_only", inputs[4]);
+
+  // Test with shell escaping.
+  inputs.clear();
+  edge->CollectInputs(true, &inputs);
+  AssertEqual(5, inputs.size());
+  AssertEqual("in1", inputs[0]);
+  AssertEqual("in2", inputs[1]);
+  AssertEqual("'in with space'", inputs[2]);
+  AssertEqual("implicit", inputs[3]);
+  AssertEqual("order_only", inputs[4]);
+}
+
+class GraphTest_VarInOutPathEscaping : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_VarInOutPathEscaping::Run() {
+  AssertParse(&state_,
+"build a$ b: cat no'space with$ space$$ no\"space2\n");
+
+  Edge* edge = GetNode("a b")->in_edge();
+  AssertEqual("cat 'no'\\''space' 'with space$' 'no\"space2' > 'a b'",
+              edge->EvaluateCommand());
+}
+
+// Regression test for https://github.com/ninja-build/ninja/issues/380
+class GraphTest_DepfileWithCanonicalizablePath : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DepfileWithCanonicalizablePath::Run() {
+  AssertParse(&state_,
+"""
+rule catdep
+  depfile = $out.d
+  command = cat $in > $out
+build ./out.o: catdep ./foo.cc
+
+""");
+  fs_.Create("foo.cc", "");
+  fs_.Create("out.o.d", "out.o: bar/../foo.cc\n");
+  fs_.Create("out.o", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.o"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(!GetNode("out.o")->dirty());
+}
+
+// Regression test for https://github.com/ninja-build/ninja/issues/404
+class GraphTest_DepfileRemoved : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DepfileRemoved::Run() {
+  AssertParse(&state_,
+"""
+rule catdep
+  depfile = $out.d
+  command = cat $in > $out
+build ./out.o: catdep ./foo.cc
+
+""");
+  fs_.Create("foo.h", "");
+  fs_.Create("foo.cc", "");
+  fs_.Tick();
+  fs_.Create("out.o.d", "out.o: foo.h\n");
+  fs_.Create("out.o", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out.o"), nullptr, &err));
+  AssertEqual("", err);
+  std::assert(!GetNode("out.o")->dirty());
+
+  state_.Reset();
+  fs_.RemoveFile("out.o.d");
+  std::assert(scan_.RecomputeDirty(GetNode("out.o"), nullptr, &err));
+  AssertEqual("", err);
+  std::assert(GetNode("out.o")->dirty());
+}
+
+// Check that rule-level variables are in scope for eval.
+class GraphTest_RuleVariablesInScope : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_RuleVariablesInScope::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  depfile = x
+  command = depfile is $depfile
+build out: r in
+
+""");
+  Edge* edge = GetNode("out")->in_edge();
+  AssertEqual("depfile is x", edge->EvaluateCommand());
+}
+
+// Check that build statements can override rule builtins like depfile.
+class GraphTest_DepfileOverride : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DepfileOverride::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  depfile = x
+  command = unused
+build out: r in
+  depfile = y
+
+""");
+  Edge* edge = GetNode("out")->in_edge();
+  AssertEqual("y", edge->GetBinding("depfile"));
+}
+
+// Check that overridden values show up in expansion of rule-level bindings.
+class GraphTest_DepfileOverrideParent : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DepfileOverrideParent::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  depfile = x
+  command = depfile is $depfile
+build out: r in
+  depfile = y
+
+""");
+  Edge* edge = GetNode("out")->in_edge();
+  AssertEqual("depfile is y", edge->GetBinding("command"));
+}
+
+// Verify that building a nested phony rule prints "no work to do"
+class GraphTest_NestedPhonyPrintsDone : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_NestedPhonyPrintsDone::Run() {
+  AssertParse(&state_,
+"build n1: phony \nbuild n2: phony n1\n"
+  );
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("n2"), nullptr, &err));
+  AssertEqual("", err);
+
+  Plan plan_;
+  std::assert(plan_.AddTarget(GetNode("n2"), &err));
+  AssertEqual("", err);
+
+  AssertEqual(0, plan_.command_edge_count());
+  std::assert(!plan_.more_to_do());
+}
+
+class GraphTest_PhonySelfReferenceError : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_PhonySelfReferenceError::Run() {
+  ManifestParserOptions parser_opts;
+  parser_opts.phony_cycle_action_ = PhonyCycleAction::kPhonyCycleActionError;
+  AssertParse(&state_,
+"build a: phony a\n",
+  parser_opts);
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("a"), nullptr, &err));
+  AssertEqual("dependency cycle: a -> a [-w phonycycle=err]", err);
+}
+
+class GraphTest_DependencyCycle : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DependencyCycle::Run() {
+  AssertParse(&state_,
+"""
+build out: cat mid
+build mid: cat in
+build in: cat pre
+build pre: cat out
+
+""");
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("dependency cycle: out -> mid -> in -> pre -> out", err);
+}
+
+class GraphTest_CycleInEdgesButNotInNodes1 : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleInEdgesButNotInNodes1::Run() {
+  std::string err;
+  AssertParse(&state_,
+"build a b: cat a\n");
+  std::assert(!scan_.RecomputeDirty(GetNode("b"), nullptr, &err));
+  AssertEqual("dependency cycle: a -> a", err);
+}
+
+class GraphTest_CycleInEdgesButNotInNodes2 : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleInEdgesButNotInNodes2::Run() {
+  std::string err;
+  AssertParse(&state_,
+"build b a: cat a\n");
+  std::assert(!scan_.RecomputeDirty(GetNode("b"), nullptr, &err));
+  AssertEqual("dependency cycle: a -> a", err);
+}
+
+class GraphTest_CycleInEdgesButNotInNodes3 : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleInEdgesButNotInNodes3::Run() {
+  std::string err;
+  AssertParse(&state_,
+"""
+build a b: cat c
+build c: cat a
+
+""");
+  std::assert(!scan_.RecomputeDirty(GetNode("b"), nullptr, &err));
+  AssertEqual("dependency cycle: a -> c -> a", err);
+}
+
+class GraphTest_CycleInEdgesButNotInNodes4 : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleInEdgesButNotInNodes4::Run() {
+  std::string err;
+  AssertParse(&state_,
+"""
+build d: cat c
+build c: cat b
+build b: cat a
+build a e: cat d
+build f: cat e
+
+""");
+  std::assert(!scan_.RecomputeDirty(GetNode("f"), nullptr, &err));
+  AssertEqual("dependency cycle: a -> d -> c -> b -> a", err);
+}
+
+// Verify that cycles in graphs with multiple outputs are handled correctly
+// in RecomputeDirty() and don't cause deps to be loaded multiple times.
+class GraphTest_CycleWithLengthZeroFromDepfile : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleWithLengthZeroFromDepfile::Run() {
+  AssertParse(&state_,
+"""
+rule deprule
+   depfile = dep.d
+   command = unused
+build a b: deprule
+
+"""
+  );
+  fs_.Create("dep.d", "a: b\n");
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("a"), nullptr, &err));
+  AssertEqual("dependency cycle: b -> b", err);
+
+  // Despite the depfile causing edge to be a cycle (it has outputs a and b,
+  // but the depfile also adds b as an input), the deps should have been loaded
+  // only once:
+  Edge* edge = GetNode("a")->in_edge();
+  AssertEqual(1, edge->inputs_.size());
+  AssertEqual("b", edge->inputs_[0]->path());
+}
+
+// Like CycleWithLengthZeroFromDepfile but with a higher cycle length.
+class GraphTest_CycleWithLengthOneFromDepfile : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleWithLengthOneFromDepfile::Run() {
+  AssertParse(&state_,
+"""
+rule deprule
+   depfile = dep.d
+   command = unused
+rule r
+   command = unused
+build a b: deprule
+build c: r b
+
+"""
+  );
+  fs_.Create("dep.d", "a: c\n");
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("a"), nullptr, &err));
+  AssertEqual("dependency cycle: b -> c -> b", err);
+
+  // Despite the depfile causing edge to be a cycle (|edge| has outputs a and b,
+  // but c's in_edge has b as input but the depfile also adds |edge| as
+  // output)), the deps should have been loaded only once:
+  Edge* edge = GetNode("a")->in_edge();
+  AssertEqual(1, edge->inputs_.size());
+  AssertEqual("c", edge->inputs_[0]->path());
+}
+
+// Like CycleWithLengthOneFromDepfile but building a node one hop away from
+// the cycle.
+class GraphTest_CycleWithLengthOneFromDepfileOneHopAway : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_CycleWithLengthOneFromDepfileOneHopAway::Run() {
+  AssertParse(&state_,
+"""
+rule deprule
+   depfile = dep.d
+   command = unused
+rule r
+   command = unused
+build a b: deprule
+build c: r b
+build d: r a
+
+"""
+  );
+  fs_.Create("dep.d", "a: c\n");
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("d"), nullptr, &err));
+  AssertEqual("dependency cycle: b -> c -> b", err);
+
+  // Despite the depfile causing edge to be a cycle (|edge| has outputs a and b,
+  // but c's in_edge has b as input but the depfile also adds |edge| as
+  // output)), the deps should have been loaded only once:
+  Edge* edge = GetNode("a")->in_edge();
+  AssertEqual(1, edge->inputs_.size());
+  AssertEqual("c", edge->inputs_[0]->path());
+}
+
+class GraphTest_DyndepLoadTrivial : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadTrivial::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r in || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out: dyndep
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual("", err);
+  std::assert(!GetNode("dd")->dyndep_pending());
+
+  Edge* edge = GetNode("out")->in_edge();
+  AssertEqual(1, edge->outputs_.size());
+  AssertEqual("out", edge->outputs_[0]->path());
+  AssertEqual(2, edge->inputs_.size());
+  AssertEqual("in", edge->inputs_[0]->path());
+  AssertEqual("dd", edge->inputs_[1]->path());
+  AssertEqual(0, edge->implicit_deps_);
+  AssertEqual(1, edge->order_only_deps_);
+  std::assert(!edge->GetBindingBool("restat"));
+}
+
+class GraphTest_DyndepLoadImplicit : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadImplicit::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out1: r in || dd
+  dyndep = dd
+build out2: r in
+
+"""
+  );
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out1: dyndep | out2
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual("", err);
+  std::assert(!GetNode("dd")->dyndep_pending());
+
+  Edge* edge = GetNode("out1")->in_edge();
+  AssertEqual(1, edge->outputs_.size());
+  AssertEqual("out1", edge->outputs_[0]->path());
+  AssertEqual(3, edge->inputs_.size());
+  AssertEqual("in", edge->inputs_[0]->path());
+  AssertEqual("out2", edge->inputs_[1]->path());
+  AssertEqual("dd", edge->inputs_[2]->path());
+  AssertEqual(1, edge->implicit_deps_);
+  AssertEqual(1, edge->order_only_deps_);
+  std::assert(!edge->GetBindingBool("restat"));
+}
+
+class GraphTest_DyndepLoadMissingFile : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadMissingFile::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r in || dd
+  dyndep = dd
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(!scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual("loading 'dd': No such file or directory", err);
+}
+
+class GraphTest_DyndepLoadMissingEntry : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadMissingEntry::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r in || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd",
+"ninja_dyndep_version = 1\n"
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(!scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual("'out' not mentioned in its dyndep file 'dd'", err);
+}
+
+class GraphTest_DyndepLoadExtraEntry : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadExtraEntry::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r in || dd
+  dyndep = dd
+build out2: r in || dd
+
+"""
+  );
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out: dyndep
+build out2: dyndep
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(!scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual(
+      "dyndep file 'dd' mentions output 'out2' whose build statement does not have a dyndep binding for the file",
+      err);
+}
+
+class GraphTest_DyndepLoadOutputWithMultipleRules1 : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadOutputWithMultipleRules1::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out1 | out-twice.imp: r in1
+build out2: r in2 || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out2 | out-twice.imp: dyndep
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(!scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual("multiple rules generate out-twice.imp", err);
+}
+
+class GraphTest_DyndepLoadOutputWithMultipleRules2 : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadOutputWithMultipleRules2::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out1: r in1 || dd1
+  dyndep = dd1
+build out2: r in2 || dd2
+  dyndep = dd2
+
+"""
+  );
+  fs_.Create("dd1",
+"""
+ninja_dyndep_version = 1
+build out1 | out-twice.imp: dyndep
+
+"""
+  );
+  fs_.Create("dd2",
+"""
+ninja_dyndep_version = 1
+build out2 | out-twice.imp: dyndep
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd1")->dyndep_pending());
+  std::assert(scan_.LoadDyndeps(GetNode("dd1"), &err));
+  AssertEqual("", err);
+  std::assert(GetNode("dd2")->dyndep_pending());
+  std::assert(!scan_.LoadDyndeps(GetNode("dd2"), &err));
+  AssertEqual("multiple rules generate out-twice.imp", err);
+}
+
+class GraphTest_DyndepLoadMultiple : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepLoadMultiple::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out1: r in1 || dd
+  dyndep = dd
+build out2: r in2 || dd
+  dyndep = dd
+build outNot: r in3 || dd
+
+"""
+  );
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out1 | out1imp: dyndep | in1imp
+build out2: dyndep | in2imp
+  restat = 1
+
+"""
+  );
+
+  std::string err;
+  std::assert(GetNode("dd")->dyndep_pending());
+  std::assert(scan_.LoadDyndeps(GetNode("dd"), &err));
+  AssertEqual("", err);
+  std::assert(!GetNode("dd")->dyndep_pending());
+
+  Edge* edge1 = GetNode("out1")->in_edge();
+  AssertEqual(2, edge1->outputs_.size());
+  AssertEqual("out1", edge1->outputs_[0]->path());
+  AssertEqual("out1imp", edge1->outputs_[1]->path());
+  AssertEqual(1, edge1->implicit_outs_);
+  AssertEqual(3, edge1->inputs_.size());
+  AssertEqual("in1", edge1->inputs_[0]->path());
+  AssertEqual("in1imp", edge1->inputs_[1]->path());
+  AssertEqual("dd", edge1->inputs_[2]->path());
+  AssertEqual(1, edge1->implicit_deps_);
+  AssertEqual(1, edge1->order_only_deps_);
+  std::assert(!edge1->GetBindingBool("restat"));
+  AssertEqual(edge1, GetNode("out1imp")->in_edge());
+  Node* in1imp = GetNode("in1imp");
+  AssertEqual(1, in1imp->out_edges().size());
+  AssertEqual(edge1, in1imp->out_edges()[0]);
+
+  Edge* edge2 = GetNode("out2")->in_edge();
+  AssertEqual(1, edge2->outputs_.size());
+  AssertEqual("out2", edge2->outputs_[0]->path());
+  AssertEqual(0, edge2->implicit_outs_);
+  AssertEqual(3, edge2->inputs_.size());
+  AssertEqual("in2", edge2->inputs_[0]->path());
+  AssertEqual("in2imp", edge2->inputs_[1]->path());
+  AssertEqual("dd", edge2->inputs_[2]->path());
+  AssertEqual(1, edge2->implicit_deps_);
+  AssertEqual(1, edge2->order_only_deps_);
+  std::assert(edge2->GetBindingBool("restat"));
+  Node* in2imp = GetNode("in2imp");
+  AssertEqual(1, in2imp->out_edges().size());
+  AssertEqual(edge2, in2imp->out_edges()[0]);
+}
+
+class GraphTest_DyndepFileMissing : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileMissing::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r || dd
+  dyndep = dd
+
+"""
+  );
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("loading 'dd': No such file or directory", err);
+}
+
+class GraphTest_DyndepFileError : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileError::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd",
+"ninja_dyndep_version = 1\n"
+  );
+
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("'out' not mentioned in its dyndep file 'dd'", err);
+}
+
+class GraphTest_DyndepImplicitInputNewer : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepImplicitInputNewer::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out: dyndep | in
+
+"""
+  );
+  fs_.Create("out", "");
+  fs_.Tick();
+  fs_.Create("in", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(!GetNode("in")->dirty());
+  std::assert(!GetNode("dd")->dirty());
+
+  // "out" is dirty due to dyndep-specified implicit input
+  std::assert(GetNode("out")->dirty());
+}
+
+class GraphTest_DyndepFileReady : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileReady::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build dd: r dd-in
+build out: r || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd-in", "");
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out: dyndep | in
+
+"""
+  );
+  fs_.Create("out", "");
+  fs_.Tick();
+  fs_.Create("in", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(!GetNode("in")->dirty());
+  std::assert(!GetNode("dd")->dirty());
+  std::assert(GetNode("dd")->in_edge()->outputs_ready());
+
+  // "out" is dirty due to dyndep-specified implicit input
+  std::assert(GetNode("out")->dirty());
+}
+
+class GraphTest_DyndepFileNotClean : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileNotClean::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build dd: r dd-in
+build out: r || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd", "this-should-not-be-loaded");
+  fs_.Tick();
+  fs_.Create("dd-in", "");
+  fs_.Create("out", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(GetNode("dd")->dirty());
+  std::assert(!GetNode("dd")->in_edge()->outputs_ready());
+
+  // "out" is clean but not ready since "dd" is not ready
+  std::assert(!GetNode("out")->dirty());
+  std::assert(!GetNode("out")->in_edge()->outputs_ready());
+}
+
+class GraphTest_DyndepFileNotReady : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileNotReady::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build tmp: r
+build dd: r dd-in || tmp
+build out: r || dd
+  dyndep = dd
+
+"""
+  );
+  fs_.Create("dd", "this-should-not-be-loaded");
+  fs_.Create("dd-in", "");
+  fs_.Tick();
+  fs_.Create("out", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(!GetNode("dd")->dirty());
+  std::assert(!GetNode("dd")->in_edge()->outputs_ready());
+  std::assert(!GetNode("out")->dirty());
+  std::assert(!GetNode("out")->in_edge()->outputs_ready());
+}
+
+class GraphTest_DyndepFileSecondNotReady : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileSecondNotReady::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build dd1: r dd1-in
+build dd2-in: r || dd1
+  dyndep = dd1
+build dd2: r dd2-in
+build out: r || dd2
+  dyndep = dd2
+
+"""
+  );
+  fs_.Create("dd1", "");
+  fs_.Create("dd2", "");
+  fs_.Create("dd2-in", "");
+  fs_.Tick();
+  fs_.Create("dd1-in", "");
+  fs_.Create("out", "");
+
+  std::string err;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("", err);
+
+  std::assert(GetNode("dd1")->dirty());
+  std::assert(!GetNode("dd1")->in_edge()->outputs_ready());
+  std::assert(!GetNode("dd2")->dirty());
+  std::assert(!GetNode("dd2")->in_edge()->outputs_ready());
+  std::assert(!GetNode("out")->dirty());
+  std::assert(!GetNode("out")->in_edge()->outputs_ready());
+}
+
+class GraphTest_DyndepFileCircular : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_DyndepFileCircular::Run() {
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out: r in || dd
+  depfile = out.d
+  dyndep = dd
+build in: r circ
+
+"""
+  );
+  fs_.Create("out.d", "out: inimp\n");
+  fs_.Create("dd",
+"""
+ninja_dyndep_version = 1
+build out | circ: dyndep
+
+"""
+  );
+  fs_.Create("out", "");
+
+  Edge* edge = GetNode("out")->in_edge();
+  std::string err;
+  std::assert(!scan_.RecomputeDirty(GetNode("out"), nullptr, &err));
+  AssertEqual("dependency cycle: circ -> in -> circ", err);
+
+  // Verify that "out.d" was loaded exactly once despite
+  // circular reference discovered from dyndep file.
+  AssertEqual(3, edge->inputs_.size());
+  AssertEqual("in", edge->inputs_[0]->path());
+  AssertEqual("inimp", edge->inputs_[1]->path());
+  AssertEqual("dd", edge->inputs_[2]->path());
+  AssertEqual(1, edge->implicit_deps_);
+  AssertEqual(1, edge->order_only_deps_);
+}
+
+class GraphTest_Validation : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_Validation::Run() {
+  AssertParse(&state_,
+"""
+build out: cat in |@ validate
+build validate: cat in
+
+""");
+
+  fs_.Create("in", "");
+  std::string err;
+  std::vector<Node*> validation_nodes;
+  std::assert(scan_.RecomputeDirty(GetNode("out"), &validation_nodes, &err));
+  AssertEqual("", err);
+
+  AssertEqual(validation_nodes.size(), 1);
+  AssertEqual(validation_nodes[0]->path(), "validate");
+
+  std::assert(GetNode("out")->dirty());
+  std::assert(GetNode("validate")->dirty());
+}
+
+// Check that phony's dependencies' mtimes are propagated.
+class GraphTest_PhonyDepsMtimes : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_PhonyDepsMtimes::Run() {
+  std::string err;
+  AssertParse(&state_,
+"""
+rule touch
+ command = touch $out
+build in_ph: phony in1
+build out1: touch in_ph
+
+""");
+  fs_.Create("in1", "");
+  fs_.Create("out1", "");
+  Node* out1 = GetNode("out1");
+  Node* in1  = GetNode("in1");
+
+  std::assert(scan_.RecomputeDirty(out1, nullptr, &err));
+  std::assert(!out1->dirty());
+
+  // Get the mtime of out1
+  std::assert(in1->Stat(&fs_, &err));
+  std::assert(out1->Stat(&fs_, &err));
+  TimeStamp out1Mtime1 = out1->mtime();
+  TimeStamp in1Mtime1 = in1->mtime();
+
+  // Touch in1. This should cause out1 to be dirty
+  state_.Reset();
+  fs_.Tick();
+  fs_.Create("in1", "");
+
+  std::assert(in1->Stat(&fs_, &err));
+  AssertGreater(in1->mtime(), in1Mtime1);
+
+  std::assert(scan_.RecomputeDirty(out1, nullptr, &err));
+  AssertGreater(in1->mtime(), in1Mtime1);
+  AssertEqual(out1->mtime(), out1Mtime1);
+  std::assert(out1->dirty());
+}
+
+// Test that EdgeQueue correctly prioritizes by critical time
+class GraphTest_EdgeQueuePriority : public GraphTest {
+ public:
+  void Run();
+};
+
+void GraphTest_EdgeQueuePriority::Run() {
+
+  AssertParse(&state_,
+"""
+rule r
+  command = unused
+build out1: r in1
+build out2: r in2
+build out3: r in3
+
+""");
+
+  constexpr size_t n_edges = 3;
+  std::array<Edge*, n_edges> edges = {
+    GetNode("out1")->in_edge(),
+    GetNode("out2")->in_edge(),
+    GetNode("out3")->in_edge(),
+  };
+
+  // Output is largest critical time to smallest
+  for (size_t i = 0; i < n_edges; ++i) {
+    edges[i]->set_critical_path_weight(int64_t(i * 10));
+  }
+
+  EdgePriorityQueue queue;
+  for (size_t i = 0; i < n_edges; ++i) {
+    queue.push(edges[i]);
+  }
+
+  AssertEqual(queue.size(), n_edges);
+  for (size_t i = 0; i < n_edges; ++i) {
+    AssertEqual(queue.top(), edges[n_edges - 1 - i]);
+    queue.pop();
+  }
+  std::assert(queue.empty());
+
+  // When there is ambiguity, the lowest edge id comes first
+  for (size_t i = 0; i < n_edges; ++i) {
+    edges[i]->set_critical_path_weight(0);
+  }
+
+  queue.push(edges[1]);
+  queue.push(edges[2]);
+  queue.push(edges[0]);
+
+  for (size_t i = 0; i < n_edges; ++i) {
+    AssertEqual(queue.top(), edges[i]);
+    queue.pop();
+  }
+  std::assert(queue.empty());
+}

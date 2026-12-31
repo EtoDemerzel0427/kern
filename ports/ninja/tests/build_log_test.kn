@@ -1,0 +1,402 @@
+// Ninja in Kern: src/build_log_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+import ninja;
+
+using ninja::BuildLog;
+using ninja::BuildLogUser;
+using ninja::DiskInterface;
+using ninja::FILE;
+using ninja::LoadStatus;
+using ninja::ReadFile;
+using ninja::FileReader;
+using ninja::StringPiece;
+using ninja::TimeStamp;
+using ninja::Truncate;
+
+constexpr std::string_view kBuildLogTestFile = "BuildLogTest-tempfile";
+
+struct BuildLogTest : public StateTestWithBuiltinRules, public BuildLogUser {
+  void SetUp() override {
+    // In case a crashing test left a stale file behind.
+    Unlink(kBuildLogTestFile);
+  }
+  void TearDown() override {
+    Unlink(kBuildLogTestFile);
+  }
+  bool IsPathDead(StringPiece s) const override { return false; }
+};
+
+class BuildLogTest_WriteRead : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_WriteRead::Run() {
+  AssertParse(&state_,
+"""
+build out: cat mid
+build mid: cat in
+
+""");
+
+  BuildLog log1;
+  std::string err;
+  std::assert(log1.OpenForWrite(kBuildLogTestFile, *this, &err));
+  AssertEqual("", err);
+  log1.RecordCommand(state_.edges_[0], 15, 18);
+  log1.RecordCommand(state_.edges_[1], 20, 25);
+  log1.Close();
+
+  BuildLog log2;
+  std::assert(log2.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  AssertEqual(2, log1.entries().size());
+  AssertEqual(2, log2.entries().size());
+  BuildLog::LogEntry* e1 = log1.LookupByOutput("out");
+  std::assert(e1 != nullptr);
+  BuildLog::LogEntry* e2 = log2.LookupByOutput("out");
+  std::assert(e2 != nullptr);
+  std::assert(*e1 == *e2);
+  AssertEqual(15, e1->start_time);
+  AssertEqual("out", e1->output);
+}
+
+class BuildLogTest_FirstWriteAddsSignature : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_FirstWriteAddsSignature::Run() {
+  const std::string_view kExpectedVersion = "# ninja log vX\n";
+  const size_t kVersionPos = kExpectedVersion.size() - 2;  // Points at 'X'.
+
+  BuildLog log;
+  std::string contents;
+  std::string err;
+
+  std::assert(log.OpenForWrite(kBuildLogTestFile, *this, &err));
+  AssertEqual("", err);
+  log.Close();
+
+  AssertEqual(0, ReadFile(kBuildLogTestFile, &contents, &err));
+  AssertEqual("", err);
+  if (contents.size() >= kVersionPos)
+    contents[kVersionPos] = 'X';
+  AssertEqual(kExpectedVersion, contents);
+
+  // Opening the file anew shouldn't add a second version string.
+  std::assert(log.OpenForWrite(kBuildLogTestFile, *this, &err));
+  AssertEqual("", err);
+  log.Close();
+
+  contents.clear();
+  AssertEqual(0, ReadFile(kBuildLogTestFile, &contents, &err));
+  AssertEqual("", err);
+  if (contents.size() >= kVersionPos)
+    contents[kVersionPos] = 'X';
+  AssertEqual(kExpectedVersion, contents);
+}
+
+class BuildLogTest_DoubleEntry : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_DoubleEntry::Run() {
+  WriteText(
+      kBuildLogTestFile,
+      std::format("# ninja log v6\n0\t1\t2\tout\t{:x}\n0\t1\t2\tout\t{:x}\n",
+                  BuildLog::LogEntry::HashCommand("command abc"),
+                  BuildLog::LogEntry::HashCommand("command def")));
+
+  std::string err;
+  BuildLog log;
+  std::assert(log.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  BuildLog::LogEntry* e = log.LookupByOutput("out");
+  std::assert(e != nullptr);
+  AssertHash("command def", e->command_hash);
+}
+
+class BuildLogTest_Truncate : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_Truncate::Run() {
+  AssertParse(&state_,
+"""
+build out: cat mid
+build mid: cat in
+
+""");
+
+  {
+    BuildLog log1;
+    std::string err;
+    std::assert(log1.OpenForWrite(kBuildLogTestFile, *this, &err));
+    AssertEqual("", err);
+    log1.RecordCommand(state_.edges_[0], 15, 18);
+    log1.RecordCommand(state_.edges_[1], 20, 25);
+    log1.Close();
+  }
+  const int64_t file_bytes = FileSize(kBuildLogTestFile);
+  AssertGreater(file_bytes, 0);
+
+  // For all possible truncations of the input file, assert that we don't
+  // crash when parsing.
+  for (int64_t size = file_bytes; size > 0; --size) {
+    BuildLog log2;
+    std::string err;
+    std::assert(log2.OpenForWrite(kBuildLogTestFile, *this, &err));
+    AssertEqual("", err);
+    log2.RecordCommand(state_.edges_[0], 15, 18);
+    log2.RecordCommand(state_.edges_[1], 20, 25);
+    log2.Close();
+
+    std::assert(Truncate(kBuildLogTestFile, size_t(size), &err));
+
+    BuildLog log3;
+    err.clear();
+    std::assert(log3.Load(kBuildLogTestFile, &err) ==
+                    LoadStatus::LOAD_SUCCESS ||
+                !err.empty());
+  }
+}
+
+class BuildLogTest_ObsoleteOldVersion : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_ObsoleteOldVersion::Run() {
+  WriteText(kBuildLogTestFile, "# ninja log v3\n123 456 0 out command\n");
+
+  std::string err;
+  BuildLog log;
+  std::assert(log.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  std::assert(err.contains("version"));
+}
+
+class BuildLogTest_SpacesInOutput : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_SpacesInOutput::Run() {
+  WriteText(kBuildLogTestFile,
+            std::format("# ninja log v6\n123\t456\t456\tout with space\t{:x}\n",
+                        BuildLog::LogEntry::HashCommand("command")));
+
+  std::string err;
+  BuildLog log;
+  std::assert(log.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  BuildLog::LogEntry* e = log.LookupByOutput("out with space");
+  std::assert(e != nullptr);
+  AssertEqual(123, e->start_time);
+  AssertEqual(456, e->end_time);
+  AssertEqual(456, e->mtime);
+  AssertHash("command", e->command_hash);
+}
+
+class BuildLogTest_DuplicateVersionHeader : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_DuplicateVersionHeader::Run() {
+  // Old versions of ninja accidentally wrote multiple version headers to the
+  // build log on Windows. This shouldn't crash, and the second version header
+  // should be ignored.
+  WriteText(
+      kBuildLogTestFile,
+      std::format(
+          "# ninja log v6\n123\t456\t456\tout\t{:x}\n# ninja log v6\n456\t789\t789\tout2\t{:x}\n",
+          BuildLog::LogEntry::HashCommand("command"),
+          BuildLog::LogEntry::HashCommand("command2")));
+
+  std::string err;
+  BuildLog log;
+  std::assert(log.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  BuildLog::LogEntry* e = log.LookupByOutput("out");
+  std::assert(e != nullptr);
+  AssertEqual(123, e->start_time);
+  AssertEqual(456, e->end_time);
+  AssertEqual(456, e->mtime);
+  AssertHash("command", e->command_hash);
+
+  e = log.LookupByOutput("out2");
+  std::assert(e != nullptr);
+  AssertEqual(456, e->start_time);
+  AssertEqual(789, e->end_time);
+  AssertEqual(789, e->mtime);
+  AssertHash("command2", e->command_hash);
+}
+
+struct TestDiskInterface : public DiskInterface {
+  TimeStamp Stat(const std::string& path, std::string* err) const override {
+    return 4;
+  }
+  bool WriteFile(const std::string& path,
+                 const std::string& contents) override {
+    std::assert(false);
+    return true;
+  }
+  bool MakeDir(const std::string& path) override {
+    std::assert(false);
+    return false;
+  }
+  FileReader::Status ReadFile(const std::string& path, std::string* contents,
+                              std::string* err) override {
+    std::assert(false);
+    return FileReader::Status::NotFound;
+  }
+  int32_t RemoveFile(const std::string& path) override {
+    std::assert(false);
+    return 0;
+  }
+};
+
+class BuildLogTest_Restat : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_Restat::Run() {
+  WriteText(kBuildLogTestFile, "# ninja log v6\n1\t2\t3\tout\tcommand\n");
+  std::string err;
+  BuildLog log;
+  std::assert(log.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+  BuildLog::LogEntry* e = log.LookupByOutput("out");
+  AssertEqual(3, e->mtime);
+
+  TestDiskInterface testDiskInterface;
+  const char* out2 = c"out2";
+  std::assert(log.Restat(kBuildLogTestFile, testDiskInterface, 1, &out2, &err));
+  AssertEqual("", err);
+  e = log.LookupByOutput("out");
+  AssertEqual(3, e->mtime); // unchanged, since the filter doesn't match
+
+  std::assert(
+      log.Restat(kBuildLogTestFile, testDiskInterface, 0, nullptr, &err));
+  AssertEqual("", err);
+  e = log.LookupByOutput("out");
+  AssertEqual(4, e->mtime);
+}
+
+class BuildLogTest_VeryLongInputLine : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_VeryLongInputLine::Run() {
+  // Ninja's build log buffer is currently 256kB. Lines longer than that are
+  // silently ignored, but don't affect parsing of other lines.
+  std::string text = "# ninja log v6\n123\t456\t456\tout\tcommand start";
+  for (size_t i = 0; i < (512 << 10) / std::string_view{" more_command"}.size();
+       ++i)
+    text += " more_command";
+  text += std::format("\n456\t789\t789\tout2\t{:x}\n",
+                      BuildLog::LogEntry::HashCommand("command2"));
+  WriteText(kBuildLogTestFile, text);
+
+  std::string err;
+  BuildLog log;
+  std::assert(log.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+
+  BuildLog::LogEntry* e = log.LookupByOutput("out");
+  AssertEqual(nullptr, e);
+
+  e = log.LookupByOutput("out2");
+  std::assert(e != nullptr);
+  AssertEqual(456, e->start_time);
+  AssertEqual(789, e->end_time);
+  AssertEqual(789, e->mtime);
+  AssertHash("command2", e->command_hash);
+}
+
+class BuildLogTest_MultiTargetEdge : public BuildLogTest {
+ public:
+  void Run();
+};
+
+void BuildLogTest_MultiTargetEdge::Run() {
+  AssertParse(&state_,
+"build out out.d: cat\n");
+
+  BuildLog log;
+  log.RecordCommand(state_.edges_[0], 21, 22);
+
+  AssertEqual(2, log.entries().size());
+  BuildLog::LogEntry* e1 = log.LookupByOutput("out");
+  std::assert(e1 != nullptr);
+  BuildLog::LogEntry* e2 = log.LookupByOutput("out.d");
+  std::assert(e2 != nullptr);
+  AssertEqual("out", e1->output);
+  AssertEqual("out.d", e2->output);
+  AssertEqual(21, e1->start_time);
+  AssertEqual(21, e2->start_time);
+  AssertEqual(22, e2->end_time);
+  AssertEqual(22, e2->end_time);
+}
+
+struct BuildLogRecompactTest : public BuildLogTest {
+  bool IsPathDead(StringPiece s) const override { return s == "out2"; }
+};
+
+class BuildLogRecompactTest_Recompact : public BuildLogRecompactTest {
+ public:
+  void Run();
+};
+
+void BuildLogRecompactTest_Recompact::Run() {
+  AssertParse(&state_,
+"""
+build out: cat in
+build out2: cat in
+
+""");
+
+  BuildLog log1;
+  std::string err;
+  std::assert(log1.OpenForWrite(kBuildLogTestFile, *this, &err));
+  AssertEqual("", err);
+  // Record the same edge several times, to trigger recompaction
+  // the next time the log is opened.
+  for (int32_t i = 0; i < 200; ++i)
+    log1.RecordCommand(state_.edges_[0], 15, 18 + i);
+  log1.RecordCommand(state_.edges_[1], 21, 22);
+  log1.Close();
+
+  // Load...
+  BuildLog log2;
+  std::assert(log2.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+  AssertEqual(2, log2.entries().size());
+  std::assert(log2.LookupByOutput("out") != nullptr);
+  std::assert(log2.LookupByOutput("out2") != nullptr);
+  // ...and force a recompaction.
+  std::assert(log2.OpenForWrite(kBuildLogTestFile, *this, &err));
+  log2.Close();
+
+  // "out2" is dead, it should've been removed.
+  BuildLog log3;
+  std::assert(log2.Load(kBuildLogTestFile, &err) != LoadStatus::LOAD_ERROR);
+  AssertEqual("", err);
+  AssertEqual(1, log2.entries().size());
+  std::assert(log2.LookupByOutput("out") != nullptr);
+  std::assert(log2.LookupByOutput("out2") == nullptr);
+}
+

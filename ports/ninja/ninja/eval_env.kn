@@ -1,0 +1,217 @@
+// Ninja in Kern: src/eval_env.h and src/eval_env.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// An interface for a scope for variable (e.g. "$foo") lookups.
+export struct Env {
+  virtual ~Env() {}
+  virtual std::string LookupVariable(const std::string& var) = 0;
+};
+
+/// A tokenized string that contains variable references.
+/// Can be evaluated relative to an Env.
+export struct EvalString {
+  /// @return The evaluated string with variable expanded using value found in
+  ///         environment @a env.
+  std::string Evaluate(Env* env) const;
+
+  /// @return The string with variables not expanded.
+  std::string Unparse() const;
+
+  void Clear() { parsed_.clear(); }
+  bool empty() const { return parsed_.empty(); }
+
+  void AddText(StringPiece text);
+  void AddSpecial(StringPiece text);
+
+  /// Construct a human-readable representation of the parsed state,
+  /// for use in tests.
+  std::string Serialize() const;
+
+private:
+  enum class TokenType { RAW, SPECIAL };
+  using Token = std::pair<std::string, TokenType>;
+  std::vector<Token> parsed_;
+};
+
+/// An invocable build command and associated metadata (description, etc.).
+export struct Rule {
+  constexpr Rule(const std::string& name) : name_(name) {}
+
+  const std::string& name() const { return name_; }
+
+  void AddBinding(const std::string& key, const EvalString& val);
+
+  static bool IsReservedBinding(const std::string& var);
+
+  const EvalString* GetBinding(const std::string& key) const;
+
+ private:
+  // Allow the parsers to reach into this object and fill out its fields.
+  friend struct ManifestParser;
+
+  std::string name_;
+  using Bindings = std::flat_map<std::string, EvalString>;
+  Bindings bindings_;
+};
+
+/// An Env which contains a mapping of variables to values
+/// as well as a pointer to a parent scope.
+export struct BindingEnv : public Env {
+  BindingEnv() : parent_(nullptr) {}
+  BindingEnv(BindingEnv* parent) : parent_(parent) {}
+
+  virtual ~BindingEnv() {}
+  std::string LookupVariable(const std::string& var) override;
+
+  void AddRule(const Rule* rule);
+  const Rule* LookupRule(const std::string& rule_name);
+  const Rule* LookupRuleCurrentScope(const std::string& rule_name);
+  const std::flat_map<std::string, const Rule*>& GetRules() const;
+
+  void AddBinding(const std::string& key, const std::string& val);
+
+  /// This is tricky.  Edges want lookup scope to go in this order:
+  /// 1) value set on edge itself (edge_->env_)
+  /// 2) value set on rule, with expansion in the edge's scope
+  /// 3) value set on enclosing scope of edge (edge_->env_->parent_)
+  /// This function takes as parameters the necessary info to do (2).
+  std::string LookupWithFallback(const std::string& var, const EvalString* eval,
+                                 Env* env);
+
+private:
+  std::flat_map<std::string, std::string> bindings_;
+  std::flat_map<std::string, const Rule*> rules_;
+  BindingEnv* parent_;
+};
+
+std::string BindingEnv::LookupVariable(const std::string& var) {
+  const auto i = bindings_.find(var);
+  if (i != bindings_.end())
+    return i->second;
+  if (parent_ != nullptr)
+    return parent_->LookupVariable(var);
+  return "";
+}
+
+void BindingEnv::AddBinding(const std::string& key, const std::string& val) {
+  bindings_[key] = val;
+}
+
+void BindingEnv::AddRule(const Rule* rule) {
+  std::assert(LookupRuleCurrentScope(rule->name()) == nullptr);
+  rules_[rule->name()] = rule;
+}
+
+const Rule* BindingEnv::LookupRuleCurrentScope(const std::string& rule_name) {
+  const auto i = rules_.find(rule_name);
+  if (i == rules_.end())
+    return nullptr;
+  return i->second;
+}
+
+const Rule* BindingEnv::LookupRule(const std::string& rule_name) {
+  const auto i = rules_.find(rule_name);
+  if (i != rules_.end())
+    return i->second;
+  if (parent_ != nullptr)
+    return parent_->LookupRule(rule_name);
+  return nullptr;
+}
+
+void Rule::AddBinding(const std::string& key, const EvalString& val) {
+  bindings_[key] = val;
+}
+
+const EvalString* Rule::GetBinding(const std::string& key) const {
+  const auto i = bindings_.find(key);
+  if (i == bindings_.end())
+    return nullptr;
+  return &i->second;
+}
+
+// static
+bool Rule::IsReservedBinding(const std::string& var) {
+  return var == "command" ||
+      var == "depfile" ||
+      var == "dyndep" ||
+      var == "description" ||
+      var == "deps" ||
+      var == "generator" ||
+      var == "pool" ||
+      var == "restat" ||
+      var == "rspfile" ||
+      var == "rspfile_content" ||
+      var == "msvc_deps_prefix";
+}
+
+const std::flat_map<std::string, const Rule*>& BindingEnv::GetRules() const {
+  return rules_;
+}
+
+std::string BindingEnv::LookupWithFallback(const std::string& var,
+                                      const EvalString* eval,
+                                      Env* env) {
+  const auto i = bindings_.find(var);
+  if (i != bindings_.end())
+    return i->second;
+
+  if (eval != nullptr)
+    return eval->Evaluate(env);
+
+  if (parent_ != nullptr)
+    return parent_->LookupVariable(var);
+
+  return "";
+}
+
+std::string EvalString::Evaluate(Env* env) const {
+  std::string result;
+  for (const Token& i : parsed_) {
+    if (i.second == TokenType::RAW)
+      result.append(i.first);
+    else
+      result.append(env->LookupVariable(i.first));
+  }
+  return result;
+}
+
+void EvalString::AddText(StringPiece text) {
+  // Add it to the end of an existing RAW token if possible.
+  if (!parsed_.empty() && parsed_.back().second == TokenType::RAW) {
+    parsed_.back().first.append(text.view());
+  } else {
+    parsed_.push_back(std::pair{text.AsString(), TokenType::RAW});
+  }
+}
+void EvalString::AddSpecial(StringPiece text) {
+  parsed_.push_back(std::pair{text.AsString(), TokenType::SPECIAL});
+}
+
+std::string EvalString::Serialize() const {
+  std::string result;
+  for (const Token& i : parsed_) {
+    result.append("[");
+    if (i.second == TokenType::SPECIAL)
+      result.append("$");
+    result.append(i.first);
+    result.append("]");
+  }
+  return result;
+}
+
+std::string EvalString::Unparse() const {
+  std::string result;
+  for (const Token& i : parsed_) {
+    bool special = (i.second == TokenType::SPECIAL);
+    if (special)
+      result.append("${");
+    result.append(i.first);
+    if (special)
+      result.append("}");
+  }
+  return result;
+}

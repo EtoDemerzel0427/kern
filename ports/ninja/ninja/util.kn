@@ -1,0 +1,593 @@
+// Ninja in Kern: src/util.h and src/util.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// Log a fatal message and exit.
+export template <typename... Args>
+[[noreturn]] void Fatal(std::format_string<Args...> msg, Args&&... args) {
+  std::stdout.flush();
+  std::println(std::stderr, "ninja: fatal: {}",
+               std::format(msg, std::forward<Args>(args)...));
+  std::exit(1);
+}
+
+/// Log a warning message.
+export template <typename... Args>
+void Warning(std::format_string<Args...> msg, Args&&... args) {
+  std::stdout.flush();
+  std::println(std::stderr, "ninja: warning: {}",
+               std::format(msg, std::forward<Args>(args)...));
+}
+
+/// Log an error message.
+export template <typename... Args>
+void Error(std::format_string<Args...> msg, Args&&... args) {
+  std::stdout.flush();
+  std::println(std::stderr, "ninja: error: {}",
+               std::format(msg, std::forward<Args>(args)...));
+}
+
+/// Log an informational message.
+export template <typename... Args>
+void Info(std::format_string<Args...> msg, Args&&... args) {
+  std::println("ninja: {}", std::format(msg, std::forward<Args>(args)...));
+  std::stdout.flush();
+}
+
+/// What went wrong in the last call of C or POSIX.
+export std::string_view ErrorText(int32_t error) {
+  return std::string_view{strerror(error)};
+}
+
+/// Canonicalize a path like "foo/../bar.h" into just "bar.h".
+/// |slash_bits| has bits set starting from lowest for a backslash that was
+/// normalized to a forward slash. (only used on Windows)
+export void CanonicalizePath(std::string* path, uint64_t* slash_bits) {
+  size_t len = path->size();
+  CanonicalizePath(path->data(), &len, slash_bits);
+  path->resize(len);
+}
+
+bool IsPathSeparator(char c) {
+  return c == '/';
+}
+
+export void CanonicalizePath(char* path, size_t* len, uint64_t* slash_bits) {
+  // WARNING: this function is performance-critical; please benchmark
+  // any changes you make to it.
+  if (*len == 0) {
+    return;
+  }
+
+  char* start = path;
+  char* dst = start;
+  char* dst_start = dst;
+  const char* src = start;
+  const char* end = start + *len;
+  const char* src_next{};
+
+  // For absolute paths, skip the leading directory separator
+  // as this one should never be removed from the result.
+  if (IsPathSeparator(*src)) {
+    ++src;
+    ++dst;
+    dst_start = dst;
+  } else {
+    // For relative paths, skip any leading ../ as these are quite common
+    // to reference source files in build plans, and doing this here makes
+    // the loop work below faster in general.
+    while (src + 3 <= end && src[0] == '.' && src[1] == '.' &&
+           IsPathSeparator(src[2])) {
+      src += 3;
+      dst += 3;
+    }
+  }
+
+  // Loop over all components of the paths _except_ the last one, in
+  // order to simplify the loop's code and make it faster.
+  int32_t component_count = 0;
+  char* dst0 = dst;
+  for (; src < end; src = src_next) {
+    // Use memchr() for faster lookups thanks to optimized C library
+    // implementation. `hyperfine canon_perftest` shows a significant
+    // difference (e,g, 484ms vs 437ms).
+    const char* next_sep =
+        static_cast<const char*>(memchr(src, int32_t('/'), size_t(end - src)));
+    if (next_sep == nullptr) {
+      // This is the last component, will be handled out of the loop.
+      break;
+    }
+    // Position for next loop iteration.
+    src_next = next_sep + 1;
+    // Length of the component, excluding trailing directory.
+    size_t component_len = size_t(next_sep - src);
+
+    if (component_len <= 2) {
+      if (component_len == 0) {
+        continue;  // Ignore empty component, e.g. 'foo//bar' -> 'foo/bar'.
+      }
+      if (src[0] == '.') {
+        if (component_len == 1) {
+          continue;  // Ignore '.' component, e.g. './foo' -> 'foo'.
+        } else if (src[1] == '.') {
+          // Process the '..' component if found. Back up if possible.
+          if (component_count > 0) {
+            // Move back to start of previous component.
+            --component_count;
+            while (--dst > dst0 && !IsPathSeparator(dst[-1])) {
+              // nothing to do here, decrement happens before condition check.
+            }
+          } else {
+            dst[0] = '.';
+            dst[1] = '.';
+            dst[2] = src[2];
+            dst += 3;
+          }
+          continue;
+        }
+      }
+    }
+    ++component_count;
+
+    // Copy or skip component, including trailing directory separator.
+    if (dst != src) {
+      memmove(dst, src, size_t(src_next - src));
+    }
+    dst += src_next - src;
+  }
+
+  // Handling the last component that does not have a trailing separator.
+  // The logic here is _slightly_ different since there is no trailing
+  // directory separator.
+  size_t component_len = size_t(end - src);
+  do {
+    if (component_len == 0)
+      break;  // Ignore empty component (e.g. 'foo//' -> 'foo/')
+    if (src[0] == '.') {
+      if (component_len == 1)
+        break;  // Ignore trailing '.' (e.g. 'foo/.' -> 'foo/')
+      if (component_len == 2 && src[1] == '.') {
+        // Handle '..'. Back up if possible.
+        if (component_count > 0) {
+          while (--dst > dst0 && !IsPathSeparator(dst[-1])) {
+            // nothing to do here, decrement happens before condition check.
+          }
+        } else {
+          dst[0] = '.';
+          dst[1] = '.';
+          dst += 2;
+          // No separator to add here.
+        }
+        break;
+      }
+    }
+    // Skip or copy last component, no trailing separator.
+    if (dst != src) {
+      memmove(dst, src, component_len);
+    }
+    dst += component_len;
+  } while (false);
+
+  // Remove trailing path separator if any, but keep the initial
+  // path separator(s) if there was one (or two on Windows).
+  if (dst > dst_start && IsPathSeparator(dst[-1]))
+    dst--;
+
+  if (dst == start) {
+    // Handle special cases like "aa/.." -> "."
+    *dst++ = '.';
+  }
+
+  *len = size_t(dst - start);  // dst points after the trailing char here.
+  *slash_bits = 0;
+}
+
+bool IsKnownShellSafeCharacter(char ch) {
+  if ('A' <= ch && ch <= 'Z') return true;
+  if ('a' <= ch && ch <= 'z') return true;
+  if ('0' <= ch && ch <= '9') return true;
+
+  switch (ch) {
+    case '_':
+    case '+':
+    case '-':
+    case '.':
+    case '/':
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsKnownWin32SafeCharacter(char ch) {
+  switch (ch) {
+    case ' ':
+    case '"':
+      return false;
+    default:
+      return true;
+  }
+}
+
+bool StringNeedsShellEscaping(const std::string& input) {
+  for (size_t i = 0; i < input.size(); ++i) {
+    if (!IsKnownShellSafeCharacter(input[i])) return true;
+  }
+  return false;
+}
+
+bool StringNeedsWin32Escaping(const std::string& input) {
+  for (size_t i = 0; i < input.size(); ++i) {
+    if (!IsKnownWin32SafeCharacter(input[i])) return true;
+  }
+  return false;
+}
+
+/// Appends |input| to |*result|, escaping according to the whims of either
+/// Bash, or Win32's CommandLineToArgvW().
+/// Appends the string directly to |result| without modification if we can
+/// determine that it contains no problematic characters.
+export void GetShellEscapedString(const std::string& input,
+                                  std::string* result) {
+  std::assert(result != nullptr);
+
+  if (!StringNeedsShellEscaping(input)) {
+    result->append(input);
+    return;
+  }
+
+  const char kQuote = '\'';
+  const std::string_view kEscapeSequence = "'\\'";
+
+  result->push_back(kQuote);
+
+  const char* span_begin = input.begin();
+  for (const char* it = input.begin(); it != input.end(); ++it) {
+    if (*it == kQuote) {
+      result->append(std::string_view{span_begin, it});
+      result->append(kEscapeSequence);
+      span_begin = it;
+    }
+  }
+  result->append(std::string_view{span_begin, input.end()});
+  result->push_back(kQuote);
+}
+
+export void GetWin32EscapedString(const std::string& input,
+                                  std::string* result) {
+  std::assert(result != nullptr);
+  if (!StringNeedsWin32Escaping(input)) {
+    result->append(input);
+    return;
+  }
+
+  constexpr char kQuote = '"';
+  constexpr char kBackslash = '\\';
+
+  result->push_back(kQuote);
+  size_t consecutive_backslash_count = 0;
+  const char* span_begin = input.begin();
+  for (const char* it = input.begin(); it != input.end(); ++it) {
+    switch (*it) {
+      case kBackslash:
+        ++consecutive_backslash_count;
+        break;
+      case kQuote:
+        result->append(std::string_view{span_begin, it});
+        result->append(consecutive_backslash_count + 1, kBackslash);
+        span_begin = it;
+        consecutive_backslash_count = 0;
+        break;
+      default:
+        consecutive_backslash_count = 0;
+        break;
+    }
+  }
+  result->append(std::string_view{span_begin, input.end()});
+  result->append(consecutive_backslash_count, kBackslash);
+  result->push_back(kQuote);
+}
+
+/// Read a file to a string (in text mode: with CRLF conversion
+/// on Windows).
+/// Returns -errno and fills in \a err on error.
+export int32_t ReadFile(const std::string& path, std::string* contents,
+                        std::string* err) {
+  FILE* f = fopen(path.c_str(), c"rb");
+  if (f == nullptr) {
+    err->assign(ErrorText(LastError()));
+    return -LastError();
+  }
+
+  FileStat st{};
+  if (fstat(fileno(f), &st) < 0) {
+    err->assign(ErrorText(LastError()));
+    fclose(f);
+    return -LastError();
+  }
+
+  // +1 is for the resize in ManifestParser::Load
+  contents->reserve(size_t(st.size()) + 1);
+
+  std::array<char, 65536> buf{};
+  while (feof(f) == 0) {
+    const size_t len = fread(buf.data(), 1, buf.size(), f);
+    if (len == 0)
+      break;
+    contents->append(std::string_view{buf.data(), len});
+  }
+  if (ferror(f) != 0) {
+    err->assign(ErrorText(LastError()));  // XXX errno?
+    contents->clear();
+    fclose(f);
+    return -LastError();
+  }
+  fclose(f);
+  return 0;
+}
+
+/// Mark a file descriptor to not be inherited on exec()s.
+export void SetCloseOnExec(int32_t fd) {
+  int32_t flags = fcntl(fd, F_GETFD);
+  if (flags < 0) {
+    perror(c"fcntl(F_GETFD)");
+  } else {
+    if (fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0)
+      perror(c"fcntl(F_SETFD)");
+  }
+}
+
+/// Given a misspelled string and a list of correct spellings, returns
+/// the closest match, or an empty string if there is no close enough match.
+export std::string_view SpellcheckStringV(
+    std::string_view text, std::span<const std::string_view> words) {
+  const bool kAllowReplacements = true;
+  const int32_t kMaxValidEditDistance = 3;
+
+  int32_t min_distance = kMaxValidEditDistance + 1;
+  std::string_view result;
+  for (std::string_view word : words) {
+    int32_t distance = EditDistance(word, text, kAllowReplacements,
+                                    kMaxValidEditDistance);
+    if (distance < min_distance) {
+      min_distance = distance;
+      result = word;
+    }
+  }
+  return result;
+}
+
+/// Like SpellcheckStringV, but takes the words as arguments.
+export template <typename... Words>
+std::string_view SpellcheckString(std::string_view text, Words... words) {
+  return SpellcheckStringV(
+      text, std::array<std::string_view, sizeof...(Words)>{words...});
+}
+
+export constexpr bool islatinalpha(char c) {
+  // isalpha() is locale-dependent.
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+/// Removes all Ansi escape codes (http://www.termsys.demon.co.uk/vtansi.htm).
+export std::string StripAnsiEscapeCodes(const std::string& in) {
+  std::string stripped;
+  stripped.reserve(in.size());
+
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] != '\x{1b}') {
+      // Not an escape code.
+      stripped.push_back(in[i]);
+      continue;
+    }
+
+    // Only strip CSIs for now.
+    if (i + 1 >= in.size()) break;
+    if (in[i + 1] != '[') continue;  // Not a CSI.
+    i += 2;
+
+    // Skip everything up to and including the next [a-zA-Z].
+    while (i < in.size() && !islatinalpha(in[i]))
+      ++i;
+  }
+  return stripped;
+}
+
+std::vector<StringPiece> ReadLines(const std::string& path,
+                                   std::string* contents) {
+  std::string err;
+  if (ReadFile(path, contents, &err) != 0)
+    return std::vector<StringPiece>{};
+  return SplitStringPiece(*contents, '\n');
+}
+
+std::optional<int64_t> readCount(const std::string& path) {
+  std::string contents;
+  const std::vector<StringPiece> lines = ReadLines(path, &contents);
+  if (lines.empty() || lines[0].size() == 0)
+    return std::nullopt;
+  return strtoll(contents.c_str(), nullptr, 10);
+}
+
+struct MountPoint {
+  StringPiece root;
+  StringPiece mountPoint;
+  StringPiece fsType;
+  std::vector<StringPiece> superOptions;
+
+  bool parse(StringPiece line) {
+    const std::vector<StringPiece> pieces = SplitStringPiece(line, ' ');
+    if (pieces.size() < 10)
+      return false;
+    size_t optionalStart = 0;
+    for (size_t i = 6; i < pieces.size(); i++) {
+      if (pieces[i].view() == "-") {
+        optionalStart = i + 1;
+        break;
+      }
+    }
+    if (optionalStart == 0)
+      return false;
+    if (optionalStart + 3 != pieces.size())
+      return false;
+    root = pieces[3];
+    mountPoint = pieces[4];
+    fsType = pieces[optionalStart];
+    superOptions = SplitStringPiece(pieces[optionalStart + 2], ',');
+    return true;
+  }
+
+  std::string translate(std::string_view path) const {
+    // path must be sub dir of root
+    if (!path.starts_with(root.view())) {
+      return "";
+    }
+    path.remove_prefix(root.size());
+    if (path == ".." || path.starts_with("../")) {
+      return "";
+    }
+    return std::format("{}/{}", mountPoint.view(), path);
+  }
+};
+
+struct CGroupSubSys {
+  std::string name;
+  std::vector<std::string> subsystems;
+
+  bool parse(StringPiece line) {
+    const std::vector<StringPiece> pieces = SplitStringPiece(line, ':');
+    if (pieces.size() < 3)
+      return false;
+    name = std::string{pieces[2].begin(), line.end()};
+    for (StringPiece piece : SplitStringPiece(pieces[1], ',')) {
+      subsystems.push_back(piece.AsString());
+    }
+    return true;
+  }
+};
+
+std::flat_map<std::string, std::string> ParseMountInfo(
+    const std::flat_map<std::string, CGroupSubSys>& subsystems) {
+  std::flat_map<std::string, std::string> cgroups;
+  std::string contents;
+  for (StringPiece line : ReadLines("/proc/self/mountinfo", &contents)) {
+    MountPoint mp{};
+    if (!mp.parse(line))
+      continue;
+    if (mp.fsType.view() != "cgroup")
+      continue;
+    for (StringPiece option : mp.superOptions) {
+      const std::string opt = option.AsString();
+      const auto subsys = subsystems.find(opt);
+      if (subsys == subsystems.end())
+        continue;
+      const std::string newPath = mp.translate(subsys->second.name);
+      if (!newPath.empty())
+        cgroups.insert(opt, newPath);
+    }
+  }
+  return cgroups;
+}
+
+std::flat_map<std::string, CGroupSubSys> ParseSelfCGroup() {
+  std::flat_map<std::string, CGroupSubSys> cgroups;
+  std::string contents;
+  for (StringPiece line : ReadLines("/proc/self/cgroup", &contents)) {
+    CGroupSubSys subsys{};
+    if (!subsys.parse(line))
+      continue;
+    for (const std::string& name : subsys.subsystems) {
+      cgroups.insert(name, subsys);
+    }
+  }
+  return cgroups;
+}
+
+/// The processors that the control group of the process may use, on Linux; -1
+/// if there is no limit.
+int32_t ParseCPUFromCGroup() {
+  const std::flat_map<std::string, CGroupSubSys> subsystems = ParseSelfCGroup();
+  const std::flat_map<std::string, std::string> cgroups =
+      ParseMountInfo(subsystems);
+  const auto cpu = cgroups.find("cpu");
+  if (cpu == cgroups.end())
+    return -1;
+  const std::optional<int64_t> quota =
+      readCount(cpu->second + "/cpu.cfs_quota_us");
+  if (!quota || *quota == -1)
+    return -1;
+  const std::optional<int64_t> period =
+      readCount(cpu->second + "/cpu.cfs_period_us");
+  if (!period || *period == 0)
+    return -1;
+  return int32_t(*quota / *period);
+}
+
+/// @return the number of processors on the machine.  Useful for an initial
+/// guess for how many jobs to run in parallel.  @return 0 on error.
+export int32_t GetProcessorCount() {
+  if constexpr (kMacos) {
+    return int32_t(sysconf(_SC_NPROCESSORS_ONLN));
+  } else {
+    int32_t cgroupCount = ParseCPUFromCGroup();
+    int32_t schedCount = -1;
+    // The number of exposed processors might not represent the actual number of
+    // processors threads can run on. This happens when a CPU set limitation is
+    // active, see https://github.com/ninja-build/ninja/issues/1278
+    std::array<uint64_t, 16> set{};
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+      schedCount = 0;
+      for (uint64_t part : set) schedCount += std::popcount(part);
+    }
+    if (cgroupCount >= 0 && schedCount >= 0)
+      return std::min(cgroupCount, schedCount);
+    if (cgroupCount < 0 && schedCount < 0)
+      return int32_t(sysconf(_SC_NPROCESSORS_ONLN));
+    return std::max(cgroupCount, schedCount);
+  }
+}
+
+/// @return the load average of the machine. A negative value is returned
+/// on error.
+export double GetLoadAverage() {
+  std::array<double, 3> loadavg = { 0.0, 0.0, 0.0 };
+  if (getloadavg(loadavg.data(), 3) < 0) {
+    // Maybe we should return an error here or the availability of
+    // getloadavg(3) should be checked when ninja is configured.
+    return -0.0;
+  }
+  return loadavg[0];
+}
+
+/// Elide the given string @a str with '...' in the middle if the length
+/// exceeds @a width.
+export std::string ElideMiddle(const std::string& str, size_t width) {
+  switch (width) {
+      case 0: return "";
+      case 1: return ".";
+      case 2: return "..";
+      case 3: return "...";
+  }
+  const size_t kMargin = 3;  // Space for "...".
+  std::string result = str;
+  if (result.size() > width) {
+    size_t elide_size = (width - kMargin) / 2;
+    result = result.substr(0, elide_size)
+      + "..."
+      + result.substr(result.size() - elide_size, elide_size);
+  }
+  return result;
+}
+
+/// Truncates a file to the given size.
+export bool Truncate(const std::string& path, size_t size, std::string* err) {
+  int32_t success = truncate(path.c_str(), int64_t(size));
+  if (success < 0) {
+    *err = ErrorText(LastError());
+    return false;
+  }
+  return true;
+}

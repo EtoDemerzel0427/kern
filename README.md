@@ -50,10 +50,11 @@ Kern does not promise memory safety: a dangling reference is as undefined as in 
 
 ## Does it work?
 
-Three C++ libraries have been ported, and checked against the originals:
+Four C++ projects have been ported, and checked against the originals:
 
 | | Result |
 |---|---|
+| [Ninja](ports/ninja/) | Builds the Kern compiler; 395 of its own tests pass |
 | [LevelDB](ports/leveldb/) | Writes the same database files, byte for byte; 223 of its own tests pass |
 | [Box2D 2.4](ports/box2d/) | The simulation gives the same bits |
 | [tinyxml2](ports/tinyxml2/) | All 517 of its checks pass |
@@ -85,6 +86,13 @@ Writing waits for the disk and varies by 10% or more from run to run.
 | tinyxml2, parse 145 KB | 0.40 ms | 0.42 ms |
 
 The libraries' own assertions are off on both sides. The C++ uses plain arrays and pointers, which the hardened mode does not check, so there is one column for it. All rows, and GCC, are in the README of each port.
+
+**Ninja**, milliseconds
+
+| | Kern | C++ checked | C++ unchecked |
+|---|---|---|---|
+| Nothing to do, 10,000 sources with 40 headers each | 76 | 76 | 75 |
+| Load a manifest the size of Chrome's and list its targets | 181 | 229 | 230 |
 
 **The standard library**, against libc++
 

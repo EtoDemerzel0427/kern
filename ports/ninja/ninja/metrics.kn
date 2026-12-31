@@ -1,0 +1,136 @@
+// Ninja in Kern: src/metrics.h and src/metrics.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright 2011 Google Inc. All Rights Reserved.
+// Licensed under the Apache License, Version 2.0, see ../LICENSE.txt.
+
+import std;
+
+/// The Metrics module is used for the debug mode that dumps timing stats of
+/// various actions.  To use, see ScopedMetric below.
+
+/// A single metrics we're tracking, like "depfile load time".
+export struct Metric {
+  std::string name;
+  /// Number of times we've hit the code path.
+  int32_t count = 0;
+  /// Total time (in nanoseconds) we've spent on the code path.
+  int64_t sum = 0;
+};
+
+/// A scoped object for recording a metric across the body of a function.
+/// Every such function has a static variable for its metric:
+///   static constinit Metric* metric = nullptr;
+///   ScopedMetric scoped{&metric, "what it does"};
+export struct ScopedMetric {
+  /// Nothing is recorded if |condition| is false.
+  ScopedMetric(Metric** metric, std::string_view name, bool condition = true);
+  ~ScopedMetric();
+
+  ScopedMetric(const ScopedMetric&) = delete;
+  ScopedMetric& operator=(const ScopedMetric&) = delete;
+
+private:
+  Metric* metric_ = nullptr;
+  /// Timestamp when the measurement started, in nanoseconds.
+  int64_t start_ = 0;
+};
+
+/// The singleton that stores metrics and prints the report.
+export struct Metrics {
+  Metric* NewMetric(const std::string& name);
+
+  /// Print a summary report to stdout.
+  void Report();
+
+private:
+  std::vector<Metric*> metrics_;
+};
+
+/// A simple stopwatch which returns the time
+/// in seconds since Restart() was called.
+export struct Stopwatch {
+ public:
+  Stopwatch() : started_(0) {}
+
+  /// Seconds since Restart() call.
+  double Elapsed() const;
+
+  void Restart() { started_ = NowRaw(); }
+
+ private:
+  int64_t started_;
+  // Return the current time in nanoseconds.
+  int64_t NowRaw() const;
+};
+
+export constinit Metrics* g_metrics = nullptr;
+
+/// The time of a clock that never goes back, in nanoseconds.
+int64_t HighResTimer() {
+  static const std::instant start = std::instant::now();
+  return start.elapsed().nanoseconds();
+}
+
+int64_t TimerToMicros(int64_t dt) {
+  return dt / 1000;
+}
+
+ScopedMetric::ScopedMetric(Metric** metric, std::string_view name,
+                           bool condition) {
+  if (*metric == nullptr && g_metrics != nullptr)
+    *metric = g_metrics->NewMetric(std::string{name});
+  if (!condition || *metric == nullptr)
+    return;
+  metric_ = *metric;
+  start_ = HighResTimer();
+}
+
+ScopedMetric::~ScopedMetric() {
+  if (metric_ == nullptr)
+    return;
+  metric_->count++;
+  // Leave in the timer's natural frequency to avoid paying the conversion cost
+  // on every measurement.
+  int64_t dt = HighResTimer() - start_;
+  metric_->sum += dt;
+}
+
+Metric* Metrics::NewMetric(const std::string& name) {
+  Metric* metric = New<Metric>();
+  metric->name = name;
+  metric->count = 0;
+  metric->sum = 0;
+  metrics_.push_back(metric);
+  return metric;
+}
+
+void Metrics::Report() {
+  int32_t width = 0;
+  for (const Metric* metric : metrics_) {
+    width = std::max(int32_t(metric->name.size()), width);
+  }
+
+  std::println("{:<{}}\t{:<6}\t{:<9}\t{}", "metric", width, "count", "avg (us)",
+               "total (ms)");
+  for (const Metric* metric : metrics_) {
+    int64_t micros = TimerToMicros(metric->sum);
+    double total = double(micros) / double(1000);
+    double avg = double(micros) / double(metric->count);
+    std::println("{:<{}}\t{:<6}\t{:<8.1f}\t{:.1f}", metric->name, width,
+                 metric->count, avg, total);
+  }
+}
+
+double Stopwatch::Elapsed() const {
+  return 1e-9 * double(NowRaw() - started_);
+}
+
+int64_t Stopwatch::NowRaw() const {
+  return HighResTimer();
+}
+
+/// Get the current time as relative to some epoch.
+/// Epoch varies between platforms; only useful for measuring elapsed time.
+export int64_t GetTimeMillis() {
+  return TimerToMicros(HighResTimer()) / 1000;
+}
