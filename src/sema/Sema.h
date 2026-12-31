@@ -89,6 +89,9 @@ public:
   /// Keeps the functions the constants of the module point to callable
   /// from other modules, which copy the constants.
   void keepFunctionsOfConstants(ModuleDecl &M);
+  /// The same for the functions of the module that these values point to.
+  void keepFunctionsIn(const ModuleDecl &M,
+                       llvm::ArrayRef<const ConstValue *> Values);
 
   /// Where the names the code depends on are written down (spec §2.4).
   /// Null if nobody wants to know.

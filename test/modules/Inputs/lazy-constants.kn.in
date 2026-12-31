@@ -1,0 +1,23 @@
+import std;
+
+int32_t first() { return 42; }
+int32_t second() { return 7; }
+int32_t third() { return 8; }
+using Action = int32_t (*)();
+
+export constexpr Action action = &first;
+export struct Actions {
+  static constexpr Action second = &tables::second;
+};
+constinit Action hidden = &third;
+export constexpr Action* shared = &hidden;
+
+constexpr std::array<int32_t, 64> squares() {
+  std::array<int32_t, 64> result{};
+  for (size_t i = 0; i < result.size(); ++i) {
+    result[i] = int32_t(i * i);
+  }
+  return result;
+}
+export constexpr std::array<int32_t, 64> Squares = squares();
+export constinit int32_t count = 2;

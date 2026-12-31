@@ -1,0 +1,23 @@
+// The constants of a module that is up to date are computed when something
+// names them. What such a value points to can then still be called from the
+// module that named it, and the object file is the one a build without the
+// cache makes (spec §2.4).
+// RUN: rm -rf %t && mkdir -p %t/src/tables
+// RUN: cp %s %t/src/main.kn
+// RUN: cp %S/Inputs/lazy-constants.kn.in %t/src/tables/tables.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s
+// RUN: echo "// changed" >> %t/src/main.kn
+// RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=AGAIN
+// RUN: %t/a | FileCheck %s
+import std;
+import tables;
+
+// AGAIN: up to date  tables
+// AGAIN: compiling   (root)
+
+int32_t main() {
+  // CHECK: 42 7 8 3
+  std::println("{} {} {} {}", tables::action(), tables::Actions::second(), (*tables::shared)(),
+               tables::Squares[1] + tables::count);
+  return 0;
+}

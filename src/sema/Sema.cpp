@@ -1704,14 +1704,17 @@ void Sema::checkModule(ModuleDecl &M, bool InterfaceOnly) {
   checkModuleDefaultArgs();
   ForEachClass([&](RecordDecl *R) { askDefaultMemberInits(R); });
   // The constants nobody has named so far. The value of one may be made
-  // of the default values of the members of a class.
-  forEachDecl([&](Decl *D) {
-    if (auto *V = dyn_cast<VarDecl>(D))
-      checkGlobal(V, V->getNameLoc());
-    else if (auto *R = dyn_cast<RecordDecl>(D))
-      for (VarDecl *Static : R->getStaticVars())
-        checkGlobal(Static, Static->getNameLoc());
-  });
+  // of the default values of the members of a class. Those of a module that
+  // is up to date have no mistakes, and wait until something names them:
+  // a table can take longer to compute than the rest of the module.
+  if (!InterfaceOnly)
+    forEachDecl([&](Decl *D) {
+      if (auto *V = dyn_cast<VarDecl>(D))
+        checkGlobal(V, V->getNameLoc());
+      else if (auto *R = dyn_cast<RecordDecl>(D))
+        for (VarDecl *Static : R->getStaticVars())
+          checkGlobal(Static, Static->getNameLoc());
+    });
   keepFunctionsOfConstants(M);
   // The static_asserts at namespace scope, which may use any of those.
   // Only when the module is compiled: they change nothing another module
@@ -6637,6 +6640,10 @@ void Sema::workOutGlobal(VarDecl *V) {
     UseSet &Module = Deps->of(V->getModule());
     Module.addAll(Own);
   }
+  // One of an imported module that nothing had named when the module was
+  // checked.
+  if (V->getModule() != CheckedModule)
+    keepFunctionsIn(*V->getModule(), {V->getValue(), V->getTemporaryValue()});
 }
 
 void Sema::checkStaticAssert(StaticAssertStmt *A) {
@@ -7821,6 +7828,27 @@ void Sema::keepFunctionsOfConstants(ModuleDecl &M) {
   // from this module alone. Nobody imports the root module.
   if (M.isRoot())
     return;
+  llvm::SmallVector<const ConstValue *, 32> Values;
+  // What is made from a template for the address of a function calls it
+  // from whatever module uses it.
+  for (const auto &Entry : Ctx.getTemplateValues())
+    Values.push_back(Entry.second->Value);
+  // A constinit variable is copied the same way, with its first value;
+  // a constant reference with the temporary it is bound to.
+  auto Add = [&](const VarDecl *V) {
+    Values.append({V->getValue(), V->getTemporaryValue()});
+  };
+  forEachDecl([&](Decl *D) {
+    if (auto *V = dyn_cast<VarDecl>(D))
+      Add(V);
+    else if (auto *R = dyn_cast<RecordDecl>(D))
+      llvm::for_each(R->getStaticVars(), Add);
+  });
+  keepFunctionsIn(M, Values);
+}
+
+void Sema::keepFunctionsIn(const ModuleDecl &M,
+                           llvm::ArrayRef<const ConstValue *> Values) {
   // The flag is on the declaration (FunctionDecl::isInternal); the value
   // only points at it.
   auto KeepFunction = [&](const FunctionDecl *F) {
@@ -7847,24 +7875,7 @@ void Sema::keepFunctionsOfConstants(ModuleDecl &M) {
     for (const ConstValue *Member : V->Members)
       Keep(Member);
   };
-  // A constinit variable is copied the same way, with its first value;
-  // a constant reference with the temporary it is bound to.
-  auto KeepVar = [&](const VarDecl *V) {
-    Keep(V->getValue());
-    Keep(V->getTemporaryValue());
-  };
-  // What is made from a template for the address of a function calls it
-  // from whatever module uses it.
-  for (const auto &Entry : Ctx.getTemplateValues())
-    Keep(Entry.second->Value);
-  forEachDecl([&](Decl *D) {
-    if (auto *V = dyn_cast<VarDecl>(D)) {
-      KeepVar(V);
-    } else if (auto *R = dyn_cast<RecordDecl>(D)) {
-      for (VarDecl *Static : R->getStaticVars())
-        KeepVar(Static);
-    }
-  });
+  llvm::for_each(Values, Keep);
 }
 
 //===----------------------------------------------------------------------===//
