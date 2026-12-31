@@ -1,0 +1,134 @@
+// Small classes that can be copied as bytes are passed and returned in
+// registers, the others in memory (spec, "类类型的调用约定"). Whatever the
+// way, the callee gets the same object, and nothing next to it changes.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+// RUN: %plain_kernc -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
+import std;
+
+struct Text { const char* data; size_t size; };
+struct Three { uint8_t a; uint8_t b; uint8_t c; };
+struct Twelve { int32_t a; int32_t b; int32_t c; };
+struct Mixed { double d; int32_t i; bool b; };
+struct Vec3 { float x; float y; float z; };
+struct Quad { double a; double b; double c; double d; };
+struct Big { int64_t a; int64_t b; int64_t c; };
+struct Empty {};
+union Either { int32_t i; float f; };
+struct Holder { Either e; int32_t tag; };
+struct Counted {
+  int32_t n;
+  Counted(int32_t n_) : n(n_) {}
+  Counted(const Counted& o) : n(o.n + 1) {}
+};
+
+// IR-DAG: define {{.*}}{ ptr, i64 } @_K4text.4Text(ptr {{.*}}, i64 {{.*}})
+Text text(Text t) { return Text{t.data + 1, t.size - 1}; }
+// IR-DAG: define {{.*}}i24 @_K5three.5Three(i24 {{.*}})
+Three three(Three t) { return Three{t.c, t.b, t.a}; }
+// IR-DAG: define {{.*}}{ i64, i32 } @_K6twelve.6Twelve(i64 {{.*}}, i32 {{.*}})
+Twelve twelve(Twelve t) { return Twelve{t.c, t.b, t.a}; }
+// IR-DAG: define {{.*}}{ double, i64 } @_K5mixed.5Mixed(double {{.*}}, i64 {{.*}})
+Mixed mixed(Mixed m) { return Mixed{m.d * 2.0, m.i + 1, !m.b}; }
+// IR-DAG: define {{.*}}{ float, float, float } @_K4vec3.4Vec3(float {{.*}}, float {{.*}}, float {{.*}})
+Vec3 vec3(Vec3 v) { return Vec3{v.z, v.y, v.x}; }
+// IR-DAG: define {{.*}}{ double, double, double, double } @_K4quad.4Quad(
+Quad quad(Quad q) { return Quad{q.d, q.c, q.b, q.a}; }
+// IR-DAG: define {{.*}}void @_K3big.3Big(ptr {{.*}}sret{{.*}}, ptr {{.*}})
+Big big(Big b) { return Big{b.c, b.b, b.a}; }
+// IR-DAG: define {{.*}}void @_K5empty.5Empty()
+Empty empty(Empty e) { return e; }
+// IR-DAG: define {{.*}}i64 @_K6holder.6Holder(i64 {{.*}})
+Holder holder(Holder h) { h.tag += 1; return h; }
+// IR-DAG: define {{.*}}void @_K7counted.7Counted(ptr {{.*}}sret{{.*}}, ptr {{.*}})
+Counted counted(Counted c) { return c; }
+
+// More of them than there are registers, with others in between.
+int64_t many(Text a, int32_t x, Text b, Vec3 v, Text c, Empty, Text d, Three t,
+             Text e, bool last) {
+  return int64_t(a.size + b.size * 10 + c.size * 100 + d.size * 1000 +
+                 e.size * 10000) + int64_t(x) + int64_t(v.y) + int64_t(t.b) +
+         int64_t(last);
+}
+
+struct Shape {
+  virtual ~Shape() {}
+  virtual Vec3 center(Vec3 by) const = 0;
+  virtual Text name() const = 0;
+};
+struct Named { int64_t pad = 7; virtual ~Named() {} virtual Text name() const = 0; };
+struct Ball : public Shape, public Named {
+  float r;
+  Ball(float r_) : r(r_) {}
+  Vec3 center(Vec3 by) const override { return Vec3{by.x + r, by.y + r, by.z}; }
+  Text name() const override { return Text{c"ball", 4}; }
+};
+
+// Only its own bytes are written: the array keeps what is around it.
+struct Row { std::array<Three, 3> cells; uint8_t after; };
+
+template <typename F>
+int32_t twice(F f, int32_t x) { return f(f(x)); }
+
+int32_t main() {
+  Text t = text(Text{c"hello", 5});
+  std::println("{} {}", t.data[0], t.size);
+  // CHECK: e 4
+  Three h = three(Three{1, 2, 3});
+  std::println("{} {} {}", h.a, h.b, h.c);
+  // CHECK-NEXT: 3 2 1
+  Twelve w = twelve(Twelve{-1, 2, -3});
+  std::println("{} {} {}", w.a, w.b, w.c);
+  // CHECK-NEXT: -3 2 -1
+  Mixed m = mixed(Mixed{1.5, 6, false});
+  std::println("{} {} {}", m.d, m.i, m.b);
+  // CHECK-NEXT: 3 7 true
+  Vec3 v = vec3(Vec3{1.0f, 2.0f, 3.0f});
+  std::println("{} {} {}", v.x, v.y, v.z);
+  // CHECK-NEXT: 3 2 1
+  Quad q = quad(Quad{1.0, 2.0, 3.0, 4.0});
+  std::println("{} {} {} {}", q.a, q.b, q.c, q.d);
+  // CHECK-NEXT: 4 3 2 1
+  Big b = big(Big{1, 2, 3});
+  std::println("{} {} {}", b.a, b.b, b.c);
+  // CHECK-NEXT: 3 2 1
+  empty(Empty{});
+  Holder o = holder(Holder{Either{.f = 0.5f}, 8});
+  std::println("{} {}", o.e.f, o.tag);
+  // CHECK-NEXT: 0.5 9
+  Counted c{0};
+  std::println("{}", counted(c).n >= 1);
+  // CHECK-NEXT: true
+  std::println("{}", many(Text{nullptr, 1}, 100000, Text{nullptr, 2}, v,
+                          Text{nullptr, 3}, Empty{}, Text{nullptr, 4}, h,
+                          Text{nullptr, 5}, true));
+  // CHECK-NEXT: 154326
+
+  Ball ball{2.0f};
+  const Shape& shape = ball;
+  const Named& named = ball; // through a thunk
+  v = shape.center(Vec3{1.0f, 1.0f, 1.0f});
+  std::println("{} {} {} {}", v.x, v.z, shape.name().size, named.name().data[3]);
+  // CHECK-NEXT: 3 1 4 l
+
+  using Turn = Vec3 (*)(Vec3);
+  Turn f = &vec3;
+  std::println("{}", f(Vec3{4.0f, 5.0f, 6.0f}).x);
+  // CHECK-NEXT: 6
+
+  Row row{};
+  row.after = 77;
+  row.cells[1] = Three{9, 9, 9};
+  row.cells[2] = three(Three{5, 6, 7});
+  std::println("{} {} {} {}", row.cells[1].c, row.cells[2].a, row.cells[2].c, row.after);
+  // CHECK-NEXT: 9 7 5 77
+
+  int32_t by = 3;
+  std::println("{} {}", twice([by](int32_t x) { return x * by; }, 2),
+               twice([](int32_t x) { return x + 1; }, 2));
+  // CHECK-NEXT: 18 4
+  std::optional<int32_t> none;
+  std::println("{}", std::max(none, std::optional<int32_t>{4}).value());
+  // CHECK-NEXT: 4
+  return 0;
+}

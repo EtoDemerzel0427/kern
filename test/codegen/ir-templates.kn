@@ -46,8 +46,8 @@ int32_t main() {
 // the linker keeps one. Only the functions that are used exist: no
 // module calls Box<T>::set.
 // CHECK-DAG: define linkonce_odr i32 @_K3BoxIi32E3getK(ptr {{[^,]*}}%this)
-// CHECK-DAG: define linkonce_odr void @_K3BoxI5PointE3getK(ptr noalias sret(%Point) %result, ptr {{[^,]*}}%this)
-// CHECK-DAG: define linkonce_odr void @_K3BoxI3BoxIi32EE3getK(
+// CHECK-DAG: define linkonce_odr i64 @_K3BoxI5PointE3getK(ptr {{[^,]*}}%this)
+// CHECK-DAG: define linkonce_odr i32 @_K3BoxI3BoxIi32EE3getK(
 // CHECK-DAG: define linkonce_odr i32 @_K4passIi32E.i32(i32 %x)
 // CHECK-DAG: define linkonce_odr i64 @_K4passIi64E.i64(i64 %x)
 // CHECK-NOT: 3set

@@ -1131,12 +1131,14 @@ int32_t main() {
 // exit-code: -6
 
 //--- string-no-memory.kn
-// [allocator.members]/5: when there is no memory the program stops.
+// [allocator.members]/5: when there is no memory the program stops. The
+// block has to be used: one that is not, the optimizer may never ask for.
 import std;
 int32_t main() {
     std::string s = "abc";
     s.reserve(size_t(1) << 62);
-    std::println("{}", s.capacity());
+    s += " and more than fits in the object";
+    std::println("{} {}", s, s.capacity());
     return 0;
 }
 // exit-code: -5

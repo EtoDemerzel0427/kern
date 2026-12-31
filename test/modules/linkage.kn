@@ -23,7 +23,7 @@
 // IR-DAG: define void @_KN3lib_4make.i32(
 // IR-DAG: define internal i32 @_KN3lib_7Scratch7doubledK(
 // IR-DAG: define i32 @_KN3lib_4Impl5valueK(
-// IR-DAG: define void @_KN3lib_opl.rkN3lib_3Vec.rkN3lib_3Vec(
+// IR-DAG: define i32 @_KN3lib_opl.rkN3lib_3Vec.rkN3lib_3Vec(
 // Nobody imports the root module: everything but main is internal.
 // IR-DAG: define internal i32 @_K5local.i32(
 // IR-DAG: define i32 @main()

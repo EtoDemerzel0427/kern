@@ -23,7 +23,7 @@
 // M, over(Token::Kind) and over(Token, Kind) would be one symbol.
 // RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
 // IR-DAG: define internal i32 @_K4over.M5Token4Kind(i8 zeroext %k)
-// IR-DAG: define internal i32 @_K4over.5Token.4Kind(ptr %t, i32 %k)
+// IR-DAG: define internal i32 @_K4over.5Token.4Kind(i64 %t, i32 %k)
 // IR-DAG: define internal i32 @_K4over.M3BoxIi32E4Kind(i32 %k)
 // IR-DAG: define internal i32 @_K4over.M3BoxIi64E4Kind(i32 %k)
 // IR-DAG: define linkonce_odr i32 @_K5firstI5TokenE.M5Token4Kind(i8 zeroext %k)

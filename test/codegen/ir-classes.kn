@@ -3,16 +3,17 @@
 
 // One LLVM struct per class, members in declaration order. bool takes a
 // byte in memory.
-// CHECK-DAG: %Point = type { i32, i32 }
+// CHECK-DAG: %Point = type { i32, i32, double, double }
 // CHECK-DAG: %Flagged = type { %Point, i8, double }
-struct Point { int32_t x; int32_t y = 7; };
+struct Point { int32_t x; int32_t y = 7; double z; double w; };
 struct Flagged { Point at; bool on; double weight; };
 
 // A class result is written through a hidden pointer; a class argument is a
-// pointer to the caller's copy.
+// pointer to the caller's copy. (A smaller class goes in registers:
+// run-class-registers.kn.)
 // CHECK-LABEL: define internal void @_K6mirror.5Point(ptr noalias sret(%Point) %result, ptr %p)
 // CHECK-NOT:     alloca %Point
-// CHECK:         call void @llvm.memmove{{.*}}(ptr align 4 %result, ptr align 4 %p, i64 8, i1 false)
+// CHECK:         call void @llvm.memmove{{.*}}(ptr align 8 %result, ptr align 8 %p, i64 24, i1 false)
 // CHECK-NEXT:    ret void
 Point mirror(Point p) {
     int32_t t = p.x;
@@ -35,7 +36,7 @@ Point make(int32_t x) { return Point{x}; }
 // CHECK-LABEL: define internal i32 @_K3use.p5Point(ptr %pp)
 // CHECK:         %[[TMP:.*]] = alloca %Point
 // CHECK:         %[[ARG:.*]] = alloca %Point
-// CHECK:         call void @llvm.memmove{{.*}}(ptr align 4 %[[ARG]], ptr align 4 %{{.*}}, i64 8, i1 false)
+// CHECK:         call void @llvm.memmove{{.*}}(ptr align 8 %[[ARG]], ptr align 8 %{{.*}}, i64 24, i1 false)
 // CHECK-NEXT:    call void @_K6mirror.5Point(ptr noalias sret(%Point) %[[TMP]], ptr %[[ARG]])
 // CHECK-NEXT:    %x = getelementptr inbounds nuw %Point, ptr %[[TMP]], i32 0, i32 0
 int32_t use(Point* pp) { return mirror(*pp).x; }

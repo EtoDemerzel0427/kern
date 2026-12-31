@@ -11,7 +11,7 @@
 //
 // The symbol has the enum's name and the number the value is stored as.
 // RUN: %plain_kernc %s --emit-llvm | FileCheck %s --check-prefix=IR
-// IR-DAG: define internal i32 @_K4over.6TaggedIL5Color0EE(ptr %t)
+// IR-DAG: define internal i32 @_K4over.6TaggedIL5Color0EE(i32 %t)
 // IR-DAG: define linkonce_odr i32 @_K5scaleIL5Leveln1Ei32E.i32(i32 %v)
 // IR-DAG: define linkonce_odr ptr @_K4nameIL5Color5EE()
 

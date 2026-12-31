@@ -1,9 +1,12 @@
 // How member functions and references are lowered.
 // RUN: %plain_kernc --emit-llvm %s | FileCheck %s
 
+// Too big for registers (run-class-registers.kn).
 struct Vec {
     int32_t x;
     int32_t y;
+    int64_t more = 0;
+    int64_t still = 0;
     int32_t getY() const { return y; }
     void setY(int32_t v);
     Vec moved(int32_t d) const { return Vec{x + d, y + d}; }

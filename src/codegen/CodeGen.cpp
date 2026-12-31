@@ -143,6 +143,12 @@ private:
 
   //===--- Functions ------------------------------------------------------===//
 
+  /// The parts of an object that go in a register each.
+  struct Piece {
+    llvm::Type *Ty;
+    uint64_t Offset;
+  };
+  using Pieces = llvm::SmallVector<Piece, 4>;
   /// What decides how a function is called: its result, 'this' (for a
   /// member function, its class), its parameters.
   struct Signature {
@@ -150,18 +156,59 @@ private:
     llvm::SmallVector<QualType, 8> Params;
     /// The class of 'this', for a member function.
     const RecordDecl *This = nullptr;
-    /// Where each value goes in the call.
+    /// The values of the call.
     kir::Convention Conv;
+
+    /// How one of them travels: as it is, or, for the address of a small
+    /// class (inRegisters), as the bytes of the object, a piece in each
+    /// register.
+    struct Passed {
+      unsigned Arg = 0; ///< The first argument of the LLVM function.
+      bool InRegisters = false;
+      Pieces Bytes;
+      unsigned size() const { return InRegisters ? Bytes.size() : 1; }
+    };
+    /// By their index in Conv. A result in registers takes no argument.
+    llvm::SmallVector<Passed, 8> Values;
+    Passed &result() { return Values[Conv.resultIndex()]; }
+    const Passed &result() const { return Values[Conv.resultIndex()]; }
+    bool returnsInRegisters() const {
+      return Conv.ResultAddr && result().InRegisters;
+    }
   };
-  static Signature signatureOf(const FunctionDecl *F, bool BaseVariant = false);
-  static Signature signatureOf(const FunctionType *F);
+  /// Whether an object of type T is passed and returned in registers, and
+  /// which parts of it go in one register.
+  bool inRegisters(QualType T, Pieces &Bytes);
+  /// The scalars in an object of type T at Offset; false when they are not
+  /// known, in a union, or are too many.
+  bool scalarsOf(QualType T, uint64_t Offset, Pieces &Scalars);
+  void placeValues(Signature &Sig);
+  Signature signatureOf(const FunctionDecl *F, bool BaseVariant = false);
+  Signature signatureOf(const FunctionType *F);
+  /// The type a result in registers has: its one piece, or a struct.
+  llvm::Type *registersType(const Pieces &Bytes);
+  llvm::Value *placeOf(const Piece &P, llvm::Value *Addr);
+  /// Reads an object from memory for the registers, and puts it back.
+  void loadPieces(const Pieces &Bytes, llvm::Value *Addr, uint64_t Align,
+                  llvm::SmallVectorImpl<llvm::Value *> &Out);
+  void storePieces(const Pieces &Bytes, llvm::ArrayRef<llvm::Value *> Values,
+                   llvm::Value *Addr, uint64_t Align);
+  /// A stack slot for an object, at the current place.
+  llvm::AllocaInst *createSlot(QualType T, const llvm::Twine &Name);
+  /// Calls Callee, a function of the type and attributes of Sig, with the
+  /// values of kir::Convention.
+  llvm::Value *emitCall(const Signature &Sig, llvm::Value *Callee,
+                        llvm::ArrayRef<llvm::Value *> Values);
+  /// What the values of kir::Convention are in CurFn. One that came in
+  /// registers has a slot.
+  void receiveValues(const Signature &Sig);
   llvm::FunctionType *functionType(const Signature &Sig);
   llvm::AttributeList attributesOf(const Signature &Sig);
   llvm::Function *getFunction(const FunctionDecl *F);
   /// Names the arguments of Fn, the function or base variant of F, after
   /// what they are in the source.
   void nameArgs(llvm::Function *Fn, const FunctionDecl *F,
-                const kir::Convention &Conv);
+                const Signature &Sig);
   /// The constant a constexpr variable at namespace scope is. Every
   /// module that names it has a copy, and the linker keeps one.
   llvm::GlobalVariable *getGlobal(const VarDecl *V);
@@ -284,6 +331,9 @@ private:
   };
   std::vector<MemberPath> Paths;
   llvm::Function *CurFn = nullptr;
+  Signature CurSig;
+  /// What each value of kir::Convention is in CurFn (receiveValues).
+  llvm::SmallVector<llvm::Value *, 8> Received;
   llvm::BasicBlock *TrapBlock = nullptr;
   /// The LLVM value of each KIR instruction of the current function.
   std::vector<llvm::Value *> Values;
@@ -722,7 +772,8 @@ llvm::Function *CodeGen::getThunk(const FunctionDecl *Target, int64_t Delta,
   for (llvm::Argument &A : Thunk->args())
     Args.push_back(&A);
   // 'this' comes after the address of the result, if there is one.
-  unsigned This = kir::Convention::of(Target).thisIndex();
+  Signature Sig = signatureOf(Target);
+  unsigned This = Sig.Values[Sig.Conv.thisIndex()].Arg;
   if (Delta)
     Args[This] = TB.CreatePtrAdd(Args[This], TB.getInt64(Delta), "this");
   llvm::CallInst *Call = TB.CreateCall(Fn, Args);
@@ -1094,6 +1145,91 @@ llvm::GlobalVariable *CodeGen::getTemporary(const VarDecl *V) {
   return settle(G, constantOf(V->getTemporaryValue(), T));
 }
 
+bool CodeGen::scalarsOf(QualType T, uint64_t Offset, Pieces &Scalars) {
+  // More than this never fits in the registers.
+  if (Scalars.size() > 16)
+    return false;
+  if (T->isArray()) {
+    uint64_t Size = getLayout(T->getElementType()).Size;
+    for (uint64_t I = 0; I != T->getArraySize(); ++I)
+      if (!scalarsOf(T->getElementType(), Offset + I * Size, Scalars))
+        return false;
+    return true;
+  }
+  if (!T->isRecord()) {
+    Scalars.push_back({memoryType(T), Offset});
+    return true;
+  }
+  const RecordDecl *R = T->getRecordDecl();
+  if (R->isUnion())
+    return false;
+  for (size_t I = 0; I != R->getFields().size(); ++I) {
+    const FieldDecl *F = R->getFields()[I];
+    if (!F->takesNoRoom() &&
+        !scalarsOf(F->getType(), Offset + fieldOffset(R, I), Scalars))
+      return false;
+  }
+  return true;
+}
+
+// The bytes of a class can move to a register and back only when copying
+// the bytes copies the object. That leaves out every class that has to
+// know where it is. Up to four floating-point numbers of one type go in
+// their own registers, as C++ does on arm64; anything else of up to 16 bytes goes
+// in one or two, eight bytes in each. A pointer stays a pointer, so that
+// the optimizer still knows what it points into.
+bool CodeGen::inRegisters(QualType T, Pieces &Bytes) {
+  constexpr uint64_t Register = 8;
+  if (!kir::passedByAddress(T) || !T->getRecordDecl()->isMade() ||
+      !T->getRecordDecl()->isTriviallyCopyable())
+    return false;
+  if (isEmptyClass(T))
+    return true; // nothing to pass
+  // Without the bytes at the end that another object may use.
+  uint64_t Size = getBaseLayout(T->getRecordDecl()).Size;
+  if (Size > 4 * Register)
+    return false;
+  Pieces Scalars;
+  bool Known = scalarsOf(T, 0, Scalars) && !Scalars.empty();
+  if (Known && Scalars.size() <= 4 && Scalars[0].Ty->isFloatingPointTy() &&
+      llvm::all_of(Scalars, [&](const Piece &P) {
+        return P.Ty == Scalars[0].Ty;
+      })) {
+    Bytes = std::move(Scalars);
+    return true;
+  }
+  if (Size > 2 * Register)
+    return false;
+  for (uint64_t At = 0; At < Size; At += Register) {
+    uint64_t Width = std::min(Register, Size - At);
+    llvm::Type *Ty = B.getIntNTy(Width * 8);
+    if (Known)
+      for (const Piece &P : Scalars)
+        if (P.Offset == At && Width == Register &&
+            (P.Ty->isPointerTy() || P.Ty->isDoubleTy()))
+          Ty = P.Ty;
+    Bytes.push_back({Ty, At});
+  }
+  return true;
+}
+
+void CodeGen::placeValues(Signature &Sig) {
+  const kir::Convention &C = Sig.Conv;
+  Sig.Values.resize(C.firstParam() + Sig.Params.size());
+  if (C.ResultAddr)
+    Sig.result().InRegisters = inRegisters(Sig.Ret, Sig.result().Bytes);
+  for (unsigned I = 0; I != Sig.Params.size(); ++I) {
+    Signature::Passed &P = Sig.Values[C.firstParam() + I];
+    P.InRegisters = inRegisters(Sig.Params[I], P.Bytes);
+  }
+  unsigned Arg = 0;
+  for (Signature::Passed &P : Sig.Values) {
+    P.Arg = Arg;
+    if (!Sig.returnsInRegisters() || &P != &Sig.result())
+      Arg += P.size();
+  }
+}
+
 CodeGen::Signature CodeGen::signatureOf(const FunctionDecl *F,
                                         bool BaseVariant) {
   Signature Sig;
@@ -1102,6 +1238,7 @@ CodeGen::Signature CodeGen::signatureOf(const FunctionDecl *F,
     Sig.Params.push_back(P->getType());
   Sig.This = F->isMethod() ? F->getParent() : nullptr;
   Sig.Conv = kir::Convention::of(F, BaseVariant);
+  placeValues(Sig);
   return Sig;
 }
 
@@ -1110,17 +1247,125 @@ CodeGen::Signature CodeGen::signatureOf(const FunctionType *F) {
   Sig.Ret = F->getReturnType();
   Sig.Params.append(F->getParams().begin(), F->getParams().end());
   Sig.Conv = kir::Convention::of(F);
+  placeValues(Sig);
   return Sig;
+}
+
+llvm::Type *CodeGen::registersType(const Pieces &Bytes) {
+  if (Bytes.empty())
+    return B.getVoidTy();
+  if (Bytes.size() == 1)
+    return Bytes[0].Ty;
+  llvm::SmallVector<llvm::Type *, 4> Types;
+  for (const Piece &P : Bytes)
+    Types.push_back(P.Ty);
+  return llvm::StructType::get(Context, Types);
 }
 
 // The values a function is called with, in the order of kir::Convention.
 llvm::FunctionType *CodeGen::functionType(const Signature &Sig) {
   const kir::Convention &C = Sig.Conv;
-  llvm::SmallVector<llvm::Type *, 8> ParamTypes(C.firstParam(), B.getPtrTy());
-  for (QualType P : Sig.Params)
-    ParamTypes.push_back(kir::passedByAddress(P) ? B.getPtrTy() : valueType(P));
-  llvm::Type *RetTy = C.ResultAddr ? B.getVoidTy() : valueType(Sig.Ret);
+  llvm::SmallVector<llvm::Type *, 8> ParamTypes(
+      C.firstParam() - Sig.returnsInRegisters(), B.getPtrTy());
+  for (unsigned I = 0; I != Sig.Params.size(); ++I) {
+    QualType P = Sig.Params[I];
+    const Signature::Passed &V = Sig.Values[C.firstParam() + I];
+    if (V.InRegisters)
+      for (const Piece &Part : V.Bytes)
+        ParamTypes.push_back(Part.Ty);
+    else
+      ParamTypes.push_back(kir::passedByAddress(P) ? B.getPtrTy()
+                                                   : valueType(P));
+  }
+  llvm::Type *RetTy = Sig.returnsInRegisters()
+                          ? registersType(Sig.result().Bytes)
+                      : C.ResultAddr ? B.getVoidTy()
+                                     : valueType(Sig.Ret);
   return llvm::FunctionType::get(RetTy, ParamTypes, C.Variadic);
+}
+
+llvm::Value *CodeGen::placeOf(const Piece &P, llvm::Value *Addr) {
+  return P.Offset ? B.CreateInBoundsPtrAdd(Addr, B.getInt64(P.Offset)) : Addr;
+}
+
+void CodeGen::loadPieces(const Pieces &Bytes, llvm::Value *Addr,
+                         uint64_t Align,
+                         llvm::SmallVectorImpl<llvm::Value *> &Out) {
+  for (const Piece &P : Bytes)
+    Out.push_back(B.CreateAlignedLoad(
+        P.Ty, placeOf(P, Addr),
+        llvm::commonAlignment(llvm::Align(Align), P.Offset)));
+}
+
+void CodeGen::storePieces(const Pieces &Bytes,
+                          llvm::ArrayRef<llvm::Value *> Values,
+                          llvm::Value *Addr, uint64_t Align) {
+  for (auto [P, V] : llvm::zip_equal(Bytes, Values))
+    B.CreateAlignedStore(
+        V, placeOf(P, Addr),
+        llvm::commonAlignment(llvm::Align(Align), P.Offset));
+}
+
+llvm::AllocaInst *CodeGen::createSlot(QualType T, const llvm::Twine &Name) {
+  llvm::AllocaInst *Slot = B.CreateAlloca(memoryType(T), nullptr, Name);
+  // A packed struct has no alignment of its own.
+  if (T && T->isRecord())
+    Slot->setAlignment(
+        std::max(Slot->getAlign(), llvm::Align(getLayout(T).Align)));
+  return Slot;
+}
+
+llvm::Value *CodeGen::emitCall(const Signature &Sig, llvm::Value *Callee,
+                               llvm::ArrayRef<llvm::Value *> Values) {
+  const kir::Convention &C = Sig.Conv;
+  llvm::SmallVector<llvm::Value *, 8> Args;
+  for (unsigned I = 0; I != Values.size(); ++I) {
+    // What comes after the parameters goes to the "..." of a C function.
+    if (I >= Sig.Values.size() || !Sig.Values[I].InRegisters)
+      Args.push_back(Values[I]);
+    else if (I >= C.firstParam())
+      loadPieces(Sig.Values[I].Bytes, Values[I],
+                 getLayout(Sig.Params[I - C.firstParam()]).Align, Args);
+  }
+  llvm::CallInst *Call = B.CreateCall(functionType(Sig), Callee, Args);
+  // The attributes have to be repeated at the call.
+  auto *Fn = llvm::dyn_cast<llvm::Function>(Callee);
+  Call->setAttributes(Fn ? Fn->getAttributes() : attributesOf(Sig));
+  if (!Sig.returnsInRegisters())
+    return Call;
+  const Pieces &Bytes = Sig.result().Bytes;
+  llvm::SmallVector<llvm::Value *, 4> Parts;
+  if (Bytes.size() == 1)
+    Parts.push_back(Call);
+  else
+    for (unsigned I = 0; I != Bytes.size(); ++I)
+      Parts.push_back(B.CreateExtractValue(Call, I));
+  storePieces(Bytes, Parts, Values[C.resultIndex()],
+              getLayout(Sig.Ret).Align);
+  return nullptr;
+}
+
+void CodeGen::receiveValues(const Signature &Sig) {
+  const kir::Convention &C = Sig.Conv;
+  Received.clear();
+  for (unsigned I = 0; I != Sig.Values.size(); ++I) {
+    const Signature::Passed &V = Sig.Values[I];
+    if (!V.InRegisters) {
+      Received.push_back(CurFn->getArg(V.Arg));
+      continue;
+    }
+    if (I < C.firstParam()) { // the result: Op::Return reads it
+      Received.push_back(createSlot(Sig.Ret, "result"));
+      continue;
+    }
+    QualType T = Sig.Params[I - C.firstParam()];
+    llvm::Value *Slot = createSlot(T, "param");
+    llvm::SmallVector<llvm::Value *, 4> Parts;
+    for (unsigned K = 0; K != V.Bytes.size(); ++K)
+      Parts.push_back(CurFn->getArg(V.Arg + K));
+    storePieces(V.Bytes, Parts, Slot, getLayout(T).Align);
+    Received.push_back(Slot);
+  }
 }
 
 // The attributes are part of how a function is called, so a call through
@@ -1128,7 +1373,7 @@ llvm::FunctionType *CodeGen::functionType(const Signature &Sig) {
 llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
   llvm::AttributeList Attrs;
   const kir::Convention &C = Sig.Conv;
-  if (C.ResultAddr) {
+  if (C.ResultAddr && !Sig.returnsInRegisters()) {
     Attrs = Attrs.addParamAttribute(
         Context, C.resultIndex(),
         llvm::Attribute::getWithStructRetType(Context, memoryType(Sig.Ret)));
@@ -1158,7 +1403,7 @@ llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
   };
   // The VTT is the address of pointers, nothing to say about it.
   if (Sig.This)
-    Attrs = Attrs.addParamAttributes(Context, C.thisIndex(),
+    Attrs = Attrs.addParamAttributes(Context, Sig.Values[C.thisIndex()].Arg,
                                      ObjectAttrs(Sig.This->getType()));
   unsigned FirstParam = C.firstParam();
   if (Sig.Ret->isReference())
@@ -1181,10 +1426,11 @@ llvm::AttributeList CodeGen::attributesOf(const Signature &Sig) {
     Attrs = Attrs.addRetAttribute(Context, A);
   for (unsigned I = 0; I != Sig.Params.size(); ++I) {
     QualType P = Sig.Params[I];
+    unsigned Arg = Sig.Values[FirstParam + I].Arg;
     if (auto A = ExtAttr(P); A != llvm::Attribute::None)
-      Attrs = Attrs.addParamAttribute(Context, FirstParam + I, A);
+      Attrs = Attrs.addParamAttribute(Context, Arg, A);
     if (P->isReference())
-      Attrs = Attrs.addParamAttributes(Context, FirstParam + I,
+      Attrs = Attrs.addParamAttributes(Context, Arg,
                                        ObjectAttrs(P->getReferent()));
   }
   return Attrs;
@@ -1212,21 +1458,28 @@ llvm::Function *CodeGen::getFunction(const FunctionDecl *F) {
     Fn->addFnAttr(llvm::Attribute::NoReturn);
     Fn->addFnAttr(llvm::Attribute::Cold);
   }
-  nameArgs(Fn, F, Sig.Conv);
+  nameArgs(Fn, F, Sig);
   return Fn;
 }
 
 void CodeGen::nameArgs(llvm::Function *Fn, const FunctionDecl *F,
-                       const kir::Convention &C) {
-  if (C.ResultAddr)
-    Fn->getArg(C.resultIndex())->setName("result");
+                       const Signature &Sig) {
+  const kir::Convention &C = Sig.Conv;
+  auto Name = [&](unsigned Index, const llvm::Twine &What) {
+    const Signature::Passed &V = Sig.Values[Index];
+    for (unsigned I = 0; I != V.size(); ++I)
+      Fn->getArg(V.Arg + I)
+          ->setName(V.size() == 1 ? What : What + "." + llvm::Twine(I));
+  };
+  if (C.ResultAddr && !Sig.returnsInRegisters())
+    Name(C.resultIndex(), "result");
   if (C.This)
-    Fn->getArg(C.thisIndex())->setName("this");
+    Name(C.thisIndex(), "this");
   if (C.VTT)
-    Fn->getArg(C.vttIndex())->setName("vtt");
+    Name(C.vttIndex(), "vtt");
   for (unsigned I = 0; I != F->getParams().size(); ++I)
     if (!F->getParams()[I]->getName().empty())
-      Fn->getArg(C.firstParam() + I)->setName(F->getParams()[I]->getName());
+      Name(C.firstParam() + I, F->getParams()[I]->getName());
 }
 
 llvm::Function *CodeGen::getBaseVariant(const FunctionDecl *F) {
@@ -1239,7 +1492,7 @@ llvm::Function *CodeGen::getBaseVariant(const FunctionDecl *F) {
   auto *Fn = llvm::Function::Create(functionType(Sig), Whole->getLinkage(),
                                     Name, M.get());
   Fn->setAttributes(attributesOf(Sig));
-  nameArgs(Fn, F, Sig.Conv);
+  nameArgs(Fn, F, Sig);
   return Fn;
 }
 
@@ -1267,16 +1520,23 @@ void CodeGen::emitFunction(const kir::Function &F) {
   Paths.assign(F.getNumInsts(), MemberPath());
   if (const StaticLocalRef *S = F.getExitOf()) {
     CurFn = getStaticExit(*S);
+    CurSig = Signature();
   } else {
     CurFn = F.isBaseVariant() ? getBaseVariant(Decl) : getFunction(Decl);
     // Only here, where the function gets its body: no other module can
     // call it (spec §2.7), so the symbol stays in this object file and
     // the optimizer is free to inline every call and drop the function.
-    if ((Decl->isInternal() || Decl->isInLocalType()) && !Decl->isMadeByUsers())
+    if ((Decl->isInternal() || Decl->isInLocalType()) &&
+        !Decl->isMadeByUsers()) {
       CurFn->setLinkage(llvm::Function::InternalLinkage);
+      // What C++ says with "static inline": a helper of this module may be
+      // somewhat bigger than another function and still be inlined.
+      CurFn->addFnAttr(llvm::Attribute::InlineHint);
+    }
 
     // The definition's parameter names win over the declaration's.
-    nameArgs(CurFn, Decl, kir::Convention::of(Decl, F.isBaseVariant()));
+    CurSig = signatureOf(Decl, F.isBaseVariant());
+    nameArgs(CurFn, Decl, CurSig);
   }
 
   // Only the blocks control can reach, each after the blocks that lead to
@@ -1303,6 +1563,7 @@ void CodeGen::emitFunction(const kir::Function &F) {
       if (V.Addr)
         Variables[V.At].push_back(&V);
   }
+  receiveValues(CurSig); // none for the exit of a static variable
   llvm::SmallVector<llvm::Value *, 4> ZeroedSlots;
   for (kir::Block Blk : Order)
     for (uint32_t Id : F.getBlock(Blk).Insts) {
@@ -1310,17 +1571,10 @@ void CodeGen::emitFunction(const kir::Function &F) {
       if (I.Opcode != Op::Slot)
         continue;
       if (I.Flags & kir::SlotResult) {
-        Values[Id] = CurFn->getArg(0); // Convention::resultIndex
+        Values[Id] = Received[kir::Convention::resultIndex()];
         continue;
       }
-      QualType SlotTy = F.getType(I.Ty);
-      llvm::AllocaInst *Slot =
-          B.CreateAlloca(memoryType(SlotTy), nullptr, F.getString(I.A));
-      // A packed struct has no alignment of its own.
-      if (SlotTy && SlotTy->isRecord())
-        Slot->setAlignment(std::max(
-            Slot->getAlign(), llvm::Align(getLayout(SlotTy).Align)));
-      Values[Id] = Slot;
+      Values[Id] = createSlot(F.getType(I.Ty), F.getString(I.A));
       if (I.Flags & kir::SlotZeroed)
         ZeroedSlots.push_back(Values[Id]);
     }
@@ -1440,7 +1694,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
 
   switch (I.Opcode) {
   case Op::Param:
-    return CurFn->getArg(I.A);
+    return Received[I.A];
   case Op::ConstInt:
     return llvm::ConstantInt::get(valueType(T), F.getInt(I.A));
   case Op::ConstFloat: {
@@ -1692,26 +1946,21 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     llvm::Function *Callee =
         I.Flags == kir::CallBaseVariant ? getBaseVariant(Decl)
                                         : getFunction(Decl);
+    Signature Sig = signatureOf(Decl, I.Flags == kir::CallBaseVariant);
     llvm::SmallVector<llvm::Value *, 8> Args;
     for (uint32_t Arg : F.getOperands(I.B, I.C))
       Args.push_back(Values[Arg]);
     if (I.Flags == kir::CallVirtual) {
       // Through the table of the object.
-      llvm::Value *This = Args[kir::Convention::of(Decl).thisIndex()];
+      llvm::Value *This = Args[Sig.Conv.thisIndex()];
       llvm::Value *Table =
           B.CreateLoad(B.getPtrTy(), This, "vtable");
       llvm::Value *Slot = B.CreateConstInBoundsGEP1_64(
           B.getPtrTy(), Table, Decl->getVTableIndex());
       llvm::Value *Target = B.CreateLoad(B.getPtrTy(), Slot, "virtual");
-      llvm::CallInst *Call =
-          B.CreateCall(Callee->getFunctionType(), Target, Args);
-      Call->setAttributes(Callee->getAttributes());
-      return Call;
+      return emitCall(Sig, Target, Args);
     }
-    llvm::CallInst *Call = B.CreateCall(Callee, Args);
-    // The sign/zero-extension attributes have to be repeated at the call.
-    Call->setAttributes(Callee->getAttributes());
-    return Call;
+    return emitCall(Sig, Callee, Args);
   }
   case Op::CallIndirect: {
     Signature Sig = signatureOf(llvm::cast<FunctionType>(F.getType(I.A).getType()));
@@ -1719,10 +1968,7 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     llvm::SmallVector<llvm::Value *, 8> Args;
     for (uint32_t Arg : Ops.drop_front())
       Args.push_back(Values[Arg]);
-    llvm::CallInst *Call =
-        B.CreateCall(functionType(Sig), Values[Ops[0]], Args);
-    Call->setAttributes(attributesOf(Sig));
-    return Call;
+    return emitCall(Sig, Values[Ops[0]], Args);
   }
   case Op::Allocate:
     return emitAllocate(A, T);
@@ -1832,10 +2078,20 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return poisonObject(A, F.getType(I.Ty)), nullptr;
 
   case Op::Return:
-    if (I.Flags == kir::ReturnValue)
+    if (I.Flags == kir::ReturnValue) {
       B.CreateRet(A);
-    else
+    } else if (!CurSig.returnsInRegisters() || CurSig.result().Bytes.empty()) {
       B.CreateRetVoid();
+    } else {
+      llvm::SmallVector<llvm::Value *, 4> Parts;
+      loadPieces(CurSig.result().Bytes,
+                 Received[kir::Convention::resultIndex()],
+                 getLayout(CurSig.Ret).Align, Parts);
+      if (Parts.size() == 1)
+        B.CreateRet(Parts[0]);
+      else
+        B.CreateAggregateRet(Parts);
+    }
     return nullptr;
   case Op::Unreachable:
     B.CreateUnreachable();

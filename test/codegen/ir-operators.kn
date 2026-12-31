@@ -5,9 +5,12 @@
 // one assignment per member for a class that left it to the compiler.
 // RUN: %plain_kernc --emit-llvm %s -o - | FileCheck %s
 
+// Too big for registers (run-class-registers.kn).
 struct Vec {
     int32_t x;
     int32_t y;
+    int64_t more = 0;
+    int64_t still = 0;
     Vec operator+(const Vec& o) const { return Vec{x + o.x, y + o.y}; }
     Vec& operator+=(const Vec& o) { x += o.x; y += o.y; return *this; }
     bool operator==(const Vec& o) const { return x == o.x && y == o.y; }
@@ -90,7 +93,7 @@ Pair copyPair(const Pair& p) { return Pair{p}; }
 // Vec declares no special member and has only numbers in it.
 // CHECK-LABEL: define internal void @_K5plain.r3Vec.rk3Vec(
 // CHECK-NEXT: entry:
-// CHECK-NEXT: call void @llvm.memmove.p0.p0.i64(ptr align 4 %a, ptr align 4 %b, i64 8, i1 false)
+// CHECK-NEXT: call void @llvm.memmove.p0.p0.i64(ptr align 8 %a, ptr align 8 %b, i64 24, i1 false)
 // CHECK-NEXT: ret void
 
 // CHECK-LABEL: define internal void @_K10copyAssign.r3Res.rk3Res(

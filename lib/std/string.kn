@@ -213,18 +213,12 @@ public:
         if (count == 0) {
             return *this;
         }
-        if (old + count > capacity()) {
-            // The new block is filled before the old one goes.
-            size_t wider = grown(old + count);
-            char* fresh = new_block(wider + 1);
-            copy_chars(fresh, data(), old);
-            copy_chars(fresh + old, text.data(), count);
-            release();
-            adopt(fresh, old + count, wider);
+        if (old + count > capacity()) [[unlikely]] {
+            append_wider(text);
         } else {
             move_chars(data() + old, text.data(), count);
+            set_size(old + count);
         }
-        set_size(old + count);
         return *this;
     }
     constexpr string& append(size_t count, char c,
@@ -341,7 +335,7 @@ public:
     constexpr void resize(size_t count, char c,
             source_location at = source_location::current()) {
         size_t old = size();
-        if (count > capacity()) {
+        if (count > capacity()) [[unlikely]] {
             check_length(count, at);
             regrow(grown(count));
         }
@@ -553,6 +547,20 @@ private:
         copy_chars(fresh, data(), count + 1);
         release();
         adopt(fresh, count, room);
+    }
+    /// append() when there is no room. On its own, so that the usual way
+    /// through append() stays short. The new block is filled before the
+    /// old one goes: text may be in it.
+    constexpr void append_wider(string_view text) {
+        size_t old = size();
+        size_t count = old + text.size();
+        size_t wider = grown(count);
+        char* fresh = new_block(wider + 1);
+        copy_chars(fresh, data(), old);
+        copy_chars(fresh + old, text.data(), text.size());
+        release();
+        adopt(fresh, count, wider);
+        set_size(count);
     }
     /// A block for n characters. While compiling, they are created, as
     /// characters have to be before they are written (spec §10).

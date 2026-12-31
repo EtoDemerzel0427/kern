@@ -387,10 +387,11 @@ enum : uint8_t { ReturnVoid = 0, ReturnValue = 1 };
 /// Whether a value of type T travels as the address of an object: a class
 /// argument is the address of a copy the caller made just for the call,
 /// and a class result is built at an address the caller passes. (A
-/// reference is an address too, but that is its value.) No bytes of a
-/// class travel in registers, which is not the fastest choice for small
-/// classes, but is simple; extern "C" functions cannot take or return a
-/// class by value yet, so the C convention never comes into it.
+/// reference is an address too, but that is its value.) The back end
+/// puts the bytes of a small class in registers all the same, on both
+/// sides of the call (CodeGen::inRegisters); extern "C" functions cannot
+/// take or return a class by value yet, so the C convention never comes
+/// into it.
 inline bool passedByAddress(QualType T) { return T && T->isRecord(); }
 
 /// The values a function is called with, in order (Op::Param, Op::Call,
@@ -410,7 +411,7 @@ struct Convention {
   /// A call through a pointer: never a member function.
   static Convention of(const FunctionType *T);
 
-  unsigned resultIndex() const { return 0; }
+  static constexpr unsigned resultIndex() { return 0; }
   unsigned thisIndex() const { return ResultAddr ? 1 : 0; }
   unsigned vttIndex() const { return thisIndex() + (This ? 1 : 0); }
   unsigned firstParam() const { return vttIndex() + (VTT ? 1 : 0); }
