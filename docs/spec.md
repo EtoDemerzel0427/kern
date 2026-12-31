@@ -519,6 +519,15 @@ if (auto [it, ok] = m.insert(e); ok) { ... }
   - `bit_ceil` 的结果放不下（`bit_ceil(uint32_t(0x80000001))`）时停止程序，报告调用的位置（§9），C++ 里这是 UB。
   - `std::endian::native` 是 `little`：Kern 支持的目标都是小端的。
 - **`__builtin_mul_high(a, b)`**：两个同类型的无符号整数相乘，取两倍宽的积的高一半，`uint64_t` 就是 128 位积的高 64 位。Kern 没有 128 位整数类型，`std::to_chars`（§4.5）用它。生成一条 i128 乘法，arm64 上是一条 `umulh`，编译期也能算。参数有符号或者类型不同时报错。
+- **数学函数**（`<cmath>`，`lib/std/cmath.kn`）：`sqrt`、`abs`、`floor`、`ceil`、`trunc`、`round`（一半往远离零的方向进）、`fmod`、`pow`、`exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p`、`sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`sinh`、`cosh`、`tanh`、`hypot`、`isnan`、`isinf`、`isfinite`。
+  - `float` 进 `float` 出，`double` 进 `double` 出，两个参数一个 `float` 一个 `double` 时是 `double`。没有 `sqrtf` 这种带后缀的名字，写了报错并说明。
+  - **传整数报错**，因为整数不会自己变成浮点数（上面那条）：写 `std::sqrt(double(n))`、`std::pow(x, 2.0)`。C++ 会转成 `double`，所以 `std::pow(f, 2)` 在 `f` 是 `float` 时悄悄变成 `double`。`abs` 也收有符号整数，最小的那个数得到它自己，和 `-x` 一样按补码回绕，C++ 里是 UB。
+  - `sqrt`、`abs`、`floor`、`ceil`、`trunc`、`round` 是编译器的内建函数（`__builtin_sqrt` 等，KIR 里各是一条指令），机器有对应的指令就用它。结果要么精确，要么是离得最近的数，所以在哪里算都一样，编译期也能算。`isnan`、`isinf`、`isfinite` 也能。
+  - 其余的调用系统的 C 数学库，结果的末位可能随系统不同，所以编译期没有值，用在常量里报错。它们的声明在模块 `std.libm` 里：C 函数不能重载（§6），而 `std::sin` 有两个。这个模块只给 `std` 用。
+  - **不设 `errno`**：没有答案的是 NaN（`std::sqrt(-1.0)`），太大的是无穷大。
+  - **`sin(x)` 和 `cos(x)` 不合成一次调用。** clang 在 macOS 上 -O1 以上会合成 `__sincos_stret`，快一些，但末位可能和分开算的不同，于是结果随优化级别变。Kern 不这样做，理由和不融合乘加一样。Box2D 的一个场景因此比 clang 慢约 5%（`ports/box2d/README.md`）。
+  - 没有的：`cbrt`、`copysign`、`signbit`、`fma`、`nearbyint`、`asinh` 这一组、三个参数的 `hypot`、`tgamma` 和特殊函数、`std::numbers::pi` 这些常量。`fmin`、`fmax` 用 `std::min`、`std::max`（有 NaN 时不同：C 的给出另一个数）。
+  - 测试：`test/codegen/run-cmath.kn`、`test/sema/cmath-errors.kn`。
 
 ### 4.3 指针
 

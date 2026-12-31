@@ -1,0 +1,28 @@
+// <cmath> (spec §4.5): an integer does not turn into a floating-point
+// number by itself, the functions of the C library have no value while
+// compiling, and the names C++ has beside these.
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+import std;
+
+int32_t main() {
+    int32_t n = 4;
+    uint32_t u = 4;
+    float f = 2.0f;
+    // CHECK: [[@LINE+1]]:14: error: no overload of 'std::sqrt' accepts these arguments
+    auto a = std::sqrt(n);
+    // CHECK: error: no overload of 'std::abs' accepts these arguments
+    auto b = std::abs(u);
+    // CHECK: computing it calls 'sin', which is not constexpr
+    constexpr double c = std::sin(1.0);
+    // CHECK: has no function named 'sqrtf'; the name without the letter at the end takes a float and gives a float
+    auto d = std::sqrtf(f);
+    // CHECK: has no function named 'fabs'; write 'std::abs'
+    auto e = std::fabs(f);
+    // CHECK: has no function named 'fmax'; write 'std::min' or 'std::max'
+    auto g = std::fmax(f, f);
+    // CHECK: has no function named 'lround'; write 'int64_t(std::round(x))'
+    auto h = std::lround(f);
+    // CHECK: error: '__builtin_sqrt' takes a float or a double, not a 'int32_t'
+    auto i = __builtin_sqrt(n);
+    return 0;
+}

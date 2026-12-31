@@ -7,7 +7,7 @@ import std;
 /// This function is used to ensure that a floating point number is not a NaN or infinity.
 export bool b2IsValid(float x)
 {
-	return x - x == 0.0f;
+	return std::isfinite(x);
 }
 
 /// A 2D column vector.
@@ -61,7 +61,7 @@ export struct b2Vec2
 	/// Get the length of this vector (the norm).
 	float Length() const
 	{
-		return sqrtf(x * x + y * y);
+		return std::sqrt(x * x + y * y);
 	}
 
 	/// Get the length squared. For performance, use this instead of
@@ -277,16 +277,16 @@ export struct b2Rot
 	b2Rot(float angle)
 	{
 		/// TODO_ERIN optimize
-		s = sinf(angle);
-		c = cosf(angle);
+		s = std::sin(angle);
+		c = std::cos(angle);
 	}
 
 	/// Set using an angle in radians.
 	void Set(float angle)
 	{
 		/// TODO_ERIN optimize
-		s = sinf(angle);
-		c = cosf(angle);
+		s = std::sin(angle);
+		c = std::cos(angle);
 	}
 
 	/// Set to the identity rotation
@@ -299,7 +299,7 @@ export struct b2Rot
 	/// Get the angle in radians
 	float GetAngle() const
 	{
-		return atan2f(s, c);
+		return std::atan2(s, c);
 	}
 
 	/// Get the x-axis
@@ -691,7 +691,7 @@ void b2Sweep::Advance(float alpha)
 void b2Sweep::Normalize()
 {
 	float twoPi = 2.0f * b2_pi;
-	float d =  twoPi * floorf(a0 / twoPi);
+	float d =  twoPi * std::floor(a0 / twoPi);
 	a0 -= d;
 	a -= d;
 }

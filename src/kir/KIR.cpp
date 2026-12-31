@@ -53,6 +53,18 @@ const char *kir::getName(Op O) {
   case Op::CountLeadingZeros: return "clz";
   case Op::CountTrailingZeros: return "ctz";
   case Op::ByteSwap:    return "bswap";
+  case Op::Sqrt:
+    return "sqrt";
+  case Op::Floor:
+    return "floor";
+  case Op::Ceil:
+    return "ceil";
+  case Op::Trunc:
+    return "trunc";
+  case Op::Round:
+    return "round";
+  case Op::FAbs:
+    return "fabs";
   case Op::Add:         return "add";
   case Op::Sub:         return "sub";
   case Op::Mul:         return "mul";
@@ -734,6 +746,12 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::Neg:
       case Op::Not:
       case Op::ByteSwap:
+      case Op::Sqrt:
+      case Op::Floor:
+      case Op::Ceil:
+      case Op::Trunc:
+      case Op::Round:
+      case Op::FAbs:
       case Op::Allocate:
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
         break;

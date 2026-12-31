@@ -1,0 +1,45 @@
+// The functions of C's <math.h> that std's cmath.kn calls. They are in a
+// module of their own because a C function cannot be overloaded, and std
+// has std::sin(float) and std::sin(double). For std only: programs use the
+// functions of std.
+
+export extern "C" float expf(float x);
+export extern "C" double exp(double x);
+export extern "C" float exp2f(float x);
+export extern "C" double exp2(double x);
+export extern "C" float expm1f(float x);
+export extern "C" double expm1(double x);
+export extern "C" float logf(float x);
+export extern "C" double log(double x);
+export extern "C" float log2f(float x);
+export extern "C" double log2(double x);
+export extern "C" float log10f(float x);
+export extern "C" double log10(double x);
+export extern "C" float log1pf(float x);
+export extern "C" double log1p(double x);
+export extern "C" float sinf(float x);
+export extern "C" double sin(double x);
+export extern "C" float cosf(float x);
+export extern "C" double cos(double x);
+export extern "C" float tanf(float x);
+export extern "C" double tan(double x);
+export extern "C" float asinf(float x);
+export extern "C" double asin(double x);
+export extern "C" float acosf(float x);
+export extern "C" double acos(double x);
+export extern "C" float atanf(float x);
+export extern "C" double atan(double x);
+export extern "C" float sinhf(float x);
+export extern "C" double sinh(double x);
+export extern "C" float coshf(float x);
+export extern "C" double cosh(double x);
+export extern "C" float tanhf(float x);
+export extern "C" double tanh(double x);
+export extern "C" float fmodf(float x, float y);
+export extern "C" double fmod(double x, double y);
+export extern "C" float powf(float x, float y);
+export extern "C" double pow(double x, double y);
+export extern "C" float atan2f(float y, float x);
+export extern "C" double atan2(double y, double x);
+export extern "C" float hypotf(float x, float y);
+export extern "C" double hypot(double x, double y);

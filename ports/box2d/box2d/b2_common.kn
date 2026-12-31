@@ -143,11 +143,5 @@ export struct b2Version
 export constexpr b2Version b2_version{2, 4, 1};
 
 // The C library, as the original uses it.
-extern "C" float sqrtf(float x);
-extern "C" float atan2f(float y, float x);
-extern "C" float sinf(float x);
-extern "C" float cosf(float x);
-extern "C" float floorf(float x);
-extern "C" float expf(float x);
 extern "C" void* memcpy(void* to, const void* from, size_t n);
 extern "C" void* memset(void* to, int32_t value, size_t n);

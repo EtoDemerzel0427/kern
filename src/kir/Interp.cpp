@@ -29,6 +29,7 @@
 #include "llvm/Support/ProgramStack.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cmath>
 #include <functional>
 #include <map>
 
@@ -2808,6 +2809,38 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   case Op::ByteSwap: {
     const APInt &X = R[I.A].I;
     Out = RValue::integer(X.getBitWidth() == 8 ? X : X.byteSwap());
+    return true;
+  }
+  case Op::Sqrt: {
+    // The square root is exactly rounded, so the compiler's machine gives
+    // the same bits as the program's. The sign of the NaN of a negative
+    // number is what differs between machines; here it is positive.
+    APFloat X = R[I.A].F;
+    if (X.isNegative() && !X.isZero() && !X.isNaN())
+      X = APFloat::getQNaN(X.getSemantics());
+    else if (!X.isNaN())
+      X = &X.getSemantics() == &APFloat::IEEEsingle()
+              ? APFloat(std::sqrt(X.convertToFloat()))
+              : APFloat(std::sqrt(X.convertToDouble()));
+    Out = RValue::floating(X);
+    return true;
+  }
+  case Op::Floor:
+  case Op::Ceil:
+  case Op::Trunc:
+  case Op::Round: {
+    APFloat X = R[I.A].F;
+    X.roundToIntegral(I.Opcode == Op::Floor   ? APFloat::rmTowardNegative
+                      : I.Opcode == Op::Ceil  ? APFloat::rmTowardPositive
+                      : I.Opcode == Op::Trunc ? APFloat::rmTowardZero
+                                              : APFloat::rmNearestTiesToAway);
+    Out = RValue::floating(X);
+    return true;
+  }
+  case Op::FAbs: {
+    APFloat X = R[I.A].F;
+    X.clearSign();
+    Out = RValue::floating(X);
     return true;
   }
   case Op::MulHigh: {

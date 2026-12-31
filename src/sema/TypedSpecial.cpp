@@ -242,6 +242,12 @@ Usage usageOf(BuiltinFn Fn) {
   case BuiltinFn::CountLeadingZeros:
   case BuiltinFn::CountTrailingZeros:
   case BuiltinFn::ByteSwap:
+  case BuiltinFn::Sqrt:
+  case BuiltinFn::Floor:
+  case BuiltinFn::Ceil:
+  case BuiltinFn::Trunc:
+  case BuiltinFn::Round:
+  case BuiltinFn::FAbs:
   case BuiltinFn::ArgumentText:
   case BuiltinFn::ToUnderlying:
     return {1, 1, Name + "(x)"};
@@ -371,6 +377,15 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   case BuiltinFn::ByteSwap:
     if (!T->isInteger())
       return Wrong(0, "'" + Name + "' takes an integer" + Not);
+    return Gives(T, T, First);
+  case BuiltinFn::Sqrt:
+  case BuiltinFn::Floor:
+  case BuiltinFn::Ceil:
+  case BuiltinFn::Trunc:
+  case BuiltinFn::Round:
+  case BuiltinFn::FAbs:
+    if (!T->isFloating())
+      return Wrong(0, "'" + Name + "' takes a float or a double" + Not);
     return Gives(T, T, First);
   case BuiltinFn::ToUnderlying:
     if (!T->isEnum())

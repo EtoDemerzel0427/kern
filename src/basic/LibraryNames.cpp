@@ -72,6 +72,15 @@ static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
       .Cases({"default_random_engine", "minstd_rand", "minstd_rand0",
               "ranlux24", "ranlux48", "knuth_b", "philox4x32", "philox4x64"},
              "; write 'std::mt19937_64'")
+      .Cases({"fabs", "fabsf", "absf"}, "; write 'std::abs'")
+      .Cases({"sqrtf", "sqrtl", "floorf", "ceilf", "truncf", "roundf", "fmodf",
+              "powf", "expf", "logf", "sinf", "cosf", "tanf", "atan2f",
+              "hypotf"},
+             "; the name without the letter at the end takes a float and "
+             "gives a float")
+      .Cases({"fmin", "fmax"}, "; write 'std::min' or 'std::max'")
+      .Cases({"lround", "llround", "lrint", "llrint"},
+             "; write 'int64_t(std::round(x))'")
       .Cases({"rand", "srand"},
              "; write 'std::uniform_int_distribution{a, b}(g)', where g is a "
              "'std::mt19937_64'")

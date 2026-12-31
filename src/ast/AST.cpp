@@ -59,6 +59,18 @@ const char *getBuiltinName(BuiltinFn Fn) {
   case BuiltinFn::CountTrailingZeros: return "__builtin_ctzg";
   case BuiltinFn::ByteSwap: return "__builtin_bswapg";
   case BuiltinFn::MulHigh: return "__builtin_mul_high";
+  case BuiltinFn::Sqrt:
+    return "__builtin_sqrt";
+  case BuiltinFn::Floor:
+    return "__builtin_floor";
+  case BuiltinFn::Ceil:
+    return "__builtin_ceil";
+  case BuiltinFn::Trunc:
+    return "__builtin_trunc";
+  case BuiltinFn::Round:
+    return "__builtin_round";
+  case BuiltinFn::FAbs:
+    return "__builtin_fabs";
   case BuiltinFn::ArgumentText:
     return "__builtin_argument_text";
   case BuiltinFn::TargetOS:

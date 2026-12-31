@@ -1548,6 +1548,18 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return A->getType()->getIntegerBitWidth() == 8
                ? A
                : B.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, A);
+  case Op::Sqrt:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, A);
+  case Op::Floor:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::floor, A);
+  case Op::Ceil:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::ceil, A);
+  case Op::Trunc:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::trunc, A);
+  case Op::Round:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::round, A);
+  case Op::FAbs:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, A);
   case Op::Add:
     return IsFloat ? B.CreateFAdd(A, Bv) : B.CreateAdd(A, Bv);
   case Op::Sub:

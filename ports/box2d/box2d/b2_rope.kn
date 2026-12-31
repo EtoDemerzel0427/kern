@@ -360,7 +360,7 @@ void b2Rope::Step(float dt, int32_t iterations, const b2Vec2& position)
 	}
 
 	const float inv_dt = 1.0f / dt;
-	float d = expf(- dt * m_tuning.damping);
+	float d = std::exp(- dt * m_tuning.damping);
 
 	// Apply gravity and damping
 	for (int32_t i = 0; i < m_count; ++i)
@@ -558,7 +558,7 @@ void b2Rope::SolveBend_PBD_Angle()
 		float a = b2Cross(d1, d2);
 		float b = b2Dot(d1, d2);
 
-		float angle = atan2f(a, b);
+		float angle = std::atan2(a, b);
 
 		float L1sqr = 0.0f;
 		float L2sqr = 0.0f;
@@ -654,7 +654,7 @@ void b2Rope::SolveBend_XPBD_Angle(float dt)
 		float a = b2Cross(d1, d2);
 		float b = b2Dot(d1, d2);
 
-		float angle = atan2f(a, b);
+		float angle = std::atan2(a, b);
 
 		b2Vec2 Jd1 = (-1.0f / L1sqr) * d1.Skew();
 		b2Vec2 Jd2 = (1.0f / L2sqr) * d2.Skew();
@@ -744,7 +744,7 @@ void b2Rope::ApplyBendForces(float dt)
 		float a = b2Cross(d1, d2);
 		float b = b2Dot(d1, d2);
 
-		float angle = atan2f(a, b);
+		float angle = std::atan2(a, b);
 
 		b2Vec2 Jd1 = (-1.0f / L1sqr) * d1.Skew();
 		b2Vec2 Jd2 = (1.0f / L2sqr) * d2.Skew();

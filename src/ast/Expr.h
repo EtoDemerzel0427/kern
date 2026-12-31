@@ -765,6 +765,16 @@ enum class BuiltinFn : uint8_t {
   /// uint64_t, the top 64 bits of the 128-bit product. Kern has no 128-bit
   /// integer type; std::to_chars is made with this.
   MulHigh,
+  /// __builtin_sqrt(x), __builtin_floor(x) and so on: x, a float or a
+  /// double, through what is one instruction on most machines, and is
+  /// exactly rounded on all: the same while compiling. No errno. What
+  /// std::sqrt, std::floor... are made with.
+  Sqrt,
+  Floor,
+  Ceil,
+  Trunc,
+  Round, // halves away from zero
+  FAbs,
   /// __builtin_argument_text(p), the default argument of a parameter: how
   /// the argument for p, a parameter before it, is written in the call, as
   /// the '#' of C++'s macros gives it. What std::assert is made with.

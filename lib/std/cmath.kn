@@ -1,0 +1,129 @@
+// <cmath>: functions of floating-point numbers. Each is there for float and
+// for double, and gives the type it takes: std::sqrt(x) of a float is a
+// float, so there is no sqrtf. An integer is an error, as an integer does
+// not turn into a floating-point number by itself (spec §4.2); C++ makes a
+// double of it.
+//
+// None of them reports through errno: what has no answer is a NaN, what is
+// too large is infinity.
+
+import std.libm;
+
+//===--- One instruction -----------------------------------------------===//
+// These are built into the compiler: an instruction where the machine has
+// one, and values while compiling too. The answers are exact, or the
+// nearest number there is, so they are the same everywhere.
+
+/// The square root; a NaN for a number below zero.
+export constexpr float sqrt(float x) { return __builtin_sqrt(x); }
+export constexpr double sqrt(double x) { return __builtin_sqrt(x); }
+
+/// The nearest whole number that is not above x.
+export constexpr float floor(float x) { return __builtin_floor(x); }
+export constexpr double floor(double x) { return __builtin_floor(x); }
+
+/// The nearest whole number that is not below x.
+export constexpr float ceil(float x) { return __builtin_ceil(x); }
+export constexpr double ceil(double x) { return __builtin_ceil(x); }
+
+/// x without what is after the point.
+export constexpr float trunc(float x) { return __builtin_trunc(x); }
+export constexpr double trunc(double x) { return __builtin_trunc(x); }
+
+/// The nearest whole number; a half goes away from zero, so 2.5 gives 3.
+export constexpr float round(float x) { return __builtin_round(x); }
+export constexpr double round(double x) { return __builtin_round(x); }
+
+/// x without its sign.
+export constexpr float abs(float x) { return __builtin_fabs(x); }
+export constexpr double abs(double x) { return __builtin_fabs(x); }
+
+/// The same for an integer. The lowest number has no opposite of its type
+/// and gives itself, as '-x' does (spec §4.2); in C++ that is undefined.
+export template <typename T>
+    requires signed_integral<T>
+constexpr T abs(T x) { return x < 0 ? T(-x) : x; }
+
+//===--- What kind of number -------------------------------------------===//
+
+/// Whether x is not a number.
+export constexpr bool isnan(float x) { return x != x; }
+export constexpr bool isnan(double x) { return x != x; }
+
+/// Whether x is infinity, of either sign.
+export constexpr bool isinf(float x) { return abs(x) == numeric_limits<float>::infinity(); }
+export constexpr bool isinf(double x) { return abs(x) == numeric_limits<double>::infinity(); }
+
+/// Whether x is neither a NaN nor infinity.
+export constexpr bool isfinite(float x) { return abs(x) < numeric_limits<float>::infinity(); }
+export constexpr bool isfinite(double x) { return abs(x) < numeric_limits<double>::infinity(); }
+
+//===--- From the C library --------------------------------------------===//
+// These call the C library of the system. The last bits of the answers can
+// differ from one system to the next, so they have no value while
+// compiling.
+
+/// e to the power x.
+export double exp(double x) { return std::libm::exp(x); }
+export float exp(float x) { return std::libm::expf(x); }
+
+/// 2 to the power x.
+export double exp2(double x) { return std::libm::exp2(x); }
+export float exp2(float x) { return std::libm::exp2f(x); }
+
+/// exp(x) - 1, precise where x is close to 0.
+export double expm1(double x) { return std::libm::expm1(x); }
+export float expm1(float x) { return std::libm::expm1f(x); }
+
+/// The natural logarithm.
+export double log(double x) { return std::libm::log(x); }
+export float log(float x) { return std::libm::logf(x); }
+
+/// The logarithm to the base 2.
+export double log2(double x) { return std::libm::log2(x); }
+export float log2(float x) { return std::libm::log2f(x); }
+
+/// The logarithm to the base 10.
+export double log10(double x) { return std::libm::log10(x); }
+export float log10(float x) { return std::libm::log10f(x); }
+
+/// log(1 + x), precise where x is close to 0.
+export double log1p(double x) { return std::libm::log1p(x); }
+export float log1p(float x) { return std::libm::log1pf(x); }
+
+/// Angles are in radians.
+export double sin(double x) { return std::libm::sin(x); }
+export float sin(float x) { return std::libm::sinf(x); }
+export double cos(double x) { return std::libm::cos(x); }
+export float cos(float x) { return std::libm::cosf(x); }
+export double tan(double x) { return std::libm::tan(x); }
+export float tan(float x) { return std::libm::tanf(x); }
+export double asin(double x) { return std::libm::asin(x); }
+export float asin(float x) { return std::libm::asinf(x); }
+export double acos(double x) { return std::libm::acos(x); }
+export float acos(float x) { return std::libm::acosf(x); }
+export double atan(double x) { return std::libm::atan(x); }
+export float atan(float x) { return std::libm::atanf(x); }
+export double sinh(double x) { return std::libm::sinh(x); }
+export float sinh(float x) { return std::libm::sinhf(x); }
+export double cosh(double x) { return std::libm::cosh(x); }
+export float cosh(float x) { return std::libm::coshf(x); }
+export double tanh(double x) { return std::libm::tanh(x); }
+export float tanh(float x) { return std::libm::tanhf(x); }
+
+/// What is left of x after taking y away as often as it goes; the sign is
+/// that of x.
+export double fmod(double x, double y) { return std::libm::fmod(x, y); }
+export float fmod(float x, float y) { return std::libm::fmodf(x, y); }
+
+/// x to the power y.
+export double pow(double x, double y) { return std::libm::pow(x, y); }
+export float pow(float x, float y) { return std::libm::powf(x, y); }
+
+/// The angle of the point (x, y), from -pi to pi: y comes first.
+export double atan2(double y, double x) { return std::libm::atan2(y, x); }
+export float atan2(float y, float x) { return std::libm::atan2f(y, x); }
+
+/// The square root of x * x + y * y, which may not overflow on the way.
+export double hypot(double x, double y) { return std::libm::hypot(x, y); }
+export float hypot(float x, float y) { return std::libm::hypotf(x, y); }

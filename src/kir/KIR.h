@@ -201,6 +201,15 @@ enum class Op : uint8_t {
   CountTrailingZeros,
   /// A with its bytes in reverse order.
   ByteSwap,
+  /// Of A, a float or a double: its square root, a whole number near it
+  /// (Round takes halves away from zero), its absolute value. A NaN gives
+  /// a NaN, and so does the root of a negative number.
+  Sqrt,
+  Floor,
+  Ceil,
+  Trunc,
+  Round,
+  FAbs,
   Add,
   Sub,
   Mul,

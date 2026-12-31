@@ -7,6 +7,7 @@
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
 // RUN: %t/a | FileCheck %s --check-prefix=FIRST --match-full-lines
 // COLD:      compiling core
+// COLD-NEXT: compiling std.libm
 // COLD-NEXT: compiling std
 // COLD-NEXT: compiling geom
 // COLD-NEXT: compiling (root)
@@ -19,6 +20,7 @@
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=BODY
 // RUN: %t/a | FileCheck %s --check-prefix=SECOND --match-full-lines
 // BODY:      up to date core
+// BODY-NEXT: up to date std.libm
 // BODY-NEXT: up to date std
 // BODY-NEXT: compiling geom
 // BODY-NEXT: up to date (root)
@@ -30,6 +32,7 @@
 // RUN: cp %S/Inputs/operators/edits/overload.kn %t/src/geom/p.kn
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=OVERLOAD
 // OVERLOAD:      up to date core
+// OVERLOAD-NEXT: up to date std.libm
 // OVERLOAD-NEXT: up to date std
 // OVERLOAD-NEXT: compiling geom
 // OVERLOAD-NEXT: compiling (root)

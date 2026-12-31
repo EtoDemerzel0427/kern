@@ -208,6 +208,9 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
     else if (Host.isOSBinFormatELF())
       Args.push_back("-Wl,--gc-sections");
   }
+  // What std::sin and the like call is in a library of its own on Linux.
+  if (Host.isOSBinFormatELF())
+    Args.push_back("-lm");
   Args.push_back("-o");
   Args.push_back(Output);
   std::string Error;

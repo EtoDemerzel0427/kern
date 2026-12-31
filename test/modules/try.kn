@@ -6,13 +6,15 @@
 // RUN: rm -rf %t && mkdir %t && cp -R %S/Inputs/try/src %t/src
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=COLD
 // RUN: %t/a | FileCheck %s --check-prefix=FIRST
-// COLD:      compiling std
+// COLD:      compiling std.libm
+// COLD-NEXT: compiling std
 // COLD-NEXT: compiling parse
 // COLD-NEXT: compiling (root)
 // FIRST: 7 1 42 0
 
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=WARM
-// WARM:      up to date std
+// WARM:      up to date std.libm
+// WARM-NEXT: up to date std
 // WARM-NEXT: up to date parse
 // WARM-NEXT: up to date (root)
 
@@ -20,7 +22,8 @@
 // RUN: cp %S/Inputs/try/edits/parse-body.kn %t/src/parse/parse.kn
 // RUN: %kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=EDIT
 // RUN: %t/a | FileCheck %s --check-prefix=SECOND
-// EDIT:      up to date std
+// EDIT:      up to date std.libm
+// EDIT-NEXT: up to date std
 // EDIT-NEXT: compiling parse
 // EDIT-NEXT: up to date (root)
 // SECOND: 70 1 42 0

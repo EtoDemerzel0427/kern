@@ -127,5 +127,6 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [numeric.ops.gcd]、[numeric.ops.lcm]、[numeric.ops.midpoint] | | 异，两个类型要一样，装不下时停止 | numbers、gcd-of-the-lowest、gcd-too-large、lcm-too-large |
 | [alg.random.shuffle]、[alg.random.sample] | | 同，结果是定下来的 | chance、same-everywhere |
 | [rand.predef]、[rand.device]、[rand.dist.uni.int] | | 同，其他的引擎和分布没有 | generators、chance |
+| [c.math] | 常用的数学函数 | 异，不收整数，不设 `errno`，没有带后缀的名字；没有的见 spec §4.2 | `run-cmath.kn`、`cmath-errors.kn` |
 | [alg.move]、[alg.copy] 的 `copy_backward` | | 不做，报错说写什么 | move-elements、other-names |
 | [range.cmp]、[func.identity] | `less`、`greater`、`equal_to`、`identity` | 同，其他的写 lambda | function-objects |

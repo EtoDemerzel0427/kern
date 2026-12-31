@@ -64,8 +64,6 @@ using box2d::b2WorldManifold;
 using box2d::b2_epsilon;
 using box2d::b2_pi;
 
-extern "C" float sinf(float x);
-extern "C" float cosf(float x);
 
 // Every scene prints a hash of the bits of all positions and velocities, so
 // that a difference in one bit of one body shows.
@@ -267,14 +265,14 @@ void MathTest()
 	sweep.GetTransform(&transform, 0.0f);
 	Check(transform.p.x == sweep.c0.x, "sweep c0.x");
 	Check(transform.p.y == sweep.c0.y, "sweep c0.y");
-	Check(transform.q.c == cosf(sweep.a0), "sweep cos a0");
-	Check(transform.q.s == sinf(sweep.a0), "sweep sin a0");
+	Check(transform.q.c == std::cos(sweep.a0), "sweep cos a0");
+	Check(transform.q.s == std::sin(sweep.a0), "sweep sin a0");
 
 	sweep.GetTransform(&transform, 1.0f);
 	Check(transform.p.x == sweep.c.x, "sweep c.x");
 	Check(transform.p.y == sweep.c.y, "sweep c.y");
-	Check(transform.q.c == cosf(sweep.a), "sweep cos a");
-	Check(transform.q.s == sinf(sweep.a), "sweep sin a");
+	Check(transform.q.c == std::cos(sweep.a), "sweep cos a");
+	Check(transform.q.s == std::sin(sweep.a), "sweep sin a");
 }
 
 // ---- world_test.cpp ----
@@ -525,7 +523,7 @@ void Shapes()
 			for (int32_t k = 0; k < count; ++k)
 			{
 				float angle = 2.0f * b2_pi * float(k) / float(count);
-				points[size_t(k)].Set(0.7f * cosf(angle), 0.5f * sinf(angle));
+				points[size_t(k)].Set(0.7f * std::cos(angle), 0.5f * std::sin(angle));
 			}
 			polygon.Set(points.data(), count);
 			fd.shape = &polygon;
@@ -719,7 +717,7 @@ void Joints()
 
 	for (int32_t i = 1; i <= 400; ++i)
 	{
-		mouse->SetTarget(b2Vec2(40.0f + 3.0f * sinf(0.05f * float(i)), 4.0f + 2.0f * cosf(0.05f * float(i))));
+		mouse->SetTarget(b2Vec2(40.0f + 3.0f * std::sin(0.05f * float(i)), 4.0f + 2.0f * std::cos(0.05f * float(i))));
 		world.Step(1.0f / 60.0f, 8, 3);
 		if (i % 100 == 0)
 		{
@@ -823,7 +821,7 @@ void Queries()
 
 		ClosestRay ray;
 		float angle = 0.1f * float(i);
-		world.RayCast(&ray, b2Vec2(0.0f, 30.0f), b2Vec2(60.0f * cosf(angle), 30.0f + 60.0f * sinf(angle)));
+		world.RayCast(&ray, b2Vec2(0.0f, 30.0f), b2Vec2(60.0f * std::cos(angle), 30.0f + 60.0f * std::sin(angle)));
 		hash.Add(ray.hit);
 	}
 	std::print("queries: found {} rays {:08x}\n", found, hash.value);
@@ -842,7 +840,7 @@ void Queries()
 		b2Transform xfA;
 		xfA.Set(b2Vec2(0.0f, 0.0f), 0.5f * t);
 		b2Transform xfB;
-		xfB.Set(b2Vec2(3.0f * cosf(t), 2.0f * sinf(t)), t);
+		xfB.Set(b2Vec2(3.0f * std::cos(t), 2.0f * std::sin(t)), t);
 
 		b2DistanceInput input;
 		input.proxyA.Set(&a, 0);
@@ -938,7 +936,7 @@ void Ropes()
 		b2Vec2 position{0.0f, 0.0f};
 		for (int32_t i = 0; i < 200; ++i)
 		{
-			position.x = 2.0f * sinf(0.03f * float(i));
+			position.x = 2.0f * std::sin(0.03f * float(i));
 			rope.Step(1.0f / 60.0f, 6, position);
 		}
 		RopeDraw draw;

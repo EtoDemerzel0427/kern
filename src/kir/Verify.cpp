@@ -106,6 +106,12 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::CountLeadingZeros:
   case Op::CountTrailingZeros:
   case Op::ByteSwap:
+  case Op::Sqrt:
+  case Op::Floor:
+  case Op::Ceil:
+  case Op::Trunc:
+  case Op::Round:
+  case Op::FAbs:
   case Op::Add:
   case Op::Sub:
   case Op::Mul:
@@ -637,6 +643,12 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
   case Op::Neg:
   case Op::Not:
   case Op::ByteSwap:
+  case Op::Sqrt:
+  case Op::Floor:
+  case Op::Ceil:
+  case Op::Trunc:
+  case Op::Round:
+  case Op::FAbs:
     UseTyped(I.A, I.Ty);
     return;
   case Op::PopCount:

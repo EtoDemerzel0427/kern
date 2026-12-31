@@ -287,6 +287,18 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
     return B.countBits(Op::CountTrailingZeros, First, T, E->Ty);
   case BuiltinFn::ByteSwap:
     return B.unary(Op::ByteSwap, First, T);
+  case BuiltinFn::Sqrt:
+    return B.unary(Op::Sqrt, First, T);
+  case BuiltinFn::Floor:
+    return B.unary(Op::Floor, First, T);
+  case BuiltinFn::Ceil:
+    return B.unary(Op::Ceil, First, T);
+  case BuiltinFn::Trunc:
+    return B.unary(Op::Trunc, First, T);
+  case BuiltinFn::Round:
+    return B.unary(Op::Round, First, T);
+  case BuiltinFn::FAbs:
+    return B.unary(Op::FAbs, First, T);
   case BuiltinFn::MulHigh:
     return B.binary(Op::MulHigh, First, value(E->Args[1]), T);
   case BuiltinFn::SourceLocation:
