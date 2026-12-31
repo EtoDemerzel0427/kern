@@ -143,7 +143,12 @@ bool Sema::requireCapturedThis(llvm::SMLoc Loc, llvm::SMRange Range,
   const ClosureInfo *C = currentClosure();
   if (!C || C->ThisField || (Unevaluated && C->OuterObject))
     return true;
-  if (C->Lambda->getDefault() == LambdaExpr::Default::Copy)
+  if (!outermostFunction()) // in the value of a static member, for one
+    error(Loc,
+          What + ", and a lambda outside every function has no object to use "
+                 "it on",
+          Range);
+  else if (C->Lambda->getDefault() == LambdaExpr::Default::Copy)
     error(Loc,
           What + ", and '[=]' does not capture 'this' (spec §6): it would "
                  "copy the pointer, not the object; write '[=, this]', or "

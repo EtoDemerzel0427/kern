@@ -16,6 +16,13 @@ struct Holder {
   int32_t m = 1;
   static constexpr auto This = [this] { return 1; };
   // CHECK-DAG: :[[@LINE-1]]:33: error: there is no 'this' to capture outside every function
+  static constexpr int32_t Member = [] { return m; }();
+  // CHECK-DAG: :[[@LINE-1]]:49: error: 'm' is a member of 'Holder', used through 'this', and a lambda outside every function has no object to use it on
+  static constexpr int32_t Nested = [] { return [] { return this->m; }(); }();
+  // CHECK-DAG: :[[@LINE-1]]:61: error: {{.*}}, and a lambda outside every function has no object to use it on
+  int32_t method() const { return m; }
+  static constexpr int32_t Called = [] { return method(); }();
+  // CHECK-DAG: :[[@LINE-1]]:49: error: {{.*}} and a lambda outside every function has no object to use it on
   int32_t n = [] { return 2; }();
   // CHECK-DAG: :[[@LINE-1]]:15: error: a lambda here is not implemented yet; one can be written in a function body, in the value of a constant or a constinit variable, in a static_assert, or in the value of a name of an enum
 };

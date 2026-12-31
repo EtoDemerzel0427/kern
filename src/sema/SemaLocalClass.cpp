@@ -60,6 +60,11 @@ static bool isTypeDecl(const Decl *D) {
 void Sema::rememberPlace(Surroundings &Info) {
   Info.Enclosing = CurFunction;
   Info.Owner = implicitObjectClass();
+  // In the value of a static member, of a name of an enum in a class, or in
+  // a static_assert there: the code sees the names of the class, though it
+  // has no object of it.
+  if (!Info.Owner && !CurFunction)
+    Info.Owner = CurRecord;
   // The types declared in the functions around, and the names of enums.
   // A variable in between hides them; a type it hides is still what stands
   // before "::".

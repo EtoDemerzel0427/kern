@@ -1,0 +1,59 @@
+// A lambda in the value of a static member, of a name of an enum in a
+// class, or in a static_assert there sees the names of the class, private
+// ones too, as in C++ ([basic.scope.class], [expr.prim.lambda.closure]).
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+
+struct Outer {
+  static constexpr int32_t Around = 40;
+
+  class Table {
+    static constexpr int32_t N = 7;
+    enum class Kind { A = 3 };
+    using Int = int64_t;
+    static constexpr int32_t twice(int32_t x) { return 2 * x; }
+    template <typename T>
+    static constexpr T plus_one(T x) { return x + T(1); }
+
+  public:
+    static constexpr int32_t M = [] { return N + 1; }();
+    static constexpr int32_t Calls = [] { return twice(N) + plus_one(N); }();
+    static constexpr Int Types = [] { return Int(int32_t(Kind::A)); }();
+    static constexpr int32_t Nested = [] { return [] { return N + Around; }(); }();
+    static constexpr auto Adder = [](auto x) { return x + N; };
+    static constexpr std::array<int32_t, 3> Squares = [] {
+      std::array<int32_t, 3> result{};
+      for (int32_t i = 0; i < 3; i++)
+        result[size_t(i)] = i * i * N;
+      return result;
+    }();
+    static constinit int32_t Counter = [] { return N + 2; }();
+    enum class Size { Big = [] { return N * 100; }() };
+    static_assert([] { return N == 7; }());
+  };
+};
+
+template <typename T>
+struct Box {
+  static constexpr int32_t N = 7;
+  static constexpr int32_t M = [] { return N + int32_t(sizeof(T)); }();
+};
+
+struct Base {
+protected:
+  static constexpr int32_t B = 5;
+};
+struct Derived : Base {
+  static constexpr int32_t D = [] { return B + 1; }();
+};
+
+int32_t main() {
+  using T = Outer::Table;
+  // CHECK: 8 22 3 47
+  std::println("{} {} {} {}", T::M, T::Calls, T::Types, T::Nested);
+  // CHECK-NEXT: 17 28 9 700
+  std::println("{} {} {} {}", T::Adder(10), T::Squares[2], T::Counter, int32_t(T::Size::Big));
+  // CHECK-NEXT: 15 6
+  std::println("{} {}", Box<int64_t>::M, Derived::D);
+  return 0;
+}
