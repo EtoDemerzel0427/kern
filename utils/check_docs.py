@@ -1,4 +1,6 @@
-"""Runs what a document shows: check_docs.py KERNC DOC.md DIRECTORY
+"""Runs what a document shows: check_docs.py KERNC DOC.md DIRECTORY [OTHER.md]
+
+OTHER.md is a translation, which has to have the same code.
 
 Every block of code in it says what it is, behind the language:
 
@@ -26,7 +28,7 @@ def blocks(text):
 
 
 def main():
-    kernc, doc, directory = map(pathlib.Path, sys.argv[1:])
+    kernc, doc, directory, *others = map(pathlib.Path, sys.argv[1:])
     kernc, doc = kernc.resolve(), doc.resolve()
     root = pathlib.Path(__file__).resolve().parent.parent
     printed, failed = None, 0
@@ -36,6 +38,13 @@ def main():
         failed += 1
         print(f"{doc.name}:{line}: {message}")
 
+    def checked(path):
+        found = blocks(path.read_text(encoding="utf-8"))
+        return [b[1:] for b in found if b[2] != "unchecked"]
+
+    for other in others:
+        if checked(other) != checked(doc):
+            wrong(1, f"{other.name} does not have the same code")
     for line, language, what, body in blocks(doc.read_text(encoding="utf-8")):
         if what == "unchecked":
             continue

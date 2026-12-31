@@ -1,4 +1,6 @@
 // The tutorial (docs/tutorial.md): its files compile, its commands print
 // what it says, and the parts it shows of examples/logstat are in there.
+// The English translation has the same code.
 // RUN: rm -rf %t && mkdir -p %t
-// RUN: %python %S/../../utils/check_docs.py %plain_path %S/../../docs/tutorial.md %t
+// RUN: %python %S/../../utils/check_docs.py %plain_path %S/../../docs/tutorial.md %t \
+// RUN:   %S/../../docs/tutorial.en.md

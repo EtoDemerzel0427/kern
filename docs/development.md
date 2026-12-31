@@ -30,7 +30,7 @@ ninja -C build check-kern
 .venv/bin/lit --param kernc_flags=-fpoison-ended-objects build/test
 ```
 
-[教程](tutorial.md)里的代码和输出由 `utils/check_docs.py` 运行核对，是测试 `test/driver/tutorial.kn`；代码块怎么标记写在脚本开头。
+[教程](tutorial.md)和英文版 [tutorial.en.md](tutorial.en.md) 里的代码要一样，代码和输出由 `utils/check_docs.py` 运行核对，是测试 `test/driver/tutorial.kn`；代码块怎么标记写在脚本开头。
 
 核对 LLVM IR 或者缓存文件的命令在测试里写 `%plain_kernc`，它不带这些选项；其余写 `%kernc`。
 
