@@ -1177,8 +1177,8 @@ void Parser::reportNotAType(const QualifiedName &Q) {
                          .str()));
   Diags.note(Q.Name.getLocation(),
        "'" + Flat + "' keeps the keys in a sorted array, so each insert and "
-       "erase moves every key after it: O(n), not O(log n). To put in many "
-       "at once, hand a container of them to the constructor or to "
+       "erase moves every key after it: O(n), not O(log n), and references "
+       "to the others do not stay valid. To put in many at once, hand a container of them to the constructor or to "
        "'insert_range', which sort them");
 }
 

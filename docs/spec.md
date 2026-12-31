@@ -1027,7 +1027,7 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
 源码在 `lib/std/flat_map.kn`、`lib/std/flat_set.kn`，共用的排序、合并、查找在 `lib/std/sorted_keys.kn`。接口照 C++23。
 
 - **键按顺序放在一个数组里，值放在另一个数组的同一位置**（默认都是 `vector`，可以换成别的连续容器）。查找对半找，只扫键。C++ 的 `std::map` 是每个元素一个节点的树。
-- **代价是逐个插入和删除**：后面的键都要挪，每次 O(n)，逐个插入 n 个是 O(n²)；插入或删除后，所有迭代器和引用都失效。一次放进很多键，用从容器构造（`flat_map m{keys, values};`）或 `insert_range`，它们先排序再合并。已经排好的用 `sorted_unique`（multi 版本是 `sorted_equivalent`）标签省掉排序；标签说了假话，查找结果就是错的，不检查。
+- **代价是逐个插入和删除**：后面的键都要挪，每次 O(n)，逐个插入 n 个是 O(n²)；插入或删除后，所有迭代器和引用都失效。从 `std::map` 换过来时要留意 `m[a] = m[b];`：值是类时，右边先得到 `m[b]` 的引用，左边再插入 `a`，引用就失效了，要先拷贝出来（移植 LevelDB 时碰到过，macOS 上没有崩溃，只是得到了错的值）；值是数或指针时没有问题，右边先读出来了。一次放进很多键，用从容器构造（`flat_map m{keys, values};`）或 `insert_range`，它们先排序再合并。已经排好的用 `sorted_unique`（multi 版本是 `sorted_equivalent`）标签省掉排序；标签说了假话，查找结果就是错的，不检查。
 - **Kern 没有 `std::map`、`std::set`**，写了报错，指出对应的 `flat_` 版本和 `unordered_` 版本，并说明上面的代价。不做成别名：照 `std::map` 的习惯逐个插入的代码会照样编译，然后悄悄变成平方级。需要大量交替插入和按序遍历的程序，这两种容器都不合适，这是现在的缺口。
 - `flat_map` 的 `*it` 是临时造出来的 `pair<const K&, V&>`（所以类的成员可以是引用，§4.4），`it->second` 经过一个小对象（§5.6）。循环写 `for (auto&& e : m)` 或 `for (auto e : m)`，两种都能改 map 里的 `e.second`；`auto& e` 报错，和 C++ 一样。`pair<const K&, V&>` 可以转成 `pair<K, V>`，是两个值的拷贝。
 - 默认的比较器是 `std::less`，它在 Kern 里能比较不同类型，所以 `flat_map<string, V>` 直接就能用 `string_view` 查找，不造 `string`。C++ 的默认比较器不行，要写 `std::less<>`。自己写的比较器要有成员类型 `is_transparent` 才这样用。新增 `std::greater`。

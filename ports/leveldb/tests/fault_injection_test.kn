@@ -313,7 +313,9 @@ Status FaultInjectionTestEnv::RenameFile(const std::string& s,
   if (ret.ok()) {
     MutexLock l{&mutex_};
     if (db_file_state_.find(s) != db_file_state_.end()) {
-      db_file_state_[t] = db_file_state_[s];
+      // Not in one line: a new name moves the others in a flat_map.
+      FileState state = db_file_state_[s];
+      db_file_state_[t] = std::move(state);
       db_file_state_.erase(s);
     }
 

@@ -20,7 +20,7 @@
 绝大部分用脚本按固定的规则改，剩下的照着编译错误改。类、函数和成员的名字，算法，文件格式，加锁的顺序和每次原子操作的内存顺序都照原样，注释也留着。规则和 Box2D 的一样（一个声明一个名字、成员有初值、下标用 `size_t`、`enum class`……），另外有：
 
 - `new` 和 `delete` 改成 `New<T>(…)` 和 `Delete(p)`（在 `port.kn` 里）。LevelDB 的接口到处返回要调用者删除的裸指针，改成 `std::unique_ptr` 就是另一个接口了。
-- `std::set`、`std::map` 改成 `std::flat_set`、`std::flat_map`，这几处元素都很少。只有 `VersionSet::Builder` 收集新增文件的集合改成 `std::vector`，保存时排一次序：打开数据库时它可能一次收进几千个文件，往有序数组里逐个插会变慢。
+- `std::set`、`std::map` 改成 `std::flat_set`、`std::flat_map`，这几处元素都很少。只有 `VersionSet::Builder` 收集新增文件的集合改成 `std::vector`，保存时排一次序：打开数据库时它可能一次收进几千个文件，往有序数组里逐个插会变慢。测试里有一处 `m[t] = m[s]` 因此要先拷贝出来：插入会挪动别的元素。
 - `log::Writer`、`log::Reader` 叫 `LogWriter`、`LogReader`，`config::` 和 `port::` 去掉了：Kern 的命名空间就是目录，为几个名字开目录不值得。
 - 日志。原来 `Log(info_log, "…%d", …)` 是 printf 格式和 `va_list`，Kern 不能定义 `...` 函数。现在 `Log` 是模板，格式串是 `std::format` 的写法，编译时检查；`Logger` 要实现的是 `Write(std::string_view)`，收到的是拼好的一行。
 - 跳表节点的链接原来是 `std::atomic<Node*> next_[1]`，靠越界下标访问后面的；缓存条目的 `char key_data[1]` 也是。现在链接和键就放在节点后面那块内存里，内存布局差不多，不用越界。
