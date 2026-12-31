@@ -32,6 +32,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 
 using namespace kern;
 using namespace kern::kir;
@@ -106,6 +107,11 @@ struct Cell {
   RValue V;
   /// The members of a class, the elements of an array.
   std::vector<Cell> Elems;
+  /// An array in an object that has an address here but no value
+  /// (Allocation::isOpaque): how many elements it has. No element differs
+  /// from another, so Elems has one that stands for all. An object of the
+  /// program can be far too big to have a cell for everything in it.
+  std::optional<uint64_t> Opaque;
   /// Made as a base of a bigger object: it has no room for its virtual
   /// bases, which the whole object holds after its own members.
   bool Base = false;
@@ -118,6 +124,11 @@ struct Cell {
   std::vector<std::pair<int, const RecordDecl *>> Owners;
   /// A union: the member that holds a value, or -1.
   int Active = -1;
+
+  /// How many members or elements there are, and one of them.
+  uint64_t size() const { return Opaque ? *Opaque : Elems.size(); }
+  Cell &at(uint64_t Index) { return Elems[Opaque ? 0 : Index]; }
+  const Cell &at(uint64_t Index) const { return Elems[Opaque ? 0 : Index]; }
 };
 
 struct Allocation {
@@ -300,7 +311,11 @@ private:
   //===--- Memory -------------------------------------------------------===//
 
   /// AsBase: made as a base of a bigger object (Cell::Base).
-  Cell makeCell(QualType T, bool AsBase = false);
+  /// Opaque: of an object that never has a value here (Cell::Opaque).
+  Cell makeCell(QualType T, bool AsBase = false, bool Opaque = false);
+  Cell makeOpaque(QualType T) {
+    return makeCell(T, /*AsBase=*/false, /*Opaque=*/true);
+  }
 
   //===--- std::bit_cast ------------------------------------------------===//
 
@@ -327,11 +342,14 @@ private:
                  const std::string &Path);
   bool bitCast(QualType To, QualType From, const Pointer &Dest,
                const Pointer &Src);
-  Cell makeArray(QualType Elem, uint64_t Count) {
+  Cell makeArray(QualType Elem, uint64_t Count, bool Opaque = false) {
     Cell A;
     A.K = Cell::Array;
     A.Ty = Elem;
-    A.Elems.assign(Count, makeCell(Elem));
+    if (Opaque)
+      A.Opaque = Count;
+    A.Elems.assign(Opaque ? 1 : Count,
+                   makeCell(Elem, /*AsBase=*/false, Opaque));
     return A;
   }
   void zeroCell(Cell &C);
@@ -442,7 +460,7 @@ private:
   bool isPastEnd(const Pointer &P) {
     uint32_t Index;
     if (const Cell *A = arrayOf(P, Index))
-      return Index == A->Elems.size();
+      return Index == A->size();
     return P.PastEnd;
   }
   /// AsBase: Out is a base of a bigger object (makeCell).
@@ -555,9 +573,9 @@ static bool holdsNothing(QualType T) {
          });
 }
 
-Cell Interp::makeCell(QualType T, bool AsBase) {
+Cell Interp::makeCell(QualType T, bool AsBase, bool Opaque) {
   if (T && T->isArray())
-    return makeArray(T->getElementType(), T->getArraySize());
+    return makeArray(T->getElementType(), T->getArraySize(), Opaque);
   Cell C;
   C.Ty = T;
   C.Base = AsBase;
@@ -574,14 +592,14 @@ Cell Interp::makeCell(QualType T, bool AsBase) {
       C.Elems.push_back(std::move(Unused));
       continue;
     }
-    C.Elems.push_back(makeCell(F->getType(), F->isBase()));
+    C.Elems.push_back(makeCell(F->getType(), F->isBase(), Opaque));
   }
   // A whole object holds every virtual base once, after its members.
   if (!AsBase && R->hasVirtualBases()) {
     llvm::SmallVector<const RecordDecl *, 4> Virtual;
     R->getVirtualBases(Virtual);
     for (const RecordDecl *V : Virtual)
-      C.Elems.push_back(makeCell(V->getType(), /*AsBase=*/true));
+      C.Elems.push_back(makeCell(V->getType(), /*AsBase=*/true, Opaque));
   }
   return C;
 }
@@ -844,11 +862,11 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
   if (OnlyUse && A.isOpaque()) {
     Cell *C = &A.Root;
     for (uint32_t Index : P.Path) {
-      if (C->K == Cell::Scalar || Index >= C->Elems.size()) {
+      if (C->K == Cell::Scalar || Index >= C->size()) {
         fail(llvm::Twine(What) + " past the end of an array");
         return nullptr;
       }
-      C = &C->Elems[Index];
+      C = &C->at(Index);
     }
     if (P.PastEnd) {
       fail(llvm::Twine(What) + " past the end of an object");
@@ -927,7 +945,7 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     uint32_t Index = P.Path[K];
     if (!Living(*C, K == 0))
       return nullptr;
-    if (C->K == Cell::Scalar || Index >= C->Elems.size()) {
+    if (C->K == Cell::Scalar || Index >= C->size()) {
       fail(llvm::Twine(What) + " past the end of an array");
       return nullptr;
     }
@@ -956,7 +974,7 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
       if (Index < Fields.size() && Fields[Index]->isMutable())
         return readsMutable(A, Fields[Index]);
     }
-    C = &C->Elems[Index];
+    C = &C->at(Index);
   }
   if (P.PastEnd) {
     fail(llvm::Twine(What) + " past the end of an object");
@@ -1026,9 +1044,9 @@ Cell *Interp::cellAt(const Pointer &P) {
     return nullptr;
   Cell *C = &Allocs[P.Alloc].Root;
   for (uint32_t Index : P.Path) {
-    if (C->K == Cell::Scalar || Index >= C->Elems.size())
+    if (C->K == Cell::Scalar || Index >= C->size())
       return nullptr;
-    C = &C->Elems[Index];
+    C = &C->at(Index);
   }
   return C;
 }
@@ -1051,7 +1069,7 @@ int Interp::nodeOf(const SubobjectGraph &G, const Pointer &Whole,
   int N = 0;
   for (size_t K = Whole.Path.size(); K < P.Path.size() && C && N >= 0; ++K) {
     uint32_t Index = P.Path[K];
-    if (C->K != Cell::Record || Index >= C->Elems.size())
+    if (C->K != Cell::Record || Index >= C->size())
       return -1;
     llvm::ArrayRef<FieldDecl *> Fields = C->Ty->getRecordDecl()->getFields();
     if (Index >= Fields.size()) {
@@ -1062,7 +1080,7 @@ int Interp::nodeOf(const SubobjectGraph &G, const Pointer &Whole,
     } else {
       N = G.baseOf(N, Fields[Index]);
     }
-    C = &C->Elems[Index];
+    C = &C->at(Index);
   }
   return N;
 }
@@ -1114,9 +1132,9 @@ Cell *Interp::arrayOf(const Pointer &P, uint32_t &Index) {
     return nullptr;
   Cell *C = &Allocs[P.Alloc].Root;
   for (size_t I = 0; I + 1 < P.Path.size(); ++I) {
-    if (C->K == Cell::Scalar || P.Path[I] >= C->Elems.size())
+    if (C->K == Cell::Scalar || P.Path[I] >= C->size())
       return nullptr;
-    C = &C->Elems[P.Path[I]];
+    C = &C->at(P.Path[I]);
   }
   if (C->K != Cell::Array)
     return nullptr;
@@ -1142,10 +1160,10 @@ bool Interp::sameAddress(const Pointer &L, const Pointer &R) {
   auto AtStart = [&](const Pointer &P) {
     const Cell *C = U;
     for (size_t I = K; I != P.Path.size(); ++I) {
-      if (C->K == Cell::Scalar || P.Path[I] >= C->Elems.size() ||
+      if (C->K == Cell::Scalar || P.Path[I] >= C->size() ||
           (I != K && (C->K != Cell::Array || P.Path[I] != 0)))
         return false;
-      C = &C->Elems[P.Path[I]];
+      C = &C->at(P.Path[I]);
     }
     return true;
   };
@@ -1164,7 +1182,7 @@ bool Interp::byteOffset(const Pointer &P, uint64_t &Out) {
     if (C->K == Cell::Array) {
       At += Index * getLayout(C->Ty).Size;
       // One past the last element.
-      if (Index == C->Elems.size() && K + 1 == P.Path.size() && !P.PastEnd) {
+      if (Index == C->size() && K + 1 == P.Path.size() && !P.PastEnd) {
         Out = At;
         return true;
       }
@@ -1187,9 +1205,9 @@ bool Interp::byteOffset(const Pointer &P, uint64_t &Out) {
     } else {
       return false;
     }
-    if (Index >= C->Elems.size())
+    if (Index >= C->size())
       return false;
-    C = &C->Elems[Index];
+    C = &C->at(Index);
   }
   if (P.PastEnd) {
     if (C->K == Cell::Array)
@@ -1212,9 +1230,9 @@ bool Interp::offset(const Pointer &P, int64_t N, Pointer &Out) {
   uint32_t Index;
   if (const Cell *A = arrayOf(P, Index)) {
     int64_t To = int64_t(Index) + N;
-    if (To < 0 || uint64_t(To) > A->Elems.size())
+    if (To < 0 || uint64_t(To) > A->size())
       return fail("moves a pointer to element " + std::to_string(Index) +
-                  " of an array of " + std::to_string(A->Elems.size()) +
+                  " of an array of " + std::to_string(A->size()) +
                   " by " + std::to_string(N) + ", out of the array");
     Out.Path.back() = uint32_t(To);
     return true;
@@ -1413,7 +1431,7 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
     if (!V->isConstexpr()) {
       // A constinit variable: an object, but the program can change it.
       Allocs[Id].NotConstant = V;
-      Allocs[Id].Root = makeCell(T.withoutConst());
+      Allocs[Id].Root = makeOpaque(T.withoutConst());
       return true;
     }
     if (!Value && V->isAsked(Property::Value) && T) {
@@ -1453,7 +1471,7 @@ bool Interp::staticAlloc(const StaticLocalRef &S, uint32_t &Id) {
       (S.Ty->isReference() && S.Object && !S.Object.isConst()) ||
       !fromConstValue(S.Init, T, C)) {
     Allocs[Id].NotConstant = S.Var;
-    Allocs[Id].Root = makeCell(T);
+    Allocs[Id].Root = makeOpaque(T);
     return true;
   }
   Allocs[Id].Root = std::move(C);
@@ -1478,7 +1496,7 @@ bool Interp::temporaryAlloc(const VarDecl *V, uint32_t &Id) {
   // [expr.const], "usable in constant expressions").
   if (T && !T.isConst()) {
     Allocs[Id].NotConstant = V;
-    Allocs[Id].Root = makeCell(T);
+    Allocs[Id].Root = makeOpaque(T);
     return true;
   }
   if (!T || !fromConstValue(V->getTemporaryValue(), T.withoutConst(), C))
@@ -2283,7 +2301,7 @@ bool Interp::withinLifetime(const Pointer &P, bool &Within) {
     uint32_t Index = P.Path[K];
     if (C->Life != Cell::Alive)
       return true;
-    if (C->K == Cell::Scalar || Index >= C->Elems.size())
+    if (C->K == Cell::Scalar || Index >= C->size())
       return fail("asks 'std::is_within_lifetime' about the address past "
                   "the end of an array");
     // A member of a union is within its lifetime when it is the one the
@@ -2291,7 +2309,7 @@ bool Interp::withinLifetime(const Pointer &P, bool &Within) {
     if (C->K == Cell::Record && C->Ty->getRecordDecl()->isUnion() &&
         C->Active != int(Index))
       return true;
-    C = &C->Elems[Index];
+    C = &C->at(Index);
   }
   if (P.PastEnd)
     return fail("asks 'std::is_within_lifetime' about the address past the "
@@ -2526,7 +2544,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
         Name = "the object '" + U.D->getName().str() + "' refers to";
       else
         Name = "'" + U.D->getName().str() + "'";
-      It->second = allocate(Allocation::Constant, makeCell(U.Ty), Name,
+      It->second = allocate(Allocation::Constant, makeOpaque(U.Ty), Name,
                             U.D ? U.D->getNameLoc() : llvm::SMLoc());
       Allocs[It->second].Unknown = &U;
     }

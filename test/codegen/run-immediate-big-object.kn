@@ -1,0 +1,42 @@
+// What a function's own object, a parameter or a variable is does not
+// matter to a format string computed while compiling, only that it is
+// there. The compiler has an object without a value for it, which takes no
+// more room for a big array than for a small one.
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+import std;
+
+struct Part {
+  std::array<int16_t, 1000> values;
+  int32_t id = 0;
+};
+
+struct Big {
+  std::array<Part, 100000> parts;
+  std::array<std::array<int64_t, 3000>, 2000> table;
+  int32_t n = 1;
+
+  std::string own() const { return std::format("{} {}", n, parts[7].id); }
+  std::string last() const { return std::format("{}", table[1999][2999]); }
+};
+
+std::string given(const Big& big, size_t i) { return std::format("{} {}", big.n, big.parts[i].id); }
+
+constinit std::array<int32_t, 20000000> Numbers{};
+constexpr const int32_t* Far = &Numbers[19999999];
+
+int32_t main() {
+  std::unique_ptr<Big> big = std::make_unique<Big>();
+  big->parts[7].id = 70;
+  big->parts[99999].id = 5;
+  big->table[1999][2999] = 11;
+  Numbers[19999999] = 9;
+  // CHECK: 1 70
+  std::println("{}", big->own());
+  // CHECK-NEXT: 11
+  std::println("{}", big->last());
+  // CHECK-NEXT: 1 5
+  std::println("{}", given(*big, 99999));
+  // CHECK-NEXT: 9
+  std::println("{}", *Far);
+  return 0;
+}
