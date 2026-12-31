@@ -1,0 +1,58 @@
+// LevelDB in Kern: issues/issue200_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::DB;
+using leveldb::Delete;
+using leveldb::DestroyDB;
+using leveldb::Iterator;
+using leveldb::Options;
+using leveldb::ReadOptions;
+using leveldb::WriteOptions;
+
+// Test for issue 200: when iterator switches direction from backward
+// to forward, the current key can be yielded unexpectedly if a new
+// mutation has been added just before the current key.
+
+void Issue200_Test() {
+  // Get rid of any state from an old run.
+  std::string dbpath = TempDir() + "leveldb_issue200_test";
+  DestroyDB(dbpath, Options());
+
+  DB* db = nullptr;
+  Options options;
+  options.create_if_missing = true;
+  AssertOk(DB::Open(options, dbpath, &db));
+
+  WriteOptions write_options;
+  AssertOk(db->Put(write_options, "1", "b"));
+  AssertOk(db->Put(write_options, "2", "c"));
+  AssertOk(db->Put(write_options, "3", "d"));
+  AssertOk(db->Put(write_options, "4", "e"));
+  AssertOk(db->Put(write_options, "5", "f"));
+
+  ReadOptions read_options;
+  Iterator* iter = db->NewIterator(read_options);
+
+  // Add an element that should not be reflected in the iterator.
+  AssertOk(db->Put(write_options, "25", "cd"));
+
+  iter->Seek("5");
+  AssertEqual(iter->key().ToString(), "5");
+  iter->Prev();
+  AssertEqual(iter->key().ToString(), "4");
+  iter->Prev();
+  AssertEqual(iter->key().ToString(), "3");
+  iter->Next();
+  AssertEqual(iter->key().ToString(), "4");
+  iter->Next();
+  AssertEqual(iter->key().ToString(), "5");
+
+  Delete(iter);
+  Delete(db);
+  DestroyDB(dbpath, options);
+}

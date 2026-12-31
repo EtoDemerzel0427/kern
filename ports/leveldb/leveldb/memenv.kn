@@ -1,0 +1,379 @@
+// LevelDB in Kern: helpers/memenv/memenv.h and helpers/memenv/memenv.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+
+// Returns a new environment that stores its data in memory and delegates
+// all non-file-storage tasks to base_env. The caller must delete the result
+// when it is no longer needed.
+// *base_env must remain live while the result is in use.
+export Env* NewMemEnv(Env* base_env);
+
+class FileState {
+ public:
+  // FileStates are reference counted. The initial reference count is zero
+  // and the caller must call Ref() at least once.
+  FileState() : refs_(0), size_(0) {}
+
+  // No copying allowed.
+  FileState(const FileState&) = delete;
+  FileState& operator=(const FileState&) = delete;
+
+  // Increase the reference count.
+  void Ref() {
+    MutexLock lock{&refs_mutex_};
+    ++refs_;
+  }
+
+  // Decrease the reference count. Delete if this is the last reference.
+  void Unref() {
+    bool do_delete = false;
+
+    {
+      MutexLock lock{&refs_mutex_};
+      --refs_;
+      std::assert(refs_ >= 0);
+      if (refs_ <= 0) {
+        do_delete = true;
+      }
+    }
+
+    if (do_delete) {
+      std::destroy_at(this);
+      std::deallocate(this, 1);
+    }
+  }
+
+  uint64_t Size() const {
+    MutexLock lock{&blocks_mutex_};
+    return size_;
+  }
+
+  void Truncate() {
+    MutexLock lock{&blocks_mutex_};
+    for (char*& block : blocks_) {
+      DeleteChars(block);
+    }
+    blocks_.clear();
+    size_ = 0;
+  }
+
+  Status Read(uint64_t offset, size_t n, Slice* result, char* scratch) const {
+    MutexLock lock{&blocks_mutex_};
+    if (offset > size_) {
+      return Status::IOError("Offset greater than file size.");
+    }
+    const uint64_t available = size_ - offset;
+    if (n > size_t(available)) {
+      n = static_cast<size_t>(available);
+    }
+    if (n == 0) {
+      *result = Slice();
+      return Status::OK();
+    }
+
+    std::assert(size_t(offset) / kBlockSize <=
+                std::numeric_limits<size_t>::max());
+    size_t block = static_cast<size_t>(size_t(offset) / kBlockSize);
+    size_t block_offset = size_t(offset) % kBlockSize;
+    size_t bytes_to_copy = n;
+    char* dst = scratch;
+
+    while (bytes_to_copy > 0) {
+      size_t avail = kBlockSize - block_offset;
+      if (avail > bytes_to_copy) {
+        avail = bytes_to_copy;
+      }
+      memcpy(dst, blocks_[block] + block_offset, avail);
+
+      bytes_to_copy -= avail;
+      dst += avail;
+      block++;
+      block_offset = 0;
+    }
+
+    *result = Slice(scratch, n);
+    return Status::OK();
+  }
+
+  Status Append(const Slice& data) {
+    const char* src = data.data();
+    size_t src_len = data.size();
+
+    MutexLock lock{&blocks_mutex_};
+    while (src_len > 0) {
+      size_t avail = 0;
+      size_t offset = size_t(size_) % kBlockSize;
+
+      if (offset != 0) {
+        // There is some room in the last block.
+        avail = kBlockSize - offset;
+      } else {
+        // No room in the last block; push new one.
+        blocks_.push_back(NewChars(kBlockSize));
+        avail = kBlockSize;
+      }
+
+      if (avail > src_len) {
+        avail = src_len;
+      }
+      memcpy(blocks_.back() + offset, src, avail);
+      src_len -= avail;
+      src += avail;
+      size_ += avail;
+    }
+
+    return Status::OK();
+  }
+
+ private:
+  static constexpr size_t kBlockSize = 8 * 1024;
+
+  // Private since only Unref() should be used to delete it.
+  ~FileState() { Truncate(); }
+
+  Mutex refs_mutex_;
+  int32_t refs_ = 0;
+
+  mutable Mutex blocks_mutex_;
+  std::vector<char*> blocks_;
+  uint64_t size_ = 0;
+};
+
+class SequentialFileImpl : public SequentialFile {
+ public:
+  SequentialFileImpl(FileState* file) : file_(file), pos_(0) {
+    file_->Ref();
+  }
+
+  ~SequentialFileImpl() override { file_->Unref(); }
+
+  Status Read(size_t n, Slice* result, char* scratch) override {
+    Status s = file_->Read(pos_, n, result, scratch);
+    if (s.ok()) {
+      pos_ += result->size();
+    }
+    return s;
+  }
+
+  Status Skip(uint64_t n) override {
+    if (pos_ > file_->Size()) {
+      return Status::IOError("pos_ > file_->Size()");
+    }
+    const uint64_t available = file_->Size() - pos_;
+    if (n > available) {
+      n = available;
+    }
+    pos_ += n;
+    return Status::OK();
+  }
+
+ private:
+  FileState* file_ = nullptr;
+  uint64_t pos_ = 0;
+};
+
+class RandomAccessFileImpl : public RandomAccessFile {
+ public:
+  RandomAccessFileImpl(FileState* file) : file_(file) { file_->Ref(); }
+
+  ~RandomAccessFileImpl() override { file_->Unref(); }
+
+  Status Read(uint64_t offset, size_t n, Slice* result,
+              char* scratch) const override {
+    return file_->Read(offset, n, result, scratch);
+  }
+
+ private:
+  FileState* file_ = nullptr;
+};
+
+class WritableFileImpl : public WritableFile {
+ public:
+  WritableFileImpl(FileState* file) : file_(file) { file_->Ref(); }
+
+  ~WritableFileImpl() override { file_->Unref(); }
+
+  Status Append(const Slice& data) override { return file_->Append(data); }
+
+  Status Close() override { return Status::OK(); }
+  Status Flush() override { return Status::OK(); }
+  Status Sync() override { return Status::OK(); }
+
+ private:
+  FileState* file_ = nullptr;
+};
+
+class NoOpLogger : public Logger {
+ public:
+  void Write(std::string_view message) override {}
+};
+
+class InMemoryEnv : public EnvWrapper {
+ public:
+  InMemoryEnv(Env* base_env) : EnvWrapper(base_env) {}
+
+  ~InMemoryEnv() override {
+    for (const auto& kvp : file_map_) {
+      kvp.second->Unref();
+    }
+  }
+
+  // Partial implementation of the Env interface.
+  Status NewSequentialFile(const std::string& fname,
+                           SequentialFile** result) override {
+    MutexLock lock{&mutex_};
+    if (file_map_.find(fname) == file_map_.end()) {
+      *result = nullptr;
+      return Status::IOError(fname, "File not found");
+    }
+
+    *result = New<SequentialFileImpl>(file_map_[fname]);
+    return Status::OK();
+  }
+
+  Status NewRandomAccessFile(const std::string& fname,
+                             RandomAccessFile** result) override {
+    MutexLock lock{&mutex_};
+    if (file_map_.find(fname) == file_map_.end()) {
+      *result = nullptr;
+      return Status::IOError(fname, "File not found");
+    }
+
+    *result = New<RandomAccessFileImpl>(file_map_[fname]);
+    return Status::OK();
+  }
+
+  Status NewWritableFile(const std::string& fname,
+                         WritableFile** result) override {
+    MutexLock lock{&mutex_};
+    auto it = file_map_.find(fname);
+
+    FileState* file = nullptr;
+    if (it == file_map_.end()) {
+      // File is not currently open.
+      file = New<FileState>();
+      file->Ref();
+      file_map_[fname] = file;
+    } else {
+      file = it->second;
+      file->Truncate();
+    }
+
+    *result = New<WritableFileImpl>(file);
+    return Status::OK();
+  }
+
+  Status NewAppendableFile(const std::string& fname,
+                           WritableFile** result) override {
+    MutexLock lock{&mutex_};
+    FileState** sptr = &file_map_[fname];
+    FileState* file = *sptr;
+    if (file == nullptr) {
+      file = New<FileState>();
+      file->Ref();
+    }
+    *result = New<WritableFileImpl>(file);
+    return Status::OK();
+  }
+
+  bool FileExists(const std::string& fname) override {
+    MutexLock lock{&mutex_};
+    return file_map_.find(fname) != file_map_.end();
+  }
+
+  Status GetChildren(const std::string& dir,
+                     std::vector<std::string>* result) override {
+    MutexLock lock{&mutex_};
+    result->clear();
+
+    for (const auto& kvp : file_map_) {
+      const std::string& filename = kvp.first;
+
+      if (filename.size() >= dir.size() + 1 && filename[dir.size()] == '/' &&
+          Slice(filename).starts_with(Slice(dir))) {
+        result->push_back(filename.substr(dir.size() + 1));
+      }
+    }
+
+    return Status::OK();
+  }
+
+  void RemoveFileInternal(const std::string& fname)
+       {
+    if (file_map_.find(fname) == file_map_.end()) {
+      return;
+    }
+
+    file_map_[fname]->Unref();
+    file_map_.erase(fname);
+  }
+
+  Status RemoveFile(const std::string& fname) override {
+    MutexLock lock{&mutex_};
+    if (file_map_.find(fname) == file_map_.end()) {
+      return Status::IOError(fname, "File not found");
+    }
+
+    RemoveFileInternal(fname);
+    return Status::OK();
+  }
+
+  Status CreateDir(const std::string& dirname) override { return Status::OK(); }
+
+  Status RemoveDir(const std::string& dirname) override { return Status::OK(); }
+
+  Status GetFileSize(const std::string& fname, uint64_t* file_size) override {
+    MutexLock lock{&mutex_};
+    if (file_map_.find(fname) == file_map_.end()) {
+      return Status::IOError(fname, "File not found");
+    }
+
+    *file_size = file_map_[fname]->Size();
+    return Status::OK();
+  }
+
+  Status RenameFile(const std::string& src,
+                    const std::string& target) override {
+    MutexLock lock{&mutex_};
+    if (file_map_.find(src) == file_map_.end()) {
+      return Status::IOError(src, "File not found");
+    }
+
+    RemoveFileInternal(target);
+    file_map_[target] = file_map_[src];
+    file_map_.erase(src);
+    return Status::OK();
+  }
+
+  Status LockFile(const std::string& fname, FileLock** lock) override {
+    *lock = New<FileLock>();
+    return Status::OK();
+  }
+
+  Status UnlockFile(FileLock* lock) override {
+    Delete(lock);
+    return Status::OK();
+  }
+
+  Status GetTestDirectory(std::string* path) override {
+    *path = "/test";
+    return Status::OK();
+  }
+
+  Status NewLogger(const std::string& fname, Logger** result) override {
+    *result = New<NoOpLogger>();
+    return Status::OK();
+  }
+
+ private:
+  // Map from filenames to FileState objects, representing a simple file system.
+  using FileSystem = std::flat_map<std::string, FileState*>;
+
+  Mutex mutex_;
+  FileSystem file_map_;
+};
+
+Env* NewMemEnv(Env* base_env) { return New<InMemoryEnv>(base_env); }

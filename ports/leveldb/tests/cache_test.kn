@@ -1,0 +1,275 @@
+// LevelDB in Kern: util/cache_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::Cache;
+using leveldb::DecodeFixed32;
+using leveldb::Delete;
+using leveldb::NewLRUCache;
+using leveldb::PutFixed32;
+using leveldb::Slice;
+
+// Conversions between numeric keys/values and the types expected by Cache.
+std::string EncodeKey(int32_t k) {
+  std::string result;
+  PutFixed32(&result, uint32_t(k));
+  return result;
+}
+int32_t DecodeKey(const Slice& k) {
+  std::assert(k.size() == 4);
+  return int32_t(DecodeFixed32(k.data()));
+}
+void* EncodeValue(size_t v) { return reinterpret_cast<void*>(v); }
+int32_t DecodeValue(void* v) { return int32_t(reinterpret_cast<size_t>(v)); }
+
+class CacheTest : public Test {
+ public:
+  static void Deleter(const Slice& key, void* v) {
+    current_->deleted_keys_.push_back(DecodeKey(key));
+    current_->deleted_values_.push_back(DecodeValue(v));
+  }
+
+  static constexpr int32_t kCacheSize = 1000;
+  std::vector<int32_t> deleted_keys_;
+  std::vector<int32_t> deleted_values_;
+  Cache* cache_ = nullptr;
+
+  CacheTest() : cache_(NewLRUCache(size_t(kCacheSize))) { current_ = this; }
+
+  ~CacheTest() { Delete(cache_); }
+
+  int32_t Lookup(int32_t key) {
+    Cache::Handle* handle = cache_->Lookup(EncodeKey(key));
+    const int32_t r =
+        (handle == nullptr) ? -1 : DecodeValue(cache_->Value(handle));
+    if (handle != nullptr) {
+      cache_->Release(handle);
+    }
+    return r;
+  }
+
+  void Insert(int32_t key, int32_t value, int32_t charge = 1) {
+    cache_->Release(cache_->Insert(EncodeKey(key), EncodeValue(size_t(value)),
+                                   size_t(charge), &CacheTest::Deleter));
+  }
+
+  Cache::Handle* InsertAndReturnHandle(int32_t key, int32_t value,
+                                       int32_t charge = 1) {
+    return cache_->Insert(EncodeKey(key), EncodeValue(size_t(value)),
+                          size_t(charge), &CacheTest::Deleter);
+  }
+
+  void Erase(int32_t key) { cache_->Erase(EncodeKey(key)); }
+  static constinit CacheTest* current_ = nullptr;
+};
+
+class CacheTest_HitAndMiss : public CacheTest {
+ public:
+  void Run() {
+    AssertEqual(-1, Lookup(100));
+
+    Insert(100, 101);
+    AssertEqual(101, Lookup(100));
+    AssertEqual(-1, Lookup(200));
+    AssertEqual(-1, Lookup(300));
+
+    Insert(200, 201);
+    AssertEqual(101, Lookup(100));
+    AssertEqual(201, Lookup(200));
+    AssertEqual(-1, Lookup(300));
+
+    Insert(100, 102);
+    AssertEqual(102, Lookup(100));
+    AssertEqual(201, Lookup(200));
+    AssertEqual(-1, Lookup(300));
+
+    AssertEqual(1, deleted_keys_.size());
+    AssertEqual(100, deleted_keys_[0]);
+    AssertEqual(101, deleted_values_[0]);
+  }
+};
+
+class CacheTest_Erase : public CacheTest {
+ public:
+  void Run() {
+    Erase(200);
+    AssertEqual(0, deleted_keys_.size());
+
+    Insert(100, 101);
+    Insert(200, 201);
+    Erase(100);
+    AssertEqual(-1, Lookup(100));
+    AssertEqual(201, Lookup(200));
+    AssertEqual(1, deleted_keys_.size());
+    AssertEqual(100, deleted_keys_[0]);
+    AssertEqual(101, deleted_values_[0]);
+
+    Erase(100);
+    AssertEqual(-1, Lookup(100));
+    AssertEqual(201, Lookup(200));
+    AssertEqual(1, deleted_keys_.size());
+  }
+};
+
+class CacheTest_EntriesArePinned : public CacheTest {
+ public:
+  void Run() {
+    Insert(100, 101);
+    Cache::Handle* h1 = cache_->Lookup(EncodeKey(100));
+    AssertEqual(101, DecodeValue(cache_->Value(h1)));
+
+    Insert(100, 102);
+    Cache::Handle* h2 = cache_->Lookup(EncodeKey(100));
+    AssertEqual(102, DecodeValue(cache_->Value(h2)));
+    AssertEqual(0, deleted_keys_.size());
+
+    cache_->Release(h1);
+    AssertEqual(1, deleted_keys_.size());
+    AssertEqual(100, deleted_keys_[0]);
+    AssertEqual(101, deleted_values_[0]);
+
+    Erase(100);
+    AssertEqual(-1, Lookup(100));
+    AssertEqual(1, deleted_keys_.size());
+
+    cache_->Release(h2);
+    AssertEqual(2, deleted_keys_.size());
+    AssertEqual(100, deleted_keys_[1]);
+    AssertEqual(102, deleted_values_[1]);
+  }
+};
+
+class CacheTest_EvictionPolicy : public CacheTest {
+ public:
+  void Run() {
+    Insert(100, 101);
+    Insert(200, 201);
+    Insert(300, 301);
+    Cache::Handle* h = cache_->Lookup(EncodeKey(300));
+
+    // Frequently used entry must be kept around,
+    // as must things that are still in use.
+    for (int32_t i = 0; i < kCacheSize + 100; i++) {
+      Insert(1000 + i, 2000 + i);
+      AssertEqual(2000 + i, Lookup(1000 + i));
+      AssertEqual(101, Lookup(100));
+    }
+    AssertEqual(101, Lookup(100));
+    AssertEqual(-1, Lookup(200));
+    AssertEqual(301, Lookup(300));
+    cache_->Release(h);
+  }
+};
+
+class CacheTest_UseExceedsCacheSize : public CacheTest {
+ public:
+  void Run() {
+    // Overfill the cache, keeping handles on all inserted entries.
+    std::vector<Cache::Handle*> h;
+    for (int32_t i = 0; i < kCacheSize + 100; i++) {
+      h.push_back(InsertAndReturnHandle(1000 + i, 2000 + i));
+    }
+
+    // Check that all the entries can be found in the cache.
+    for (int32_t i = 0; size_t(i) < h.size(); i++) {
+      AssertEqual(2000 + i, Lookup(1000 + i));
+    }
+
+    for (int32_t i = 0; size_t(i) < h.size(); i++) {
+      cache_->Release(h[size_t(i)]);
+    }
+  }
+};
+
+class CacheTest_HeavyEntries : public CacheTest {
+ public:
+  void Run() {
+    // Add a bunch of light and heavy entries and then count the combined
+    // size of items still in the cache, which must be approximately the
+    // same as the total capacity.
+    const int32_t kLight = 1;
+    const int32_t kHeavy = 10;
+    int32_t added = 0;
+    int32_t index = 0;
+    while (added < 2 * kCacheSize) {
+      const int32_t weight = (index & 1) != 0 ? kLight : kHeavy;
+      Insert(index, 1000 + index, weight);
+      added += weight;
+      index++;
+    }
+
+    int32_t cached_weight = 0;
+    for (int32_t i = 0; i < index; i++) {
+      const int32_t weight = ((i & 1) != 0 ? kLight : kHeavy);
+      int32_t r = Lookup(i);
+      if (r >= 0) {
+        cached_weight += weight;
+        AssertEqual(1000 + i, r);
+      }
+    }
+    std::assert(cached_weight <= kCacheSize + kCacheSize / 10);
+  }
+};
+
+class CacheTest_NewId : public CacheTest {
+ public:
+  void Run() {
+    uint64_t a = cache_->NewId();
+    uint64_t b = cache_->NewId();
+    std::assert(a != b);
+  }
+};
+
+class CacheTest_Prune : public CacheTest {
+ public:
+  void Run() {
+    Insert(1, 100);
+    Insert(2, 200);
+
+    Cache::Handle* handle = cache_->Lookup(EncodeKey(1));
+    std::assert(handle != nullptr);
+    cache_->Prune();
+    cache_->Release(handle);
+
+    AssertEqual(100, Lookup(1));
+    AssertEqual(-1, Lookup(2));
+  }
+};
+
+class CacheTest_ZeroSizeCache : public CacheTest {
+ public:
+  void Run() {
+    Delete(cache_);
+    cache_ = NewLRUCache(0);
+
+    Insert(1, 100);
+    AssertEqual(-1, Lookup(1));
+  }
+};
+
+class CacheTest_SetCapacity : public CacheTest {
+ public:
+  void Run() {
+    // Insert many items.
+    for (int32_t i = 0; i < 100; i++) {
+      Insert(i, 1000 + i);
+    }
+    AssertEqual(100, cache_->TotalCharge());
+
+    // Reduce capacity to 10.
+    // Each shard gets (10 + 15) / 16 = 1 capacity.
+    // Total capacity = 16.
+    cache_->SetCapacity(10);
+
+    // Usage should be at most 16.
+    std::assert(cache_->TotalCharge() <= 16);
+
+    // Reduce capacity to 0.
+    cache_->SetCapacity(0);
+    AssertEqual(0, cache_->TotalCharge());
+  }
+};

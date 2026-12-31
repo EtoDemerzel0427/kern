@@ -1,0 +1,83 @@
+// LevelDB in Kern: table/iterator_wrapper.h.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+
+// A internal wrapper class with an interface similar to Iterator that
+// caches the valid() and key() results for an underlying iterator.
+// This can help avoid virtual function calls and also gives better
+// cache locality.
+export class IteratorWrapper {
+ public:
+  IteratorWrapper() : iter_(nullptr), valid_(false) {}
+  IteratorWrapper(Iterator* iter) : iter_(nullptr) { Set(iter); }
+  ~IteratorWrapper() { Delete(iter_); }
+  Iterator* iter() const { return iter_; }
+
+  // Takes ownership of "iter" and will delete it when destroyed, or
+  // when Set() is invoked again.
+  void Set(Iterator* iter) {
+    Delete(iter_);
+    iter_ = iter;
+    if (iter_ == nullptr) {
+      valid_ = false;
+    } else {
+      Update();
+    }
+  }
+
+  // Iterator interface methods
+  bool Valid() const { return valid_; }
+  Slice key() const {
+    std::assert(Valid());
+    return key_;
+  }
+  Slice value() const {
+    std::assert(Valid());
+    return iter_->value();
+  }
+  // Methods below require iter() != nullptr
+  Status status() const {
+    std::assert(iter_ != nullptr);
+    return iter_->status();
+  }
+  void Next() {
+    std::assert(iter_ != nullptr);
+    iter_->Next();
+    Update();
+  }
+  void Prev() {
+    std::assert(iter_ != nullptr);
+    iter_->Prev();
+    Update();
+  }
+  void Seek(const Slice& k) {
+    std::assert(iter_ != nullptr);
+    iter_->Seek(k);
+    Update();
+  }
+  void SeekToFirst() {
+    std::assert(iter_ != nullptr);
+    iter_->SeekToFirst();
+    Update();
+  }
+  void SeekToLast() {
+    std::assert(iter_ != nullptr);
+    iter_->SeekToLast();
+    Update();
+  }
+
+ private:
+  void Update() {
+    valid_ = iter_->Valid();
+    if (valid_) {
+      key_ = iter_->key();
+    }
+  }
+
+  Iterator* iter_ = nullptr;
+  bool valid_ = false;
+  Slice key_;
+};

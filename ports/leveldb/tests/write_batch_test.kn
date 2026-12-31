@@ -1,0 +1,127 @@
+// LevelDB in Kern: db/write_batch_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::BytewiseComparator;
+using leveldb::Delete;
+using leveldb::InternalKeyComparator;
+using leveldb::Iterator;
+using leveldb::MemTable;
+using leveldb::New;
+using leveldb::NumberToString;
+using leveldb::ParseInternalKey;
+using leveldb::ParsedInternalKey;
+using leveldb::Slice;
+using leveldb::Status;
+using leveldb::ValueType;
+using leveldb::WriteBatch;
+using leveldb::WriteBatchInternal;
+
+std::string PrintContents(WriteBatch* b) {
+  InternalKeyComparator cmp{BytewiseComparator()};
+  MemTable* mem = New<MemTable>(cmp);
+  mem->Ref();
+  std::string state;
+  Status s = WriteBatchInternal::InsertInto(b, mem);
+  int32_t count = 0;
+  Iterator* iter = mem->NewIterator();
+  for (iter->SeekToFirst(); iter->Valid(); iter->Next()) {
+    ParsedInternalKey ikey;
+    std::assert(ParseInternalKey(iter->key(), &ikey));
+    switch (ikey.type) {
+      case ValueType::kTypeValue:
+        state.append("Put(");
+        state.append(ikey.user_key.ToString());
+        state.append(", ");
+        state.append(iter->value().ToString());
+        state.append(")");
+        count++;
+        break;
+      case ValueType::kTypeDeletion:
+        state.append("Delete(");
+        state.append(ikey.user_key.ToString());
+        state.append(")");
+        count++;
+        break;
+    }
+    state.append("@");
+    state.append(NumberToString(ikey.sequence));
+  }
+  Delete(iter);
+  if (!s.ok()) {
+    state.append("ParseError()");
+  } else if (count != WriteBatchInternal::Count(b)) {
+    state.append("CountMismatch()");
+  }
+  mem->Unref();
+  return state;
+}
+
+void WriteBatchTest_Empty() {
+  WriteBatch batch;
+  AssertEqual("", PrintContents(&batch));
+  AssertEqual(0, WriteBatchInternal::Count(&batch));
+}
+
+void WriteBatchTest_Multiple() {
+  WriteBatch batch;
+  batch.Put(Slice("foo"), Slice("bar"));
+  batch.Delete(Slice("box"));
+  batch.Put(Slice("baz"), Slice("boo"));
+  WriteBatchInternal::SetSequence(&batch, 100);
+  AssertEqual(100, WriteBatchInternal::Sequence(&batch));
+  AssertEqual(3, WriteBatchInternal::Count(&batch));
+  AssertEqual("Put(baz, boo)@102Delete(box)@101Put(foo, bar)@100",
+              PrintContents(&batch));
+}
+
+void WriteBatchTest_Corruption() {
+  WriteBatch batch;
+  batch.Put(Slice("foo"), Slice("bar"));
+  batch.Delete(Slice("box"));
+  WriteBatchInternal::SetSequence(&batch, 200);
+  Slice contents = WriteBatchInternal::Contents(&batch);
+  WriteBatchInternal::SetContents(&batch,
+                                  Slice(contents.data(), contents.size() - 1));
+  AssertEqual("Put(foo, bar)@200ParseError()", PrintContents(&batch));
+}
+
+void WriteBatchTest_Append() {
+  WriteBatch b1;  WriteBatch b2;
+  WriteBatchInternal::SetSequence(&b1, 200);
+  WriteBatchInternal::SetSequence(&b2, 300);
+  b1.Append(b2);
+  AssertEqual("", PrintContents(&b1));
+  b2.Put("a", "va");
+  b1.Append(b2);
+  AssertEqual("Put(a, va)@200", PrintContents(&b1));
+  b2.Clear();
+  b2.Put("b", "vb");
+  b1.Append(b2);
+  AssertEqual("Put(a, va)@200Put(b, vb)@201", PrintContents(&b1));
+  b2.Delete("foo");
+  b1.Append(b2);
+  AssertEqual("Put(a, va)@200Put(b, vb)@202Put(b, vb)@201Delete(foo)@203",
+              PrintContents(&b1));
+}
+
+void WriteBatchTest_ApproximateSize() {
+  WriteBatch batch;
+  size_t empty_size = batch.ApproximateSize();
+
+  batch.Put(Slice("foo"), Slice("bar"));
+  size_t one_key_size = batch.ApproximateSize();
+  std::assert(empty_size < one_key_size);
+
+  batch.Put(Slice("baz"), Slice("boo"));
+  size_t two_keys_size = batch.ApproximateSize();
+  std::assert(one_key_size < two_keys_size);
+
+  batch.Delete(Slice("box"));
+  size_t post_delete_size = batch.ApproximateSize();
+  std::assert(two_keys_size < post_delete_size);
+}

@@ -1,0 +1,15 @@
+// The port of LevelDB 1.23 (ports/leveldb) writes, reads and repairs
+// databases as the C++ library does (expected.txt), and its parts pass the
+// library's own unit tests. leveldb-database.kn has the tests of whole
+// databases.
+//
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: %kernc -O2 %S/../../ports/leveldb -o %t/leveldb
+// RUN: %t/leveldb write %t/db > %t/output.txt
+// RUN: %t/leveldb read %t/db >> %t/output.txt
+// RUN: %t/leveldb stress %t/stress >> %t/output.txt
+// RUN: diff %S/../../ports/leveldb/expected.txt %t/output.txt
+// RUN: env TEST_TMPDIR=%t %t/leveldb Arena Bloom Cache CRC Coding HASH \
+// RUN:   Logging Status FileName Format LogTest WriteBatch VersionEdit \
+// RUN:   FindFile AddBoundary Filter EnvPosix EnvTest MemEnv Issue200 \
+// RUN:   > %t/parts.txt

@@ -1,0 +1,59 @@
+// LevelDB in Kern: util/crc32c_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb.crc32c;
+
+namespace crc32c = leveldb::crc32c;
+
+
+
+void CRC_StandardResults() {
+  // From rfc3720 section B.4.
+  std::array<char, 32> buf{};
+
+  AssertEqual(uint32_t(0x8a9136aa), crc32c::Value(buf.data(), sizeof(buf)));
+
+  buf.fill('\xff');
+  AssertEqual(uint32_t(0x62a8ab43), crc32c::Value(buf.data(), sizeof(buf)));
+
+  for (int32_t i = 0; i < 32; i++) {
+    buf[size_t(i)] = char(i);
+  }
+  AssertEqual(uint32_t(0x46dd794e), crc32c::Value(buf.data(), sizeof(buf)));
+
+  for (int32_t i = 0; i < 32; i++) {
+    buf[size_t(i)] = char(31 - i);
+  }
+  AssertEqual(uint32_t(0x113fdb5c), crc32c::Value(buf.data(), sizeof(buf)));
+
+  std::array<uint8_t, 48> data = {
+      0x01, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+      0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x18, 0x28, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  };
+  AssertEqual(
+      uint32_t(0xd9963a56),
+      crc32c::Value(reinterpret_cast<char*>(data.data()), sizeof(data)));
+}
+
+void CRC_Values() {
+  std::assert(crc32c::Value(c"a", 1) != crc32c::Value(c"foo", 3));
+}
+
+void CRC_Extend() {
+  AssertEqual(crc32c::Value(c"hello world", 11),
+              crc32c::Extend(crc32c::Value(c"hello ", 6), c"world", 5));
+}
+
+void CRC_Mask() {
+  uint32_t crc = crc32c::Value(c"foo", 3);
+  std::assert(crc != crc32c::Mask(crc));
+  std::assert(crc != crc32c::Mask(crc32c::Mask(crc)));
+  AssertEqual(crc, crc32c::Unmask(crc32c::Mask(crc)));
+  AssertEqual(crc,
+              crc32c::Unmask(crc32c::Unmask(crc32c::Mask(crc32c::Mask(crc)))));
+}

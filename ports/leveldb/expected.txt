@@ -1,0 +1,78 @@
+round: 12340 entries aa53a687b0b020e9, backwards 12340 502a029aa2987e91
+files: 0 0 0 0 0 0 0
+--- level 0 ---
+--- level 1 ---
+--- level 2 ---
+--- level 3 ---
+--- level 4 ---
+--- level 5 ---
+--- level 6 ---
+round: 18821 entries 46ad02e42cd1a0f5, backwards 18821 7ad83ee9ef16c565
+files: 0 0 1 0 0 0 0
+--- level 0 ---
+--- level 1 ---
+--- level 2 ---
+ 5:2267510['extra' @ 42288 : 1 .. 'key00101999' @ 42102 : 1]
+--- level 3 ---
+--- level 4 ---
+--- level 5 ---
+--- level 6 ---
+round: 22097 entries 57aedba562eced01, backwards 22097 9fd6408ec0f01e87
+files: 0 0 2 0 0 0 0
+--- level 0 ---
+--- level 1 ---
+--- level 2 ---
+ 8:1081778['extra' @ 63432 : 1 .. 'key00023801' @ 47200 : 1]
+ 9:334221['key00023802' @ 61572 : 1 .. 'key00101999' @ 62961 : 1]
+--- level 3 ---
+--- level 4 ---
+--- level 5 ---
+--- level 6 ---
+round: 23824 entries c651203176d42574, backwards 23824 0346b89964905a64
+files: 0 0 2 0 0 0 0
+--- level 0 ---
+--- level 1 ---
+--- level 2 ---
+ 8:1081778['extra' @ 63432 : 1 .. 'key00023801' @ 47200 : 1]
+ 9:334221['key00023802' @ 61572 : 1 .. 'key00101999' @ 62961 : 1]
+--- level 3 ---
+--- level 4 ---
+--- level 5 ---
+--- level 6 ---
+snapshot: 23824 entries c651203176d42574, backwards 23824 0346b89964905a64
+now: 16432 entries 18e475f667519231, backwards 16432 e33ad65aa00b5ac3
+snapshot: 23824 entries c651203176d42574, backwards 23824 0346b89964905a64
+files: 0 0 2 0 0 0 0
+--- level 0 ---
+--- level 1 ---
+--- level 2 ---
+ 12:1089189['extra' @ 84576 : 1 .. 'key00020475' @ 91402 : 0]
+ 13:575793['key00020475' @ 74282 : 1 .. 'key00101999' @ 84422 : 1]
+--- level 3 ---
+--- level 4 ---
+--- level 5 ---
+--- level 6 ---
+sizes: 972604 642601
+gets: 1266 found 0dce7a1daac685c7
+read: 16432 entries 18e475f667519231, backwards 16432 e33ad65aa00b5ac3
+gets: 1287 found f97fd9a0998dbb87
+walk: 298ee6327d9ab78b
+files: 0 0 2 0 0 0 0
+--- level 0 ---
+--- level 1 ---
+--- level 2 ---
+ 12:1089189['extra' @ 84576 : 1 .. 'key00020475' @ 91402 : 0]
+ 13:575793['key00020475' @ 74282 : 1 .. 'key00101999' @ 84422 : 1]
+--- level 3 ---
+--- level 4 ---
+--- level 5 ---
+--- level 6 ---
+stress: 11280 entries 5b223a4de1ad68e9, backwards 11280 3ba16d1d1cc95849
+model: 11280
+stress: 12988 entries 5512ae7fb26b4fc2, backwards 12988 4a55872f00666020
+model: 12988
+stress: 13365 entries e465bae27619a913, backwards 13365 c12bd57357b3accb
+model: 13365
+stress: 13185 entries cdaf3c02ca996a2e, backwards 13185 2dbc79b560cdb39e
+model: 13185
+repaired: 13185 entries cdaf3c02ca996a2e, backwards 13185 2dbc79b560cdb39e

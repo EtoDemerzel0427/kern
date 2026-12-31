@@ -1,0 +1,553 @@
+// LevelDB in Kern: db/fault_injection_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::Cache;
+using leveldb::DB;
+using leveldb::Delete;
+using leveldb::DeleteChars;
+using leveldb::DestroyDB;
+using leveldb::Env;
+using leveldb::EnvWrapper;
+using leveldb::Iterator;
+using leveldb::Mutex;
+using leveldb::MutexLock;
+using leveldb::New;
+using leveldb::NewChars;
+using leveldb::NewLRUCache;
+using leveldb::Options;
+using leveldb::Random;
+using leveldb::ReadOptions;
+using leveldb::SequentialFile;
+using leveldb::Slice;
+using leveldb::Status;
+using leveldb::WritableFile;
+using leveldb::WriteBatch;
+using leveldb::WriteOptions;
+
+// This test uses a custom Env to keep track of the state of a filesystem as of
+// the last "sync". It then checks for data loss errors by purposely dropping
+// file data (or entire files) not protected by a "sync".
+
+constexpr int32_t kFaultValueSize = 1000;
+constexpr int32_t kMaxNumValues = 2000;
+constexpr size_t kNumIterations = 3;
+
+// Assume a filename, and not a directory name like "/foo/bar/"
+std::string GetDirName(const std::string& filename) {
+  std::optional<size_t> found = filename.find_last_of("/\\");
+  if (!found) {
+    return "";
+  } else {
+    return filename.substr(0, *found);
+  }
+}
+
+Status SyncDir(const std::string& dir) {
+  // As this is a test it isn't required to *actually* sync this directory.
+  return Status::OK();
+}
+
+// A basic file truncation function suitable for this test.
+Status Truncate(const std::string& filename, uint64_t length) {
+  leveldb::Env* env = leveldb::Env::Default();
+
+  SequentialFile* orig_file = nullptr;
+  Status s = env->NewSequentialFile(filename, &orig_file);
+  if (!s.ok()) return s;
+
+  char* scratch = NewChars(length);
+  leveldb::Slice result;
+  s = orig_file->Read(length, &result, scratch);
+  Delete(orig_file);
+  if (s.ok()) {
+    std::string tmp_name = GetDirName(filename) + "/truncate.tmp";
+    WritableFile* tmp_file = nullptr;
+    s = env->NewWritableFile(tmp_name, &tmp_file);
+    if (s.ok()) {
+      s = tmp_file->Append(result);
+      Delete(tmp_file);
+      if (s.ok()) {
+        s = env->RenameFile(tmp_name, filename);
+      } else {
+        env->RemoveFile(tmp_name);
+      }
+    }
+  }
+
+  DeleteChars(scratch);
+
+  return s;
+}
+
+struct FileState {
+  std::string filename_;
+  int64_t pos_ = 0;
+  int64_t pos_at_last_sync_ = 0;
+  int64_t pos_at_last_flush_ = 0;
+
+  FileState(const std::string& filename)
+      : filename_(filename),
+        pos_(-1),
+        pos_at_last_sync_(-1),
+        pos_at_last_flush_(-1) {}
+
+  FileState() : pos_(-1), pos_at_last_sync_(-1), pos_at_last_flush_(-1) {}
+
+  bool IsFullySynced() const { return pos_ <= 0 || pos_ == pos_at_last_sync_; }
+
+  Status DropUnsyncedData() const;
+};
+
+// A wrapper around WritableFile which informs another Env whenever this file
+// is written to or sync'ed.
+class TestWritableFile : public WritableFile {
+ public:
+  TestWritableFile(const FileState& state, WritableFile* f,
+                   FaultInjectionTestEnv* env);
+  ~TestWritableFile() override;
+  Status Append(const Slice& data) override;
+  Status Close() override;
+  Status Flush() override;
+  Status Sync() override;
+
+ private:
+  FileState state_;
+  WritableFile* target_ = nullptr;
+  bool writable_file_opened_ = false;
+  FaultInjectionTestEnv* env_ = nullptr;
+
+  Status SyncParent();
+};
+
+class FaultInjectionTestEnv : public EnvWrapper {
+ public:
+  FaultInjectionTestEnv()
+      : EnvWrapper(Env::Default()), filesystem_active_(true) {}
+  Status NewWritableFile(const std::string& fname,
+                         WritableFile** result) override;
+  Status NewAppendableFile(const std::string& fname,
+                           WritableFile** result) override;
+  Status RemoveFile(const std::string& f) override;
+  Status RenameFile(const std::string& s, const std::string& t) override;
+
+  void WritableFileClosed(const FileState& state);
+  Status DropUnsyncedFileData();
+  Status RemoveFilesCreatedAfterLastDirSync();
+  void DirWasSynced();
+  bool IsFileCreatedSinceLastDirSync(const std::string& filename);
+  void ResetState();
+  void UntrackFile(const std::string& f);
+  // Setting the filesystem to inactive is the test equivalent to simulating a
+  // system reset. Setting to inactive will freeze our saved filesystem state so
+  // that it will stop being recorded. It can then be reset back to the state at
+  // the time of the reset.
+  bool IsFilesystemActive() {
+    MutexLock l{&mutex_};
+    return filesystem_active_;
+  }
+  void SetFilesystemActive(bool active) {
+    MutexLock l{&mutex_};
+    filesystem_active_ = active;
+  }
+
+ private:
+  Mutex mutex_;
+  std::flat_map<std::string, FileState> db_file_state_;
+  std::flat_set<std::string> new_files_since_last_dir_sync_;
+  bool filesystem_active_ = false;  // Record flushes, syncs, writes
+};
+
+TestWritableFile::TestWritableFile(const FileState& state, WritableFile* f,
+                                   FaultInjectionTestEnv* env)
+    : state_(state), target_(f), writable_file_opened_(true), env_(env) {
+  std::assert(f != nullptr);
+}
+
+TestWritableFile::~TestWritableFile() {
+  if (writable_file_opened_) {
+    Close();
+  }
+  Delete(target_);
+}
+
+Status TestWritableFile::Append(const Slice& data) {
+  Status s = target_->Append(data);
+  if (s.ok() && env_->IsFilesystemActive()) {
+    state_.pos_ += int64_t(data.size());
+  }
+  return s;
+}
+
+Status TestWritableFile::Close() {
+  writable_file_opened_ = false;
+  Status s = target_->Close();
+  if (s.ok()) {
+    env_->WritableFileClosed(state_);
+  }
+  return s;
+}
+
+Status TestWritableFile::Flush() {
+  Status s = target_->Flush();
+  if (s.ok() && env_->IsFilesystemActive()) {
+    state_.pos_at_last_flush_ = state_.pos_;
+  }
+  return s;
+}
+
+Status TestWritableFile::SyncParent() {
+  Status s = SyncDir(GetDirName(state_.filename_));
+  if (s.ok()) {
+    env_->DirWasSynced();
+  }
+  return s;
+}
+
+Status TestWritableFile::Sync() {
+  if (!env_->IsFilesystemActive()) {
+    return Status::OK();
+  }
+  // Ensure new files referred to by the manifest are in the filesystem.
+  Status s = target_->Sync();
+  if (s.ok()) {
+    state_.pos_at_last_sync_ = state_.pos_;
+  }
+  if (env_->IsFileCreatedSinceLastDirSync(state_.filename_)) {
+    Status ps = SyncParent();
+    if (s.ok() && !ps.ok()) {
+      s = ps;
+    }
+  }
+  return s;
+}
+
+Status FaultInjectionTestEnv::NewWritableFile(const std::string& fname,
+                                              WritableFile** result) {
+  WritableFile* actual_writable_file = nullptr;
+  Status s = target()->NewWritableFile(fname, &actual_writable_file);
+  if (s.ok()) {
+    FileState state{fname};
+    state.pos_ = 0;
+    *result = New<TestWritableFile>(state, actual_writable_file, this);
+    // NewWritableFile doesn't append to files, so if the same file is
+    // opened again then it will be truncated - so forget our saved
+    // state.
+    UntrackFile(fname);
+    MutexLock l{&mutex_};
+    new_files_since_last_dir_sync_.insert(fname);
+  }
+  return s;
+}
+
+Status FaultInjectionTestEnv::NewAppendableFile(const std::string& fname,
+                                                WritableFile** result) {
+  WritableFile* actual_writable_file = nullptr;
+  Status s = target()->NewAppendableFile(fname, &actual_writable_file);
+  if (s.ok()) {
+    FileState state{fname};
+    state.pos_ = 0;
+    {
+      MutexLock l{&mutex_};
+      if (db_file_state_.count(fname) == 0) {
+        new_files_since_last_dir_sync_.insert(fname);
+      } else {
+        state = db_file_state_[fname];
+      }
+    }
+    *result = New<TestWritableFile>(state, actual_writable_file, this);
+  }
+  return s;
+}
+
+Status FaultInjectionTestEnv::DropUnsyncedFileData() {
+  Status s;
+  MutexLock l{&mutex_};
+  for (const auto& kvp : db_file_state_) {
+    if (!s.ok()) {
+      break;
+    }
+    const FileState& state = kvp.second;
+    if (!state.IsFullySynced()) {
+      s = state.DropUnsyncedData();
+    }
+  }
+  return s;
+}
+
+void FaultInjectionTestEnv::DirWasSynced() {
+  MutexLock l{&mutex_};
+  new_files_since_last_dir_sync_.clear();
+}
+
+bool FaultInjectionTestEnv::IsFileCreatedSinceLastDirSync(
+    const std::string& filename) {
+  MutexLock l{&mutex_};
+  return new_files_since_last_dir_sync_.find(filename) !=
+         new_files_since_last_dir_sync_.end();
+}
+
+void FaultInjectionTestEnv::UntrackFile(const std::string& f) {
+  MutexLock l{&mutex_};
+  db_file_state_.erase(f);
+  new_files_since_last_dir_sync_.erase(f);
+}
+
+Status FaultInjectionTestEnv::RemoveFile(const std::string& f) {
+  Status s = EnvWrapper::RemoveFile(f);
+  AssertOk(s);
+  if (s.ok()) {
+    UntrackFile(f);
+  }
+  return s;
+}
+
+Status FaultInjectionTestEnv::RenameFile(const std::string& s,
+                                         const std::string& t) {
+  Status ret = EnvWrapper::RenameFile(s, t);
+
+  if (ret.ok()) {
+    MutexLock l{&mutex_};
+    if (db_file_state_.find(s) != db_file_state_.end()) {
+      db_file_state_[t] = db_file_state_[s];
+      db_file_state_.erase(s);
+    }
+
+    if (new_files_since_last_dir_sync_.erase(s) != 0) {
+      std::assert(new_files_since_last_dir_sync_.find(t) ==
+             new_files_since_last_dir_sync_.end());
+      new_files_since_last_dir_sync_.insert(t);
+    }
+  }
+
+  return ret;
+}
+
+void FaultInjectionTestEnv::ResetState() {
+  // Since we are not destroying the database, the existing files
+  // should keep their recorded synced/flushed state. Therefore
+  // we do not reset db_file_state_ and new_files_since_last_dir_sync_.
+  SetFilesystemActive(true);
+}
+
+Status FaultInjectionTestEnv::RemoveFilesCreatedAfterLastDirSync() {
+  // Because RemoveFile access this container make a copy to avoid deadlock
+  mutex_.Lock();
+  std::flat_set<std::string> new_files = new_files_since_last_dir_sync_;
+  mutex_.Unlock();
+  Status status;
+  for (const auto& new_file : new_files) {
+    Status remove_status = RemoveFile(new_file);
+    if (!remove_status.ok() && status.ok()) {
+      status = std::move(remove_status);
+    }
+  }
+  return status;
+}
+
+void FaultInjectionTestEnv::WritableFileClosed(const FileState& state) {
+  MutexLock l{&mutex_};
+  db_file_state_[state.filename_] = state;
+}
+
+Status FileState::DropUnsyncedData() const {
+  int64_t sync_pos = pos_at_last_sync_ == -1 ? 0 : pos_at_last_sync_;
+  return Truncate(filename_, uint64_t(sync_pos));
+}
+
+class FaultInjectionTest : public Test {
+ public:
+  enum class ExpectedVerifResult { VAL_EXPECT_NO_ERROR, VAL_EXPECT_ERROR };
+  enum class ResetMethod {
+    RESET_DROP_UNSYNCED_DATA,
+    RESET_DELETE_UNSYNCED_FILES
+  };
+
+  FaultInjectionTestEnv* env_ = nullptr;
+  std::string dbname_;
+  Cache* tiny_cache_ = nullptr;
+  Options options_;
+  DB* db_ = nullptr;
+
+  FaultInjectionTest()
+      : env_(New<FaultInjectionTestEnv>()),
+        tiny_cache_(NewLRUCache(100)),
+        db_(nullptr) {
+    dbname_ = TempDir() + "fault_test";
+    DestroyDB(dbname_, Options());  // Destroy any db from earlier run
+    options_.reuse_logs = true;
+    options_.env = env_;
+    options_.paranoid_checks = true;
+    options_.block_cache = tiny_cache_;
+    options_.create_if_missing = true;
+  }
+
+  ~FaultInjectionTest() {
+    CloseDB();
+    DestroyDB(dbname_, Options());
+    Delete(tiny_cache_);
+    Delete(env_);
+  }
+
+  void ReuseLogs(bool reuse) { options_.reuse_logs = reuse; }
+
+  void Build(int32_t start_idx, int32_t num_vals) {
+    std::string key_space;    std::string value_space;
+    WriteBatch batch;
+    for (int32_t i = start_idx; i < start_idx + num_vals; i++) {
+      Slice key = Key(i, &key_space);
+      batch.Clear();
+      batch.Put(key, Value(i, &value_space));
+      WriteOptions options;
+      AssertOk(db_->Write(options, &batch));
+    }
+  }
+
+  Status ReadValue(int32_t i, std::string* val) const {
+    std::string key_space;    std::string value_space;
+    Slice key = Key(i, &key_space);
+    Value(i, &value_space);
+    ReadOptions options;
+    return db_->Get(options, key, val);
+  }
+
+  Status Verify(int32_t start_idx, int32_t num_vals,
+                ExpectedVerifResult expected) const {
+    std::string val;
+    std::string value_space;
+    Status s;
+    for (int32_t i = start_idx; i < start_idx + num_vals && s.ok(); i++) {
+      Value(i, &value_space);
+      s = ReadValue(i, &val);
+      if (expected == ExpectedVerifResult::VAL_EXPECT_NO_ERROR) {
+        if (s.ok()) {
+          AssertEqual(value_space, val);
+        }
+      } else if (s.ok()) {
+        s = Status::IOError(dbname_, "Expected value error:");
+      } else {
+        s = Status::OK();  // An expected error
+      }
+    }
+    return s;
+  }
+
+  // Return the ith key
+  Slice Key(int32_t i, std::string* storage) const {
+    const std::string buf = std::format("{:016}", i);
+    storage->assign(buf);
+    return Slice(*storage);
+  }
+
+  // Return the value to associate with the specified key
+  Slice Value(int32_t k, std::string* storage) const {
+    Random r{uint32_t(k)};
+    return test_RandomString(&r, kFaultValueSize, storage);
+  }
+
+  Status OpenDB() {
+    Delete(db_);
+    db_ = nullptr;
+    env_->ResetState();
+    return DB::Open(options_, dbname_, &db_);
+  }
+
+  void CloseDB() {
+    Delete(db_);
+    db_ = nullptr;
+  }
+
+  void DeleteAllData() {
+    Iterator* iter = db_->NewIterator(ReadOptions());
+    for (iter->SeekToFirst(); iter->Valid(); iter->Next()) {
+      AssertOk(db_->Delete(WriteOptions(), iter->key()));
+    }
+
+    Delete(iter);
+  }
+
+  void ResetDBState(ResetMethod reset_method) {
+    switch (reset_method) {
+      case ResetMethod::RESET_DROP_UNSYNCED_DATA:
+        AssertOk(env_->DropUnsyncedFileData());
+        break;
+      case ResetMethod::RESET_DELETE_UNSYNCED_FILES:
+        AssertOk(env_->RemoveFilesCreatedAfterLastDirSync());
+        break;
+    }
+  }
+
+  void PartialCompactTestPreFault(int32_t num_pre_sync, int32_t num_post_sync) {
+    DeleteAllData();
+    Build(0, num_pre_sync);
+    db_->CompactRange(nullptr, nullptr);
+    Build(num_pre_sync, num_post_sync);
+  }
+
+  void PartialCompactTestReopenWithFault(ResetMethod reset_method,
+                                         int32_t num_pre_sync,
+                                         int32_t num_post_sync) {
+    env_->SetFilesystemActive(false);
+    CloseDB();
+    ResetDBState(reset_method);
+    AssertOk(OpenDB());
+    AssertOk(
+        Verify(0, num_pre_sync, ExpectedVerifResult::VAL_EXPECT_NO_ERROR));
+    AssertOk(Verify(num_pre_sync, num_post_sync,
+                             ExpectedVerifResult::VAL_EXPECT_ERROR));
+  }
+
+  void NoWriteTestPreFault() {}
+
+  void NoWriteTestReopenWithFault(ResetMethod reset_method) {
+    CloseDB();
+    ResetDBState(reset_method);
+    AssertOk(OpenDB());
+  }
+
+  void DoTest() {
+    Random rnd{0};
+    AssertOk(OpenDB());
+    for (size_t idx = 0; idx < kNumIterations; idx++) {
+      int32_t num_pre_sync = int32_t(rnd.Uniform(kMaxNumValues));
+      int32_t num_post_sync = int32_t(rnd.Uniform(kMaxNumValues));
+
+      PartialCompactTestPreFault(num_pre_sync, num_post_sync);
+      PartialCompactTestReopenWithFault(ResetMethod::RESET_DROP_UNSYNCED_DATA,
+                                        num_pre_sync, num_post_sync);
+
+      NoWriteTestPreFault();
+      NoWriteTestReopenWithFault(ResetMethod::RESET_DROP_UNSYNCED_DATA);
+
+      PartialCompactTestPreFault(num_pre_sync, num_post_sync);
+      // No new files created so we expect all values since no files will be
+      // dropped.
+      PartialCompactTestReopenWithFault(
+          ResetMethod::RESET_DELETE_UNSYNCED_FILES,
+          num_pre_sync + num_post_sync, 0);
+
+      NoWriteTestPreFault();
+      NoWriteTestReopenWithFault(ResetMethod::RESET_DELETE_UNSYNCED_FILES);
+    }
+  }
+};
+
+class FaultInjectionTest_FaultTestNoLogReuse : public FaultInjectionTest {
+ public:
+  void Run() {
+    ReuseLogs(false);
+    DoTest();
+  }
+};
+
+class FaultInjectionTest_FaultTestWithLogReuse : public FaultInjectionTest {
+ public:
+  void Run() {
+    ReuseLogs(true);
+    DoTest();
+  }
+};

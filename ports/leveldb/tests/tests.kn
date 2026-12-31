@@ -1,0 +1,288 @@
+import std;
+
+/// Runs the tests that have one of the texts in their name; all of them when
+/// there is no text.
+export void RunTests(std::span<const std::string_view> filter) {
+  RunTest<AutoCompactTest_ReadAll>(filter, "AutoCompactTest.ReadAll");
+  RunTest<AutoCompactTest_ReadHalf>(filter, "AutoCompactTest.ReadHalf");
+  RunTest<CorruptionTest_Recovery>(filter, "CorruptionTest.Recovery");
+  RunTest<CorruptionTest_RecoverWriteError>(filter,
+                                            "CorruptionTest.RecoverWriteError");
+  RunTest<CorruptionTest_NewFileErrorDuringWrite>(
+      filter, "CorruptionTest.NewFileErrorDuringWrite");
+  RunTest<CorruptionTest_TableFile>(filter, "CorruptionTest.TableFile");
+  RunTest<CorruptionTest_TableFileRepair>(filter,
+                                          "CorruptionTest.TableFileRepair");
+  RunTest<CorruptionTest_TableFileIndexData>(
+      filter, "CorruptionTest.TableFileIndexData");
+  RunTest<CorruptionTest_MissingDescriptor>(filter,
+                                            "CorruptionTest.MissingDescriptor");
+  RunTest<CorruptionTest_SequenceNumberRecovery>(
+      filter, "CorruptionTest.SequenceNumberRecovery");
+  RunTest<CorruptionTest_CorruptedDescriptor>(
+      filter, "CorruptionTest.CorruptedDescriptor");
+  RunTest<CorruptionTest_CompactionInputError>(
+      filter, "CorruptionTest.CompactionInputError");
+  RunTest<CorruptionTest_CompactionInputErrorParanoid>(
+      filter, "CorruptionTest.CompactionInputErrorParanoid");
+  RunTest<CorruptionTest_UnrelatedKeys>(filter, "CorruptionTest.UnrelatedKeys");
+  RunTest<DBTest_Empty>(filter, "DBTest.Empty");
+  RunTest<DBTest_EmptyKey>(filter, "DBTest.EmptyKey");
+  RunTest<DBTest_EmptyValue>(filter, "DBTest.EmptyValue");
+  RunTest<DBTest_ReadWrite>(filter, "DBTest.ReadWrite");
+  RunTest<DBTest_PutDeleteGet>(filter, "DBTest.PutDeleteGet");
+  RunTest<DBTest_GetFromImmutableLayer>(filter, "DBTest.GetFromImmutableLayer");
+  RunTest<DBTest_GetFromVersions>(filter, "DBTest.GetFromVersions");
+  RunTest<DBTest_GetMemUsage>(filter, "DBTest.GetMemUsage");
+  RunTest<DBTest_GetSnapshot>(filter, "DBTest.GetSnapshot");
+  RunTest<DBTest_GetIdenticalSnapshots>(filter, "DBTest.GetIdenticalSnapshots");
+  RunTest<DBTest_IterateOverEmptySnapshot>(filter,
+                                           "DBTest.IterateOverEmptySnapshot");
+  RunTest<DBTest_GetLevel0Ordering>(filter, "DBTest.GetLevel0Ordering");
+  RunTest<DBTest_GetOrderedByLevels>(filter, "DBTest.GetOrderedByLevels");
+  RunTest<DBTest_GetPicksCorrectFile>(filter, "DBTest.GetPicksCorrectFile");
+  RunTest<DBTest_GetEncountersEmptyLevel>(filter,
+                                          "DBTest.GetEncountersEmptyLevel");
+  RunTest<DBTest_IterEmpty>(filter, "DBTest.IterEmpty");
+  RunTest<DBTest_IterSingle>(filter, "DBTest.IterSingle");
+  RunTest<DBTest_IterMulti>(filter, "DBTest.IterMulti");
+  RunTest<DBTest_IterSmallAndLargeMix>(filter, "DBTest.IterSmallAndLargeMix");
+  RunTest<DBTest_IterMultiWithDelete>(filter, "DBTest.IterMultiWithDelete");
+  RunTest<DBTest_IterMultiWithDeleteAndCompaction>(
+      filter, "DBTest.IterMultiWithDeleteAndCompaction");
+  RunTest<DBTest_Recover>(filter, "DBTest.Recover");
+  RunTest<DBTest_RecoveryWithEmptyLog>(filter, "DBTest.RecoveryWithEmptyLog");
+  RunTest<DBTest_RecoverDuringMemtableCompaction>(
+      filter, "DBTest.RecoverDuringMemtableCompaction");
+  RunTest<DBTest_MinorCompactionsHappen>(filter,
+                                         "DBTest.MinorCompactionsHappen");
+  RunTest<DBTest_RecoverWithLargeLog>(filter, "DBTest.RecoverWithLargeLog");
+  RunTest<DBTest_CompactionsGenerateMultipleFiles>(
+      filter, "DBTest.CompactionsGenerateMultipleFiles");
+  RunTest<DBTest_RepeatedWritesToSameKey>(filter,
+                                          "DBTest.RepeatedWritesToSameKey");
+  RunTest<DBTest_SparseMerge>(filter, "DBTest.SparseMerge");
+  RunTest<DBTest_ApproximateSizes>(filter, "DBTest.ApproximateSizes");
+  RunTest<DBTest_ApproximateSizes_MixOfSmallAndLarge>(
+      filter, "DBTest.ApproximateSizes_MixOfSmallAndLarge");
+  RunTest<DBTest_IteratorPinsRef>(filter, "DBTest.IteratorPinsRef");
+  RunTest<DBTest_Snapshot>(filter, "DBTest.Snapshot");
+  RunTest<DBTest_HiddenValuesAreRemoved>(filter,
+                                         "DBTest.HiddenValuesAreRemoved");
+  RunTest<DBTest_DeletionMarkers1>(filter, "DBTest.DeletionMarkers1");
+  RunTest<DBTest_DeletionMarkers2>(filter, "DBTest.DeletionMarkers2");
+  RunTest<DBTest_OverlapInLevel0>(filter, "DBTest.OverlapInLevel0");
+  RunTest<DBTest_L0_CompactionBug_Issue44_a>(
+      filter, "DBTest.L0_CompactionBug_Issue44_a");
+  RunTest<DBTest_L0_CompactionBug_Issue44_b>(
+      filter, "DBTest.L0_CompactionBug_Issue44_b");
+  RunTest<DBTest_Fflush_Issue474>(filter, "DBTest.Fflush_Issue474");
+  RunTest<DBTest_ComparatorCheck>(filter, "DBTest.ComparatorCheck");
+  RunTest<DBTest_CustomComparator>(filter, "DBTest.CustomComparator");
+  RunTest<DBTest_ManualCompaction>(filter, "DBTest.ManualCompaction");
+  RunTest<DBTest_DBOpen_Options>(filter, "DBTest.DBOpen_Options");
+  RunTest<DBTest_DestroyEmptyDir>(filter, "DBTest.DestroyEmptyDir");
+  RunTest<DBTest_DestroyOpenDB>(filter, "DBTest.DestroyOpenDB");
+  RunTest<DBTest_Locking>(filter, "DBTest.Locking");
+  RunTest<DBTest_NoSpace>(filter, "DBTest.NoSpace");
+  RunTest<DBTest_NonWritableFileSystem>(filter, "DBTest.NonWritableFileSystem");
+  RunTest<DBTest_WriteSyncError>(filter, "DBTest.WriteSyncError");
+  RunTest<DBTest_ManifestWriteError>(filter, "DBTest.ManifestWriteError");
+  RunTest<DBTest_MissingSSTFile>(filter, "DBTest.MissingSSTFile");
+  RunTest<DBTest_StillReadSST>(filter, "DBTest.StillReadSST");
+  RunTest<DBTest_FilesDeletedAfterCompaction>(
+      filter, "DBTest.FilesDeletedAfterCompaction");
+  RunTest<DBTest_BloomFilter>(filter, "DBTest.BloomFilter");
+  RunTest<DBTest_LogCloseError>(filter, "DBTest.LogCloseError");
+  RunTest<DBTest_MultiThreaded>(filter, "DBTest.MultiThreaded");
+  RunTest<DBTest_Randomized>(filter, "DBTest.Randomized");
+  RunTest(filter, "FormatTest.InternalKey_EncodeDecode",
+          FormatTest_InternalKey_EncodeDecode);
+  RunTest(filter, "FormatTest.InternalKey_DecodeFromEmpty",
+          FormatTest_InternalKey_DecodeFromEmpty);
+  RunTest(filter, "FormatTest.InternalKeyShortSeparator",
+          FormatTest_InternalKeyShortSeparator);
+  RunTest(filter, "FormatTest.InternalKeyShortestSuccessor",
+          FormatTest_InternalKeyShortestSuccessor);
+  RunTest(filter, "FormatTest.ParsedInternalKeyDebugString",
+          FormatTest_ParsedInternalKeyDebugString);
+  RunTest(filter, "FormatTest.InternalKeyDebugString",
+          FormatTest_InternalKeyDebugString);
+  RunTest<FaultInjectionTest_FaultTestNoLogReuse>(
+      filter, "FaultInjectionTest.FaultTestNoLogReuse");
+  RunTest<FaultInjectionTest_FaultTestWithLogReuse>(
+      filter, "FaultInjectionTest.FaultTestWithLogReuse");
+  RunTest(filter, "FileNameTest.Parse", FileNameTest_Parse);
+  RunTest(filter, "FileNameTest.Construction", FileNameTest_Construction);
+  RunTest<LogTest_Empty>(filter, "LogTest.Empty");
+  RunTest<LogTest_ReadWrite>(filter, "LogTest.ReadWrite");
+  RunTest<LogTest_ManyBlocks>(filter, "LogTest.ManyBlocks");
+  RunTest<LogTest_Fragmentation>(filter, "LogTest.Fragmentation");
+  RunTest<LogTest_MarginalTrailer>(filter, "LogTest.MarginalTrailer");
+  RunTest<LogTest_MarginalTrailer2>(filter, "LogTest.MarginalTrailer2");
+  RunTest<LogTest_ShortTrailer>(filter, "LogTest.ShortTrailer");
+  RunTest<LogTest_AlignedEof>(filter, "LogTest.AlignedEof");
+  RunTest<LogTest_OpenForAppend>(filter, "LogTest.OpenForAppend");
+  RunTest<LogTest_RandomRead>(filter, "LogTest.RandomRead");
+  RunTest<LogTest_ReadError>(filter, "LogTest.ReadError");
+  RunTest<LogTest_BadRecordType>(filter, "LogTest.BadRecordType");
+  RunTest<LogTest_TruncatedTrailingRecordIsIgnored>(
+      filter, "LogTest.TruncatedTrailingRecordIsIgnored");
+  RunTest<LogTest_BadLength>(filter, "LogTest.BadLength");
+  RunTest<LogTest_BadLengthAtEndIsIgnored>(filter,
+                                           "LogTest.BadLengthAtEndIsIgnored");
+  RunTest<LogTest_ChecksumMismatch>(filter, "LogTest.ChecksumMismatch");
+  RunTest<LogTest_UnexpectedMiddleType>(filter, "LogTest.UnexpectedMiddleType");
+  RunTest<LogTest_UnexpectedLastType>(filter, "LogTest.UnexpectedLastType");
+  RunTest<LogTest_UnexpectedFullType>(filter, "LogTest.UnexpectedFullType");
+  RunTest<LogTest_UnexpectedFirstType>(filter, "LogTest.UnexpectedFirstType");
+  RunTest<LogTest_MissingLastIsIgnored>(filter, "LogTest.MissingLastIsIgnored");
+  RunTest<LogTest_PartialLastIsIgnored>(filter, "LogTest.PartialLastIsIgnored");
+  RunTest<LogTest_SkipIntoMultiRecord>(filter, "LogTest.SkipIntoMultiRecord");
+  RunTest<LogTest_ErrorJoinsRecords>(filter, "LogTest.ErrorJoinsRecords");
+  RunTest<LogTest_ReadStart>(filter, "LogTest.ReadStart");
+  RunTest<LogTest_ReadSecondOneOff>(filter, "LogTest.ReadSecondOneOff");
+  RunTest<LogTest_ReadSecondTenThousand>(filter,
+                                         "LogTest.ReadSecondTenThousand");
+  RunTest<LogTest_ReadSecondStart>(filter, "LogTest.ReadSecondStart");
+  RunTest<LogTest_ReadThirdOneOff>(filter, "LogTest.ReadThirdOneOff");
+  RunTest<LogTest_ReadThirdStart>(filter, "LogTest.ReadThirdStart");
+  RunTest<LogTest_ReadFourthOneOff>(filter, "LogTest.ReadFourthOneOff");
+  RunTest<LogTest_ReadFourthFirstBlockTrailer>(
+      filter, "LogTest.ReadFourthFirstBlockTrailer");
+  RunTest<LogTest_ReadFourthMiddleBlock>(filter,
+                                         "LogTest.ReadFourthMiddleBlock");
+  RunTest<LogTest_ReadFourthLastBlock>(filter, "LogTest.ReadFourthLastBlock");
+  RunTest<LogTest_ReadFourthStart>(filter, "LogTest.ReadFourthStart");
+  RunTest<LogTest_ReadInitialOffsetIntoBlockPadding>(
+      filter, "LogTest.ReadInitialOffsetIntoBlockPadding");
+  RunTest<LogTest_ReadEnd>(filter, "LogTest.ReadEnd");
+  RunTest<LogTest_ReadPastEnd>(filter, "LogTest.ReadPastEnd");
+  RunTest<RecoveryTest_ManifestReused>(filter, "RecoveryTest.ManifestReused");
+  RunTest<RecoveryTest_LargeManifestCompacted>(
+      filter, "RecoveryTest.LargeManifestCompacted");
+  RunTest<RecoveryTest_NoLogFiles>(filter, "RecoveryTest.NoLogFiles");
+  RunTest<RecoveryTest_LogFileReuse>(filter, "RecoveryTest.LogFileReuse");
+  RunTest<RecoveryTest_MultipleMemTables>(filter,
+                                          "RecoveryTest.MultipleMemTables");
+  RunTest<RecoveryTest_MultipleLogFiles>(filter,
+                                         "RecoveryTest.MultipleLogFiles");
+  RunTest<RecoveryTest_ManifestMissing>(filter, "RecoveryTest.ManifestMissing");
+  RunTest(filter, "SkipTest.Empty", SkipTest_Empty);
+  RunTest(filter, "SkipTest.InsertAndLookup", SkipTest_InsertAndLookup);
+  RunTest(filter, "SkipTest.ConcurrentWithoutThreads",
+          SkipTest_ConcurrentWithoutThreads);
+  RunTest(filter, "SkipTest.Concurrent1", SkipTest_Concurrent1);
+  RunTest(filter, "SkipTest.Concurrent2", SkipTest_Concurrent2);
+  RunTest(filter, "SkipTest.Concurrent3", SkipTest_Concurrent3);
+  RunTest(filter, "SkipTest.Concurrent4", SkipTest_Concurrent4);
+  RunTest(filter, "SkipTest.Concurrent5", SkipTest_Concurrent5);
+  RunTest(filter, "VersionEditTest.EncodeDecode", VersionEditTest_EncodeDecode);
+  RunTest<FindFileTest_Empty>(filter, "FindFileTest.Empty");
+  RunTest<FindFileTest_Single>(filter, "FindFileTest.Single");
+  RunTest<FindFileTest_Multiple>(filter, "FindFileTest.Multiple");
+  RunTest<FindFileTest_MultipleNullBoundaries>(
+      filter, "FindFileTest.MultipleNullBoundaries");
+  RunTest<FindFileTest_OverlapSequenceChecks>(
+      filter, "FindFileTest.OverlapSequenceChecks");
+  RunTest<FindFileTest_OverlappingFiles>(filter,
+                                         "FindFileTest.OverlappingFiles");
+  RunTest<AddBoundaryInputsTest_TestEmptyFileSets>(
+      filter, "AddBoundaryInputsTest.TestEmptyFileSets");
+  RunTest<AddBoundaryInputsTest_TestEmptyLevelFiles>(
+      filter, "AddBoundaryInputsTest.TestEmptyLevelFiles");
+  RunTest<AddBoundaryInputsTest_TestEmptyCompactionFiles>(
+      filter, "AddBoundaryInputsTest.TestEmptyCompactionFiles");
+  RunTest<AddBoundaryInputsTest_TestNoBoundaryFiles>(
+      filter, "AddBoundaryInputsTest.TestNoBoundaryFiles");
+  RunTest<AddBoundaryInputsTest_TestOneBoundaryFiles>(
+      filter, "AddBoundaryInputsTest.TestOneBoundaryFiles");
+  RunTest<AddBoundaryInputsTest_TestTwoBoundaryFiles>(
+      filter, "AddBoundaryInputsTest.TestTwoBoundaryFiles");
+  RunTest<AddBoundaryInputsTest_TestDisjoinFilePointers>(
+      filter, "AddBoundaryInputsTest.TestDisjoinFilePointers");
+  RunTest(filter, "WriteBatchTest.Empty", WriteBatchTest_Empty);
+  RunTest(filter, "WriteBatchTest.Multiple", WriteBatchTest_Multiple);
+  RunTest(filter, "WriteBatchTest.Corruption", WriteBatchTest_Corruption);
+  RunTest(filter, "WriteBatchTest.Append", WriteBatchTest_Append);
+  RunTest(filter, "WriteBatchTest.ApproximateSize",
+          WriteBatchTest_ApproximateSize);
+  RunTest(filter, "Issue178.Test", Issue178_Test);
+  RunTest(filter, "Issue200.Test", Issue200_Test);
+  RunTest(filter, "Issue320.Test", Issue320_Test);
+  RunTest<FilterBlockTest_EmptyBuilder>(filter, "FilterBlockTest.EmptyBuilder");
+  RunTest<FilterBlockTest_SingleChunk>(filter, "FilterBlockTest.SingleChunk");
+  RunTest<FilterBlockTest_MultiChunk>(filter, "FilterBlockTest.MultiChunk");
+  RunTest<Harness_Empty>(filter, "Harness.Empty");
+  RunTest<Harness_ZeroRestartPointsInBlock>(filter,
+                                            "Harness.ZeroRestartPointsInBlock");
+  RunTest<Harness_CorruptedBlockEntryLengthOverflow>(
+      filter, "Harness.CorruptedBlockEntryLengthOverflow");
+  RunTest<Harness_SimpleEmptyKey>(filter, "Harness.SimpleEmptyKey");
+  RunTest<Harness_SimpleSingle>(filter, "Harness.SimpleSingle");
+  RunTest<Harness_SimpleMulti>(filter, "Harness.SimpleMulti");
+  RunTest<Harness_SimpleSpecialKey>(filter, "Harness.SimpleSpecialKey");
+  RunTest<Harness_Randomized>(filter, "Harness.Randomized");
+  RunTest<Harness_RandomizedLongDB>(filter, "Harness.RandomizedLongDB");
+  RunTest(filter, "MemTableTest.Simple", MemTableTest_Simple);
+  RunTest(filter, "TableTest.ApproximateOffsetOfPlain",
+          TableTest_ApproximateOffsetOfPlain);
+  RunTest(filter, "ArenaTest.Empty", ArenaTest_Empty);
+  RunTest(filter, "ArenaTest.Simple", ArenaTest_Simple);
+  RunTest<BloomTest_EmptyFilter>(filter, "BloomTest.EmptyFilter");
+  RunTest<BloomTest_Small>(filter, "BloomTest.Small");
+  RunTest<BloomTest_VaryingLengths>(filter, "BloomTest.VaryingLengths");
+  RunTest<CacheTest_HitAndMiss>(filter, "CacheTest.HitAndMiss");
+  RunTest<CacheTest_Erase>(filter, "CacheTest.Erase");
+  RunTest<CacheTest_EntriesArePinned>(filter, "CacheTest.EntriesArePinned");
+  RunTest<CacheTest_EvictionPolicy>(filter, "CacheTest.EvictionPolicy");
+  RunTest<CacheTest_UseExceedsCacheSize>(filter,
+                                         "CacheTest.UseExceedsCacheSize");
+  RunTest<CacheTest_HeavyEntries>(filter, "CacheTest.HeavyEntries");
+  RunTest<CacheTest_NewId>(filter, "CacheTest.NewId");
+  RunTest<CacheTest_Prune>(filter, "CacheTest.Prune");
+  RunTest<CacheTest_ZeroSizeCache>(filter, "CacheTest.ZeroSizeCache");
+  RunTest<CacheTest_SetCapacity>(filter, "CacheTest.SetCapacity");
+  RunTest(filter, "Coding.Fixed32", Coding_Fixed32);
+  RunTest(filter, "Coding.Fixed64", Coding_Fixed64);
+  RunTest(filter, "Coding.EncodingOutput", Coding_EncodingOutput);
+  RunTest(filter, "Coding.Varint32", Coding_Varint32);
+  RunTest(filter, "Coding.Varint64", Coding_Varint64);
+  RunTest(filter, "Coding.Varint32Overflow", Coding_Varint32Overflow);
+  RunTest(filter, "Coding.Varint32Truncation", Coding_Varint32Truncation);
+  RunTest(filter, "Coding.Varint64Overflow", Coding_Varint64Overflow);
+  RunTest(filter, "Coding.Varint64Truncation", Coding_Varint64Truncation);
+  RunTest(filter, "Coding.Strings", Coding_Strings);
+  RunTest(filter, "CRC.StandardResults", CRC_StandardResults);
+  RunTest(filter, "CRC.Values", CRC_Values);
+  RunTest(filter, "CRC.Extend", CRC_Extend);
+  RunTest(filter, "CRC.Mask", CRC_Mask);
+  RunTest<EnvPosixTest_TestOpenOnRead>(filter, "EnvPosixTest.TestOpenOnRead");
+  RunTest<EnvPosixTest_TestCloseOnExec>(filter, "EnvPosixTest.TestCloseOnExec");
+  RunTest<EnvTest_ReadWrite>(filter, "EnvTest.ReadWrite");
+  RunTest<EnvTest_RunImmediately>(filter, "EnvTest.RunImmediately");
+  RunTest<EnvTest_RunMany>(filter, "EnvTest.RunMany");
+  RunTest<EnvTest_StartThread>(filter, "EnvTest.StartThread");
+  RunTest<EnvTest_TestOpenNonExistentFile>(filter,
+                                           "EnvTest.TestOpenNonExistentFile");
+  RunTest<EnvTest_ReopenWritableFile>(filter, "EnvTest.ReopenWritableFile");
+  RunTest<EnvTest_ReopenAppendableFile>(filter, "EnvTest.ReopenAppendableFile");
+  RunTest(filter, "HASH.SignedUnsignedIssue", HASH_SignedUnsignedIssue);
+  RunTest(filter, "Logging.NumberToString", Logging_NumberToString);
+  RunTest(filter, "Logging.ConsumeDecimalNumberRoundtrip",
+          Logging_ConsumeDecimalNumberRoundtrip);
+  RunTest(filter, "Logging.ConsumeDecimalNumberRoundtripWithPadding",
+          Logging_ConsumeDecimalNumberRoundtripWithPadding);
+  RunTest(filter, "Logging.ConsumeDecimalNumberOverflow",
+          Logging_ConsumeDecimalNumberOverflow);
+  RunTest(filter, "Logging.ConsumeDecimalNumberNoDigits",
+          Logging_ConsumeDecimalNumberNoDigits);
+  RunTest(filter, "Status.MoveConstructor", Status_MoveConstructor);
+  RunTest<MemEnvTest_Basics>(filter, "MemEnvTest.Basics");
+  RunTest<MemEnvTest_ReadWrite>(filter, "MemEnvTest.ReadWrite");
+  RunTest<MemEnvTest_Locks>(filter, "MemEnvTest.Locks");
+  RunTest<MemEnvTest_Misc>(filter, "MemEnvTest.Misc");
+  RunTest<MemEnvTest_LargeWrite>(filter, "MemEnvTest.LargeWrite");
+  RunTest<MemEnvTest_OverwriteOpenFile>(filter, "MemEnvTest.OverwriteOpenFile");
+  RunTest<MemEnvTest_DBTest>(filter, "MemEnvTest.DBTest");
+}

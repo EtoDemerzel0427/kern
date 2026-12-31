@@ -1,0 +1,24 @@
+// LevelDB in Kern: db/log_format.h.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+
+export enum class RecordType : uint32_t {
+  // Zero is reserved for preallocated files
+  kZeroType = 0,
+
+  kFullType = 1,
+
+  // For fragments
+  kFirstType = 2,
+  kMiddleType = 3,
+  kLastType = 4
+};
+export constexpr int32_t kMaxRecordType = 4;
+
+export constexpr int32_t kLogBlockSize = 32768;
+
+// Header is checksum (4 bytes), length (2 bytes), type (1 byte).
+export constexpr int32_t kHeaderSize = 4 + 2 + 1;

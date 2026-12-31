@@ -1,0 +1,823 @@
+// LevelDB in Kern: util/env_posix_test_helper.h and util/env_posix.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+
+// A helper for the POSIX Env to facilitate testing.
+export class EnvPosixTestHelper {
+ public:
+  // Set the maximum number of read-only files that will be opened.
+  // Must be called before creating an Env.
+  static void SetReadOnlyFDLimit(int32_t limit);
+
+  // Set the maximum number of read-only files that will be mapped via mmap.
+  // Must be called before creating an Env.
+  static void SetReadOnlyMMapLimit(int32_t limit);
+};
+
+// Set by EnvPosixTestHelper::SetReadOnlyMMapLimit() and MaxOpenFiles().
+constinit int32_t g_open_read_only_file_limit = -1;
+
+// Up to 1000 mmap regions for 64-bit binaries; none for 32-bit.
+constexpr int32_t kDefaultMmapLimit = (sizeof(void*) >= 8) ? 1000 : 0;
+
+// Can be set using EnvPosixTestHelper::SetReadOnlyMMapLimit().
+constinit int32_t g_mmap_limit = kDefaultMmapLimit;
+
+// Common flags defined for all posix open operations
+constexpr int32_t kOpenBaseFlags = O_CLOEXEC;
+
+// The permissions of new files and directories, 0644 and 0755.
+constexpr int32_t kFileMode = 0x1a4;
+constexpr uint16_t kDirMode = 0x1ed;
+
+constexpr size_t kWritableFileBufferSize = 65536;
+
+Status PosixError(const std::string& context, int32_t error_number) {
+  if (error_number == ENOENT) {
+    return Status::NotFound(context, strerror(error_number));
+  } else {
+    return Status::IOError(context, strerror(error_number));
+  }
+}
+
+// Helper class to limit resource usage to avoid exhaustion.
+// Currently used to limit read-only file descriptors and mmap file usage
+// so that we do not run out of file descriptors or virtual memory, or run into
+// kernel performance problems for very large databases.
+class Limiter {
+ public:
+  // Limit maximum number of resources to |max_acquires|.
+  Limiter(int32_t max_acquires)
+      : max_acquires_(max_acquires), acquires_allowed_(max_acquires) {
+    std::assert(max_acquires >= 0);
+  }
+
+  Limiter(const Limiter&) = delete;
+  Limiter operator=(const Limiter&) = delete;
+
+  // If another resource is available, acquire it and return true.
+  // Else return false.
+  bool Acquire() {
+    int32_t old_acquires_allowed =
+        acquires_allowed_.fetch_sub(1, std::memory_order_relaxed);
+
+    if (old_acquires_allowed > 0) return true;
+
+    int32_t pre_increment_acquires_allowed =
+        acquires_allowed_.fetch_add(1, std::memory_order_relaxed);
+
+    // If the check below fails, Release() was called more times than acquire.
+    std::assert(pre_increment_acquires_allowed < max_acquires_);
+
+    return false;
+  }
+
+  // Release a resource acquired by a previous call to Acquire() that returned
+  // true.
+  void Release() {
+    int32_t old_acquires_allowed =
+        acquires_allowed_.fetch_add(1, std::memory_order_relaxed);
+
+    // If the check below fails, Release() was called more times than acquire.
+    std::assert(old_acquires_allowed < max_acquires_);
+  }
+
+ private:
+  // The most resources there can be.
+  const int32_t max_acquires_;
+
+  // The number of available resources.
+  //
+  // This is a counter and is not tied to the invariants of any other class, so
+  // it can be operated on safely using std::memory_order_relaxed.
+  std::atomic<int32_t> acquires_allowed_;
+};
+
+// Implements sequential read access in a file using read().
+//
+// Instances of this class are thread-friendly but not thread-safe, as required
+// by the SequentialFile API.
+class PosixSequentialFile final : public SequentialFile {
+ public:
+  PosixSequentialFile(std::string filename, int32_t fd)
+      : fd_(fd), filename_(std::move(filename)) {}
+  ~PosixSequentialFile() override { close(fd_); }
+
+  Status Read(size_t n, Slice* result, char* scratch) override {
+    Status status;
+    while (true) {
+      int64_t read_size = read(fd_, scratch, n);
+      if (read_size < 0) {  // Read error.
+        if (LastError() == EINTR) {
+          continue;  // Retry
+        }
+        status = PosixError(filename_, LastError());
+        break;
+      }
+      *result = Slice(scratch, size_t(read_size));
+      break;
+    }
+    return status;
+  }
+
+  Status Skip(uint64_t n) override {
+    if (lseek(fd_, int64_t(n), SEEK_CUR) == static_cast<int64_t>(-1)) {
+      return PosixError(filename_, LastError());
+    }
+    return Status::OK();
+  }
+
+ private:
+  const int32_t fd_;
+  const std::string filename_;
+};
+
+// Implements random read access in a file using pread().
+//
+// Instances of this class are thread-safe, as required by the RandomAccessFile
+// API. Instances are immutable and Read() only calls thread-safe library
+// functions.
+class PosixRandomAccessFile final : public RandomAccessFile {
+ public:
+  // The new instance takes ownership of |fd|. |fd_limiter| must outlive this
+  // instance, and will be used to determine if .
+  PosixRandomAccessFile(std::string filename, int32_t fd, Limiter* fd_limiter)
+      : has_permanent_fd_(fd_limiter->Acquire()),
+        fd_(has_permanent_fd_ ? fd : -1),
+        fd_limiter_(fd_limiter),
+        filename_(std::move(filename)) {
+    if (!has_permanent_fd_) {
+      std::assert(fd_ == -1);
+      close(fd);  // The file will be opened on every read.
+    }
+  }
+
+  ~PosixRandomAccessFile() override {
+    if (has_permanent_fd_) {
+      std::assert(fd_ != -1);
+      close(fd_);
+      fd_limiter_->Release();
+    }
+  }
+
+  Status Read(uint64_t offset, size_t n, Slice* result,
+              char* scratch) const override {
+    int32_t fd = fd_;
+    if (!has_permanent_fd_) {
+      fd = open(filename_.c_str(), O_RDONLY | kOpenBaseFlags);
+      if (fd < 0) {
+        return PosixError(filename_, LastError());
+      }
+    }
+
+    std::assert(fd != -1);
+
+    Status status;
+    int64_t read_size = pread(fd, scratch, n, static_cast<int64_t>(offset));
+    *result = Slice(scratch, size_t((read_size < 0) ? 0 : read_size));
+    if (read_size < 0) {
+      // An error: return a non-ok status.
+      status = PosixError(filename_, LastError());
+    }
+    if (!has_permanent_fd_) {
+      // Close the temporary file descriptor opened earlier.
+      std::assert(fd != fd_);
+      close(fd);
+    }
+    return status;
+  }
+
+ private:
+  const bool has_permanent_fd_;  // If false, the file is opened on every read.
+  const int32_t fd_;                 // -1 if has_permanent_fd_ is false.
+  Limiter* const fd_limiter_;
+  const std::string filename_;
+};
+
+// Implements random read access in a file using mmap().
+//
+// Instances of this class are thread-safe, as required by the RandomAccessFile
+// API. Instances are immutable and Read() only calls thread-safe library
+// functions.
+class PosixMmapReadableFile final : public RandomAccessFile {
+ public:
+  // mmap_base[0, length-1] points to the memory-mapped contents of the file. It
+  // must be the result of a successful call to mmap(). This instances takes
+  // over the ownership of the region.
+  //
+  // |mmap_limiter| must outlive this instance. The caller must have already
+  // acquired the right to use one mmap region, which will be released when this
+  // instance is destroyed.
+  PosixMmapReadableFile(std::string filename, char* mmap_base, size_t length,
+                        Limiter* mmap_limiter)
+      : mmap_base_(mmap_base),
+        length_(length),
+        mmap_limiter_(mmap_limiter),
+        filename_(std::move(filename)) {}
+
+  ~PosixMmapReadableFile() override {
+    munmap(static_cast<void*>(mmap_base_), length_);
+    mmap_limiter_->Release();
+  }
+
+  Status Read(uint64_t offset, size_t n, Slice* result,
+              char* scratch) const override {
+    if (size_t(offset) + n > length_) {
+      *result = Slice();
+      return PosixError(filename_, EINVAL);
+    }
+
+    *result = Slice(mmap_base_ + offset, n);
+    return Status::OK();
+  }
+
+ private:
+  char* const mmap_base_;
+  const size_t length_;
+  Limiter* const mmap_limiter_;
+  const std::string filename_;
+};
+
+class PosixWritableFile final : public WritableFile {
+ public:
+  PosixWritableFile(std::string filename, int32_t fd)
+      : pos_(0),
+        fd_(fd),
+        is_manifest_(IsManifest(filename)),
+        filename_(std::move(filename)),
+        dirname_(Dirname(filename_)) {}
+
+  ~PosixWritableFile() override {
+    if (fd_ >= 0) {
+      // Ignoring any potential errors
+      Close();
+    }
+  }
+
+  Status Append(const Slice& data) override {
+    size_t write_size = data.size();
+    const char* write_data = data.data();
+
+    // Fit as much as possible into buffer.
+    size_t copy_size = std::min(write_size, kWritableFileBufferSize - pos_);
+    memcpy(buf_.data() + pos_, write_data, copy_size);
+    write_data += copy_size;
+    write_size -= copy_size;
+    pos_ += copy_size;
+    if (write_size == 0) {
+      return Status::OK();
+    }
+
+    // Can't fit in buffer, so need to do at least one write.
+    Status status = FlushBuffer();
+    if (!status.ok()) {
+      return status;
+    }
+
+    // Small writes go to buffer, large writes are written directly.
+    if (write_size < kWritableFileBufferSize) {
+      memcpy(buf_.data(), write_data, write_size);
+      pos_ = write_size;
+      return Status::OK();
+    }
+    return WriteUnbuffered(write_data, write_size);
+  }
+
+  Status Close() override {
+    Status status = FlushBuffer();
+    const int32_t close_result = close(fd_);
+    if (close_result < 0 && status.ok()) {
+      status = PosixError(filename_, LastError());
+    }
+    fd_ = -1;
+    return status;
+  }
+
+  Status Flush() override { return FlushBuffer(); }
+
+  Status Sync() override {
+    // Ensure new files referred to by the manifest are in the filesystem.
+    //
+    // This needs to happen before the manifest file is flushed to disk, to
+    // avoid crashing in a state where the manifest refers to files that are not
+    // yet on disk.
+    Status status = SyncDirIfManifest();
+    if (!status.ok()) {
+      return status;
+    }
+
+    status = FlushBuffer();
+    if (!status.ok()) {
+      return status;
+    }
+
+    return SyncFd(fd_, filename_);
+  }
+
+ private:
+  Status FlushBuffer() {
+    Status status = WriteUnbuffered(buf_.data(), pos_);
+    pos_ = 0;
+    return status;
+  }
+
+  Status WriteUnbuffered(const char* data, size_t size) {
+    while (size > 0) {
+      int64_t write_result = write(fd_, data, size);
+      if (write_result < 0) {
+        if (LastError() == EINTR) {
+          continue;  // Retry
+        }
+        return PosixError(filename_, LastError());
+      }
+      data += write_result;
+      size -= size_t(write_result);
+    }
+    return Status::OK();
+  }
+
+  Status SyncDirIfManifest() {
+    Status status;
+    if (!is_manifest_) {
+      return status;
+    }
+
+    int32_t fd = open(dirname_.c_str(), O_RDONLY | kOpenBaseFlags);
+    if (fd < 0) {
+      status = PosixError(dirname_, LastError());
+    } else {
+      status = SyncFd(fd, dirname_);
+      close(fd);
+    }
+    return status;
+  }
+
+  // Ensures that all the caches associated with the given file descriptor's
+  // data are flushed all the way to durable media, and can withstand power
+  // failures.
+  //
+  // The path argument is only used to populate the description string in the
+  // returned Status if an error occurs.
+  static Status SyncFd(int32_t fd, const std::string& fd_path) {
+    // On macOS and iOS, fsync() doesn't guarantee durability past power
+    // failures. fcntl(F_FULLFSYNC) is required for that purpose. Some
+    // filesystems don't support fcntl(F_FULLFSYNC), and require a fallback to
+    // fsync().
+    if (fcntl(fd, F_FULLFSYNC) == 0) {
+      return Status::OK();
+    }
+
+    bool sync_success = fsync(fd) == 0;
+
+    if (sync_success) {
+      return Status::OK();
+    }
+    return PosixError(fd_path, LastError());
+  }
+
+  // Returns the directory name in a path pointing to a file.
+  //
+  // Returns "." if the path does not contain any directory separator.
+  static std::string Dirname(const std::string& filename) {
+    std::optional<size_t> separator_pos = filename.rfind('/');
+    if (!separator_pos) {
+      return ".";
+    }
+    return filename.substr(0, *separator_pos);
+  }
+
+  // Extracts the file name from a path pointing to a file.
+  //
+  // The returned Slice points to |filename|'s data buffer, so it is only valid
+  // while |filename| is alive and unchanged.
+  static Slice Basename(const std::string& filename) {
+    std::optional<size_t> separator_pos = filename.rfind('/');
+    if (!separator_pos) {
+      return filename;
+    }
+    return std::string_view{filename}.substr(*separator_pos + 1);
+  }
+
+  // True if the given file is a manifest file.
+  static bool IsManifest(const std::string& filename) {
+    return Basename(filename).starts_with("MANIFEST");
+  }
+
+  // buf_[0, pos_ - 1] contains data to be written to fd_.
+  std::array<char, size_t(kWritableFileBufferSize)> buf_{};
+  size_t pos_ = 0;
+  int32_t fd_ = 0;
+
+  const bool is_manifest_;  // True if the file's name starts with MANIFEST.
+  const std::string filename_;
+  const std::string dirname_;  // The directory of filename_.
+};
+
+int32_t LockOrUnlock(int32_t fd, bool lock) {
+  FileLockInfo file_lock_info;  // l_start and l_len of 0: the entire file.
+  file_lock_info.l_type = lock ? F_WRLCK : F_UNLCK;
+  return fcntl(fd, F_SETLK, &file_lock_info);
+}
+
+// Instances are thread-safe because they are immutable.
+class PosixFileLock : public FileLock {
+ public:
+  PosixFileLock(int32_t fd, std::string filename)
+      : fd_(fd), filename_(std::move(filename)) {}
+
+  int32_t fd() const { return fd_; }
+  const std::string& filename() const { return filename_; }
+
+ private:
+  const int32_t fd_;
+  const std::string filename_;
+};
+
+// Tracks the files locked by PosixEnv::LockFile().
+//
+// We maintain a separate set instead of relying on fcntl(F_SETLK) because
+// fcntl(F_SETLK) does not provide any protection against multiple uses from the
+// same process.
+//
+// Instances are thread-safe because all member data is guarded by a mutex.
+class PosixLockTable {
+ public:
+  bool Insert(const std::string& fname) {
+    mu_.Lock();
+    bool succeeded = locked_files_.insert(fname).second;
+    mu_.Unlock();
+    return succeeded;
+  }
+  void Remove(const std::string& fname) {
+    mu_.Lock();
+    locked_files_.erase(fname);
+    mu_.Unlock();
+  }
+
+ private:
+  Mutex mu_;
+  std::flat_set<std::string> locked_files_;
+};
+
+// Writes a line for each entry: the time, the thread and the message.
+class PosixLogger final : public Logger {
+ public:
+  // Takes ownership of |fd|, which has to be open for writing.
+  PosixLogger(int32_t fd) : fd_(fd) {}
+  ~PosixLogger() override { close(fd_); }
+
+  void Write(std::string_view message) override {
+    TimeOfDay now;
+    gettimeofday(&now, nullptr);
+    CalendarTime t;
+    localtime_r(&now.tv_sec, &t);
+    std::string line = std::format(
+        "{:04}/{:02}/{:02}-{:02}:{:02}:{:02}.{:06} {} {}", t.tm_year + 1900,
+        t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, now.tv_usec,
+        reinterpret_cast<size_t>(pthread_self()), message);
+    if (!line.ends_with('\n')) line.push_back('\n');
+    // One write, so that the lines of two threads do not mix.
+    write(fd_, line.data(), line.size());
+  }
+
+ private:
+  const int32_t fd_;
+};
+
+class PosixEnv : public Env {
+ public:
+  PosixEnv();
+  Status NewSequentialFile(const std::string& filename,
+                           SequentialFile** result) override {
+    int32_t fd = open(filename.c_str(), O_RDONLY | kOpenBaseFlags);
+    if (fd < 0) {
+      *result = nullptr;
+      return PosixError(filename, LastError());
+    }
+
+    *result = New<PosixSequentialFile>(filename, fd);
+    return Status::OK();
+  }
+
+  Status NewRandomAccessFile(const std::string& filename,
+                             RandomAccessFile** result) override {
+    *result = nullptr;
+    int32_t fd = open(filename.c_str(), O_RDONLY | kOpenBaseFlags);
+    if (fd < 0) {
+      return PosixError(filename, LastError());
+    }
+
+    if (!mmap_limiter_.Acquire()) {
+      *result = New<PosixRandomAccessFile>(filename, fd, &fd_limiter_);
+      return Status::OK();
+    }
+
+    uint64_t file_size = 0;
+    Status status = GetFileSize(filename, &file_size);
+    if (status.ok()) {
+      void* mmap_base =
+          mmap(/*addr=*/nullptr, file_size, PROT_READ, MAP_SHARED, fd, 0);
+      if (mmap_base != reinterpret_cast<void*>(~size_t(0))) {
+        *result = New<PosixMmapReadableFile>(filename,
+                                            reinterpret_cast<char*>(mmap_base),
+                                            file_size, &mmap_limiter_);
+      } else {
+        status = PosixError(filename, LastError());
+      }
+    }
+    close(fd);
+    if (!status.ok()) {
+      mmap_limiter_.Release();
+    }
+    return status;
+  }
+
+  Status NewWritableFile(const std::string& filename,
+                         WritableFile** result) override {
+    int32_t fd = open(filename.c_str(),
+                    O_TRUNC | O_WRONLY | O_CREAT | kOpenBaseFlags, kFileMode);
+    if (fd < 0) {
+      *result = nullptr;
+      return PosixError(filename, LastError());
+    }
+
+    *result = New<PosixWritableFile>(filename, fd);
+    return Status::OK();
+  }
+
+  Status NewAppendableFile(const std::string& filename,
+                           WritableFile** result) override {
+    int32_t fd = open(filename.c_str(),
+                    O_APPEND | O_WRONLY | O_CREAT | kOpenBaseFlags, kFileMode);
+    if (fd < 0) {
+      *result = nullptr;
+      return PosixError(filename, LastError());
+    }
+
+    *result = New<PosixWritableFile>(filename, fd);
+    return Status::OK();
+  }
+
+  bool FileExists(const std::string& filename) override {
+    return access(filename.c_str(), F_OK) == 0;
+  }
+
+  Status GetChildren(const std::string& directory_path,
+                     std::vector<std::string>* result) override {
+    result->clear();
+    void* dir = opendir(directory_path.c_str());
+    if (dir == nullptr) {
+      return PosixError(directory_path, LastError());
+    }
+    while (true) {
+      const DirectoryEntry* entry = readdir(dir);
+      if (entry == nullptr) break;
+      result->push_back(
+          std::string{entry->d_name.data(), size_t(entry->d_namlen)});
+    }
+    closedir(dir);
+    return Status::OK();
+  }
+
+  Status RemoveFile(const std::string& filename) override {
+    if (unlink(filename.c_str()) != 0) {
+      return PosixError(filename, LastError());
+    }
+    return Status::OK();
+  }
+
+  Status CreateDir(const std::string& dirname) override {
+    if (mkdir(dirname.c_str(), kDirMode) != 0) {
+      return PosixError(dirname, LastError());
+    }
+    return Status::OK();
+  }
+
+  Status RemoveDir(const std::string& dirname) override {
+    if (rmdir(dirname.c_str()) != 0) {
+      return PosixError(dirname, LastError());
+    }
+    return Status::OK();
+  }
+
+  Status GetFileSize(const std::string& filename, uint64_t* size) override {
+    FileStat file_stat;
+    if (stat(filename.c_str(), &file_stat) != 0) {
+      *size = 0;
+      return PosixError(filename, LastError());
+    }
+    *size = uint64_t(file_stat.st_size);
+    return Status::OK();
+  }
+
+  Status RenameFile(const std::string& from, const std::string& to) override {
+    if (rename(from.c_str(), to.c_str()) != 0) {
+      return PosixError(from, LastError());
+    }
+    return Status::OK();
+  }
+
+  Status LockFile(const std::string& filename, FileLock** lock) override {
+    *lock = nullptr;
+
+    int32_t fd =
+        open(filename.c_str(), O_RDWR | O_CREAT | kOpenBaseFlags, kFileMode);
+    if (fd < 0) {
+      return PosixError(filename, LastError());
+    }
+
+    if (!locks_.Insert(filename)) {
+      close(fd);
+      return Status::IOError("lock " + filename, "already held by process");
+    }
+
+    if (LockOrUnlock(fd, true) == -1) {
+      int32_t lock_error = LastError();
+      close(fd);
+      locks_.Remove(filename);
+      return PosixError("lock " + filename, lock_error);
+    }
+
+    *lock = New<PosixFileLock>(fd, filename);
+    return Status::OK();
+  }
+
+  Status UnlockFile(FileLock* lock) override {
+    PosixFileLock* posix_file_lock = static_cast<PosixFileLock*>(lock);
+    if (LockOrUnlock(posix_file_lock->fd(), false) == -1) {
+      return PosixError("unlock " + posix_file_lock->filename(), LastError());
+    }
+    locks_.Remove(posix_file_lock->filename());
+    close(posix_file_lock->fd());
+    Delete(posix_file_lock);
+    return Status::OK();
+  }
+
+  void Schedule(Env::Work background_work_function,
+                void* background_work_arg) override;
+
+  void StartThread(Env::Work thread_main,
+                   void* thread_main_arg) override {
+    std::thread{[thread_main, thread_main_arg] {
+      thread_main(thread_main_arg);
+    }}.detach();
+  }
+
+  Status GetTestDirectory(std::string* result) override {
+    const char* env = getenv(c"TEST_TMPDIR");
+    if (env != nullptr && env[0] != '\0') {
+      *result = std::string_view{env};
+    } else {
+      *result = std::format("/tmp/leveldbtest-{}", geteuid());
+    }
+
+    // The CreateDir status is ignored because the directory may already exist.
+    CreateDir(*result);
+
+    return Status::OK();
+  }
+
+  Status NewLogger(const std::string& filename, Logger** result) override {
+    int32_t fd = open(filename.c_str(),
+                    O_APPEND | O_WRONLY | O_CREAT | kOpenBaseFlags, kFileMode);
+    if (fd < 0) {
+      *result = nullptr;
+      return PosixError(filename, LastError());
+    }
+
+    *result = New<PosixLogger>(fd);
+    return Status::OK();
+  }
+
+  uint64_t NowMicros() override {
+    static constexpr uint64_t kUsecondsPerSecond = 1000000;
+    TimeOfDay tv;
+    gettimeofday(&tv, nullptr);
+    return uint64_t(tv.tv_sec) * kUsecondsPerSecond + uint64_t(tv.tv_usec);
+  }
+
+  void SleepForMicroseconds(int32_t micros) override {
+    usleep(uint32_t(micros));
+  }
+
+ private:
+  void BackgroundThreadMain();
+
+  // Stores the work item data in a Schedule() call.
+  //
+  // Instances are constructed on the thread calling Schedule() and used on the
+  // background thread.
+  //
+  // This structure is thread-safe because it is immutable.
+  struct BackgroundWorkItem {
+    BackgroundWorkItem(Env::Work function, void* arg)
+        : function(function), arg(arg) {}
+
+    const Env::Work function;
+    void* const arg;
+  };
+
+  Mutex background_work_mutex_;
+  CondVar background_work_cv_;
+  bool started_background_thread_ = false;
+
+  std::queue<BackgroundWorkItem> background_work_queue_;
+
+  PosixLockTable locks_;  // Thread-safe.
+  Limiter mmap_limiter_;  // Thread-safe.
+  Limiter fd_limiter_;    // Thread-safe.
+};
+
+// Return the maximum number of concurrent mmaps.
+int32_t MaxMmaps() { return g_mmap_limit; }
+
+// Return the maximum number of read-only files to keep open.
+int32_t MaxOpenFiles() {
+  if (g_open_read_only_file_limit >= 0) {
+    return g_open_read_only_file_limit;
+  }
+  ResourceLimit rlim;
+  if (getrlimit(RLIMIT_NOFILE, &rlim) != 0) {
+    // getrlimit failed, fallback to hard-coded default.
+    g_open_read_only_file_limit = 50;
+  } else if (rlim.rlim_cur == RLIM_INFINITY) {
+    g_open_read_only_file_limit = std::numeric_limits<int32_t>::max();
+  } else {
+    // Allow use of 20% of available file descriptors for read-only files.
+    g_open_read_only_file_limit = int32_t(rlim.rlim_cur / 5);
+  }
+  return g_open_read_only_file_limit;
+}
+
+PosixEnv::PosixEnv()
+    : background_work_cv_(&background_work_mutex_),
+      started_background_thread_(false),
+      mmap_limiter_(MaxMmaps()),
+      fd_limiter_(MaxOpenFiles()) {}
+
+void PosixEnv::Schedule(
+    Env::Work background_work_function,
+    void* background_work_arg) {
+  background_work_mutex_.Lock();
+
+  // Start the background thread, if we haven't done so already.
+  if (!started_background_thread_) {
+    started_background_thread_ = true;
+    std::thread{[this] { BackgroundThreadMain(); }}.detach();
+  }
+
+  // If the queue is empty, the background thread may be waiting for work.
+  if (background_work_queue_.empty()) {
+    background_work_cv_.Signal();
+  }
+
+  background_work_queue_.emplace(background_work_function, background_work_arg);
+  background_work_mutex_.Unlock();
+}
+
+void PosixEnv::BackgroundThreadMain() {
+  while (true) {
+    background_work_mutex_.Lock();
+
+    // Wait until there is work to be done.
+    while (background_work_queue_.empty()) {
+      background_work_cv_.Wait();
+    }
+
+    std::assert(!background_work_queue_.empty());
+    auto background_work_function = background_work_queue_.front().function;
+    void* background_work_arg = background_work_queue_.front().arg;
+    background_work_queue_.pop();
+
+    background_work_mutex_.Unlock();
+    background_work_function(background_work_arg);
+  }
+}
+
+// Whether Env::Default() has made its Env, which reads the two limits.
+constinit std::atomic<bool> g_env_initialized{};
+
+void EnvPosixTestHelper::SetReadOnlyFDLimit(int32_t limit) {
+  std::assert(!g_env_initialized.load(std::memory_order_relaxed));
+  g_open_read_only_file_limit = limit;
+}
+
+void EnvPosixTestHelper::SetReadOnlyMMapLimit(int32_t limit) {
+  std::assert(!g_env_initialized.load(std::memory_order_relaxed));
+  g_mmap_limit = limit;
+}
+
+PosixEnv* NewPosixEnv() {
+  g_env_initialized.store(true, std::memory_order_relaxed);
+  return New<PosixEnv>();
+}
+
+// The Env is never destroyed: its background thread goes on until the
+// program ends.
+Env* Env::Default() {
+  static PosixEnv* const env = NewPosixEnv();
+  return env;
+}

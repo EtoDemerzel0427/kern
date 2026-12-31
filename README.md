@@ -42,6 +42,8 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 
 `ports/box2d/` 是用 Kern 改写的 Box2D 2.4.2，模拟的结果和 C++ 版逐位相同，见 [ports/box2d/README.md](ports/box2d/README.md)。
 
+`ports/leveldb/` 是用 Kern 改写的 LevelDB，和 C++ 版写出的数据库文件逐字节相同，见 [ports/leveldb/README.md](ports/leveldb/README.md)。
+
 ## 用法
 
 ```bash

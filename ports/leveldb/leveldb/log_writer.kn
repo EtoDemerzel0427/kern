@@ -1,0 +1,132 @@
+// LevelDB in Kern: db/log_writer.h and db/log_writer.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb.crc32c;
+namespace crc32c = leveldb::crc32c;
+
+export class LogWriter {
+ public:
+  // Create a writer that will append data to "*dest".
+  // "*dest" must be initially empty.
+  // "*dest" must remain live while this Writer is in use.
+  LogWriter(WritableFile* dest);
+
+  // Create a writer that will append data to "*dest".
+  // "*dest" must have initial length "dest_length".
+  // "*dest" must remain live while this Writer is in use.
+  LogWriter(WritableFile* dest, uint64_t dest_length);
+
+  LogWriter(const LogWriter&) = delete;
+  LogWriter& operator=(const LogWriter&) = delete;
+
+
+  Status AddRecord(const Slice& slice);
+
+ private:
+  Status EmitPhysicalRecord(RecordType type, const char* ptr, size_t length);
+
+  WritableFile* dest_ = nullptr;
+  int32_t block_offset_ = 0;  // Current offset in block
+
+  // crc32c values for all supported record types.  These are
+  // pre-computed to reduce the overhead of computing the crc of the
+  // record type stored in the header.
+  std::array<uint32_t, size_t(kMaxRecordType + 1)> type_crc_{};
+};
+
+void InitTypeCrc(uint32_t* type_crc) {
+  for (int32_t i = 0; i <= kMaxRecordType; i++) {
+    char t = static_cast<char>(i);
+    type_crc[i] = crc32c::Value(&t, 1);
+  }
+}
+
+LogWriter::LogWriter(WritableFile* dest) : dest_(dest), block_offset_(0) {
+  InitTypeCrc(type_crc_.data());
+}
+
+LogWriter::LogWriter(WritableFile* dest, uint64_t dest_length)
+    : dest_(dest),
+      block_offset_(int32_t(dest_length % uint64_t(kLogBlockSize))) {
+  InitTypeCrc(type_crc_.data());
+}
+
+Status LogWriter::AddRecord(const Slice& slice) {
+  const char* ptr = slice.data();
+  size_t left = slice.size();
+
+  // Fragment the record if necessary and emit it.  Note that if slice
+  // is empty, we still want to iterate once to emit a single
+  // zero-length record
+  Status s;
+  bool begin = true;
+  do {
+    const int32_t leftover = kLogBlockSize - block_offset_;
+    std::assert(leftover >= 0);
+    if (leftover < kHeaderSize) {
+      // Switch to a new block
+      if (leftover > 0) {
+        // Fill the trailer (literal below relies on kHeaderSize being 7)
+        static_assert(kHeaderSize == 7, "");
+        dest_->Append(Slice(c"\x00\x00\x00\x00\x00\x00", size_t(leftover)));
+      }
+      block_offset_ = 0;
+    }
+
+    // Invariant: we never leave < kHeaderSize bytes in a block.
+    std::assert(kLogBlockSize - block_offset_ - kHeaderSize >= 0);
+
+    const size_t avail = size_t(kLogBlockSize - block_offset_ - kHeaderSize);
+    const size_t fragment_length = (left < avail) ? left : avail;
+
+    RecordType type = RecordType::kZeroType;
+    const bool end = (left == fragment_length);
+    if (begin && end) {
+      type = RecordType::kFullType;
+    } else if (begin) {
+      type = RecordType::kFirstType;
+    } else if (end) {
+      type = RecordType::kLastType;
+    } else {
+      type = RecordType::kMiddleType;
+    }
+
+    s = EmitPhysicalRecord(type, ptr, fragment_length);
+    ptr += fragment_length;
+    left -= fragment_length;
+    begin = false;
+  } while (s.ok() && left > 0);
+  return s;
+}
+
+Status LogWriter::EmitPhysicalRecord(RecordType t, const char* ptr,
+                                  size_t length) {
+  std::assert(length <= 0xffff);  // Must fit in two bytes
+  std::assert(size_t(block_offset_ + kHeaderSize) + length <=
+              size_t(kLogBlockSize));
+
+  // Format the header
+  std::array<char, size_t(kHeaderSize)> buf{};
+  buf[4] = static_cast<char>(length & 0xff);
+  buf[5] = static_cast<char>(length >> 8);
+  buf[6] = char(std::to_underlying(t));
+
+  // Compute the crc of the record type and the payload.
+  uint32_t crc = crc32c::Extend(type_crc_[std::to_underlying(t)], ptr, length);
+  crc = crc32c::Mask(crc);  // Adjust for storage
+  EncodeFixed32(buf.data(), crc);
+
+  // Write the header and the payload
+  Status s = dest_->Append(Slice(buf.data(), size_t(kHeaderSize)));
+  if (s.ok()) {
+    s = dest_->Append(Slice(ptr, length));
+    if (s.ok()) {
+      s = dest_->Flush();
+    }
+  }
+  block_offset_ += int32_t(size_t(kHeaderSize) + length);
+  return s;
+}

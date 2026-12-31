@@ -1,0 +1,34 @@
+// LevelDB in Kern: util/status_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::Status;
+
+void Status_MoveConstructor() {
+  {
+    Status ok = Status::OK();
+    Status ok2 = std::move(ok);
+
+    std::assert(ok2.ok());
+  }
+
+  {
+    Status status = Status::NotFound("custom NotFound status message");
+    Status status2 = std::move(status);
+
+    std::assert(status2.IsNotFound());
+    AssertEqual("NotFound: custom NotFound status message", status2.ToString());
+  }
+
+  {
+    Status self_moved = Status::IOError("custom IOError status message");
+
+    // Needed to bypass compiler warning about explicit move-assignment.
+    Status& self_moved_reference = self_moved;
+    self_moved_reference = std::move(self_moved);
+  }
+}

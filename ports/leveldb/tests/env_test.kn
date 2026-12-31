@@ -1,0 +1,266 @@
+// LevelDB in Kern: util/env_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::CondVar;
+using leveldb::Delete;
+using leveldb::Env;
+using leveldb::Mutex;
+using leveldb::MutexLock;
+using leveldb::Random;
+using leveldb::RandomAccessFile;
+using leveldb::ReadFileToString;
+using leveldb::SequentialFile;
+using leveldb::Slice;
+using leveldb::Status;
+using leveldb::WritableFile;
+
+class EnvTest : public Test {
+ public:
+  EnvTest() : env_(Env::Default()) {}
+
+  Env* env_ = nullptr;
+};
+
+class EnvTest_ReadWrite : public EnvTest {
+ public:
+  void Run() {
+    Random rnd{uint32_t(0)};
+
+    // Get file to use for testing.
+    std::string test_dir;
+    AssertOk(env_->GetTestDirectory(&test_dir));
+    std::string test_file_name = test_dir + "/open_on_read.txt";
+    WritableFile* writable_file = nullptr;
+    AssertOk(env_->NewWritableFile(test_file_name, &writable_file));
+
+    // Fill a file with data generated via a sequence of randomly sized writes.
+    static constexpr size_t kDataSize = 10 * 1048576;
+    std::string data;
+    while (data.size() < kDataSize) {
+      int32_t len = int32_t(
+          rnd.Skewed(18));  // Up to 2^18 - 1, but typically much smaller
+      std::string r;
+      test_RandomString(&rnd, len, &r);
+      AssertOk(writable_file->Append(r));
+      data += r;
+      if (rnd.OneIn(10)) {
+        AssertOk(writable_file->Flush());
+      }
+    }
+    AssertOk(writable_file->Sync());
+    AssertOk(writable_file->Close());
+    Delete(writable_file);
+
+    // Read all data using a sequence of randomly sized reads.
+    SequentialFile* sequential_file = nullptr;
+    AssertOk(env_->NewSequentialFile(test_file_name, &sequential_file));
+    std::string read_result;
+    std::string scratch;
+    while (read_result.size() < data.size()) {
+      size_t len =
+          std::min<size_t>(rnd.Skewed(18), data.size() - read_result.size());
+      scratch.resize(
+          std::max<size_t>(len, 1));  // at least 1 so &scratch[0] is legal
+      Slice read;
+      AssertOk(sequential_file->Read(len, &read, &scratch[0]));
+      if (len > 0) {
+        std::assert(read.size() > 0);
+      }
+      std::assert(read.size() <= len);
+      read_result.append(std::string_view{read.data(), read.size()});
+    }
+    AssertEqual(read_result, data);
+    Delete(sequential_file);
+  }
+};
+
+class EnvTest_RunImmediately : public EnvTest {
+ public:
+  void Run() {
+    struct RunState {
+      Mutex mu;
+      CondVar cvar{&mu};
+      bool called = false;
+
+      static void Run(void* arg) {
+        RunState* state = reinterpret_cast<RunState*>(arg);
+        MutexLock l{&state->mu};
+        AssertEqual(state->called, false);
+        state->called = true;
+        state->cvar.Signal();
+      }
+    };
+
+    RunState state;
+    env_->Schedule(&RunState::Run, &state);
+
+    MutexLock l{&state.mu};
+    while (!state.called) {
+      state.cvar.Wait();
+    }
+  }
+};
+
+class EnvTest_RunMany : public EnvTest {
+ public:
+  void Run() {
+    struct RunState {
+      Mutex mu;
+      CondVar cvar{&mu};
+      int32_t run_count = 0;
+    };
+
+    struct Callback {
+      RunState* const state_;  // Pointer to shared state.
+      bool run = false;
+
+      Callback(RunState* s) : state_(s) {}
+
+      static void Run(void* arg) {
+        Callback* callback = reinterpret_cast<Callback*>(arg);
+        RunState* state = callback->state_;
+
+        MutexLock l{&state->mu};
+        state->run_count++;
+        callback->run = true;
+        state->cvar.Signal();
+      }
+    };
+
+    RunState state;
+    Callback callback1{&state};
+    Callback callback2{&state};
+    Callback callback3{&state};
+    Callback callback4{&state};
+    env_->Schedule(&Callback::Run, &callback1);
+    env_->Schedule(&Callback::Run, &callback2);
+    env_->Schedule(&Callback::Run, &callback3);
+    env_->Schedule(&Callback::Run, &callback4);
+
+    MutexLock l{&state.mu};
+    while (state.run_count != 4) {
+      state.cvar.Wait();
+    }
+
+    std::assert(callback1.run);
+    std::assert(callback2.run);
+    std::assert(callback3.run);
+    std::assert(callback4.run);
+  }
+};
+
+struct State {
+  Mutex mu;
+  CondVar cvar{&mu};
+
+  int32_t val = 0;
+  int32_t num_running = 0;
+
+  State(int32_t val, int32_t num_running)
+      : val(val), num_running(num_running) {}
+};
+
+void ThreadBody(void* arg) {
+  State* s = reinterpret_cast<State*>(arg);
+  s->mu.Lock();
+  s->val += 1;
+  s->num_running -= 1;
+  s->cvar.Signal();
+  s->mu.Unlock();
+}
+
+class EnvTest_StartThread : public EnvTest {
+ public:
+  void Run() {
+    State state{0, 3};
+    for (int32_t i = 0; i < 3; i++) {
+      env_->StartThread(&ThreadBody, &state);
+    }
+
+    MutexLock l{&state.mu};
+    while (state.num_running != 0) {
+      state.cvar.Wait();
+    }
+    AssertEqual(state.val, 3);
+  }
+};
+
+class EnvTest_TestOpenNonExistentFile : public EnvTest {
+ public:
+  void Run() {
+    // Write some test data to a single file that will be opened |n| times.
+    std::string test_dir;
+    AssertOk(env_->GetTestDirectory(&test_dir));
+
+    std::string non_existent_file = test_dir + "/non_existent_file";
+    std::assert(!env_->FileExists(non_existent_file));
+
+    RandomAccessFile* random_access_file = nullptr;
+    Status status =
+        env_->NewRandomAccessFile(non_existent_file, &random_access_file);
+    std::assert(status.IsNotFound());
+
+    SequentialFile* sequential_file = nullptr;
+    status = env_->NewSequentialFile(non_existent_file, &sequential_file);
+    std::assert(status.IsNotFound());
+  }
+};
+
+class EnvTest_ReopenWritableFile : public EnvTest {
+ public:
+  void Run() {
+    std::string test_dir;
+    AssertOk(env_->GetTestDirectory(&test_dir));
+    std::string test_file_name = test_dir + "/reopen_writable_file.txt";
+    env_->RemoveFile(test_file_name);
+
+    WritableFile* writable_file = nullptr;
+    AssertOk(env_->NewWritableFile(test_file_name, &writable_file));
+    std::string data{"hello world!"};
+    AssertOk(writable_file->Append(data));
+    AssertOk(writable_file->Close());
+    Delete(writable_file);
+
+    AssertOk(env_->NewWritableFile(test_file_name, &writable_file));
+    data = "42";
+    AssertOk(writable_file->Append(data));
+    AssertOk(writable_file->Close());
+    Delete(writable_file);
+
+    AssertOk(ReadFileToString(env_, test_file_name, &data));
+    AssertEqual(std::string("42"), data);
+    env_->RemoveFile(test_file_name);
+  }
+};
+
+class EnvTest_ReopenAppendableFile : public EnvTest {
+ public:
+  void Run() {
+    std::string test_dir;
+    AssertOk(env_->GetTestDirectory(&test_dir));
+    std::string test_file_name = test_dir + "/reopen_appendable_file.txt";
+    env_->RemoveFile(test_file_name);
+
+    WritableFile* appendable_file = nullptr;
+    AssertOk(env_->NewAppendableFile(test_file_name, &appendable_file));
+    std::string data{"hello world!"};
+    AssertOk(appendable_file->Append(data));
+    AssertOk(appendable_file->Close());
+    Delete(appendable_file);
+
+    AssertOk(env_->NewAppendableFile(test_file_name, &appendable_file));
+    data = "42";
+    AssertOk(appendable_file->Append(data));
+    AssertOk(appendable_file->Close());
+    Delete(appendable_file);
+
+    AssertOk(ReadFileToString(env_, test_file_name, &data));
+    AssertEqual(std::string("hello world!42"), data);
+    env_->RemoveFile(test_file_name);
+  }
+};

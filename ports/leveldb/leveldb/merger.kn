@@ -1,0 +1,191 @@
+// LevelDB in Kern: table/merger.h and table/merger.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+
+// Return an iterator that provided the union of the data in
+// children[0,n-1].  Takes ownership of the child iterators and
+// will delete them when the result iterator is deleted.
+//
+// The result does no duplicate suppression.  I.e., if a particular
+// key is present in K child iterators, it will be yielded K times.
+//
+// REQUIRES: n >= 0
+export Iterator* NewMergingIterator(const Comparator* comparator,
+                                    Iterator** children, int32_t n);
+
+class MergingIterator : public Iterator {
+ public:
+  MergingIterator(const Comparator* comparator, Iterator** children, int32_t n)
+      : comparator_(comparator),
+        children_(size_t(n)),
+        n_(n),
+        current_(nullptr),
+        direction_(Direction::kForward) {
+    for (int32_t i = 0; i < n; i++) {
+      children_[size_t(i)].Set(children[i]);
+    }
+  }
+
+  bool Valid() const override { return (current_ != nullptr); }
+
+  void SeekToFirst() override {
+    for (int32_t i = 0; i < n_; i++) {
+      children_[size_t(i)].SeekToFirst();
+    }
+    FindSmallest();
+    direction_ = Direction::kForward;
+  }
+
+  void SeekToLast() override {
+    for (int32_t i = 0; i < n_; i++) {
+      children_[size_t(i)].SeekToLast();
+    }
+    FindLargest();
+    direction_ = Direction::kReverse;
+  }
+
+  void Seek(const Slice& target) override {
+    for (int32_t i = 0; i < n_; i++) {
+      children_[size_t(i)].Seek(target);
+    }
+    FindSmallest();
+    direction_ = Direction::kForward;
+  }
+
+  void Next() override {
+    std::assert(Valid());
+
+    // Ensure that all children are positioned after key().
+    // If we are moving in the forward direction, it is already
+    // true for all of the non-current_ children since current_ is
+    // the smallest child and key() == current_->key().  Otherwise,
+    // we explicitly position the non-current_ children.
+    if (direction_ != Direction::kForward) {
+      for (int32_t i = 0; i < n_; i++) {
+        IteratorWrapper* child = &children_[size_t(i)];
+        if (child != current_) {
+          child->Seek(key());
+          if (child->Valid() &&
+              comparator_->Compare(key(), child->key()) == 0) {
+            child->Next();
+          }
+        }
+      }
+      direction_ = Direction::kForward;
+    }
+
+    current_->Next();
+    FindSmallest();
+  }
+
+  void Prev() override {
+    std::assert(Valid());
+
+    // Ensure that all children are positioned before key().
+    // If we are moving in the reverse direction, it is already
+    // true for all of the non-current_ children since current_ is
+    // the largest child and key() == current_->key().  Otherwise,
+    // we explicitly position the non-current_ children.
+    if (direction_ != Direction::kReverse) {
+      for (int32_t i = 0; i < n_; i++) {
+        IteratorWrapper* child = &children_[size_t(i)];
+        if (child != current_) {
+          child->Seek(key());
+          if (child->Valid()) {
+            // Child is at first entry >= key().  Step back one to be < key()
+            child->Prev();
+          } else {
+            // Child has no entries >= key().  Position at last entry.
+            child->SeekToLast();
+          }
+        }
+      }
+      direction_ = Direction::kReverse;
+    }
+
+    current_->Prev();
+    FindLargest();
+  }
+
+  Slice key() const override {
+    std::assert(Valid());
+    return current_->key();
+  }
+
+  Slice value() const override {
+    std::assert(Valid());
+    return current_->value();
+  }
+
+  Status status() const override {
+    Status status;
+    for (int32_t i = 0; i < n_; i++) {
+      status = children_[size_t(i)].status();
+      if (!status.ok()) {
+        break;
+      }
+    }
+    return status;
+  }
+
+ private:
+  // Which direction is the iterator moving?
+  enum class Direction { kForward, kReverse };
+
+  void FindSmallest();
+  void FindLargest();
+
+  // We might want to use a heap in case there are lots of children.
+  // For now we use a simple array since we expect a very small number
+  // of children in leveldb.
+  const Comparator* comparator_ = nullptr;
+  std::vector<IteratorWrapper> children_;
+  int32_t n_ = 0;
+  IteratorWrapper* current_ = nullptr;
+  Direction direction_ = Direction::kForward;
+};
+
+void MergingIterator::FindSmallest() {
+  IteratorWrapper* smallest = nullptr;
+  for (int32_t i = 0; i < n_; i++) {
+    IteratorWrapper* child = &children_[size_t(i)];
+    if (child->Valid()) {
+      if (smallest == nullptr) {
+        smallest = child;
+      } else if (comparator_->Compare(child->key(), smallest->key()) < 0) {
+        smallest = child;
+      }
+    }
+  }
+  current_ = smallest;
+}
+
+void MergingIterator::FindLargest() {
+  IteratorWrapper* largest = nullptr;
+  for (int32_t i = n_ - 1; i >= 0; i--) {
+    IteratorWrapper* child = &children_[size_t(i)];
+    if (child->Valid()) {
+      if (largest == nullptr) {
+        largest = child;
+      } else if (comparator_->Compare(child->key(), largest->key()) > 0) {
+        largest = child;
+      }
+    }
+  }
+  current_ = largest;
+}
+
+Iterator* NewMergingIterator(const Comparator* comparator, Iterator** children,
+                             int32_t n) {
+  std::assert(n >= 0);
+  if (n == 0) {
+    return NewEmptyIterator();
+  } else if (n == 1) {
+    return children[0];
+  } else {
+    return New<MergingIterator>(comparator, children, n);
+  }
+}

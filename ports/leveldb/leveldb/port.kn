@@ -1,0 +1,141 @@
+// LevelDB in Kern: port/port_stdcxx.h and util/mutexlock.h.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+
+/// Whether the checks that call a comparator run: they find mistakes in
+/// LevelDB itself, and each one costs as much as the work it checks. The
+/// other asserts are always on, as in every Kern program.
+export constexpr bool kCheckOrder = false;
+
+// Memory. LevelDB hands out pointers whose owner is said in a comment, so
+// this port has functions for C++'s new and delete, not std::unique_ptr.
+
+extern "C" void* malloc(size_t n);
+extern "C" void free(void* p);
+export extern "C" void* memcpy(void* to, const void* from, size_t n);
+export extern "C" int32_t memcmp(const void* a, const void* b, size_t n);
+
+/// C++'s new T(args...).
+export template <typename T, typename... Args>
+T* New(Args&&... args) {
+  return std::construct_at(std::allocate<T>(1), std::forward<Args>(args)...);
+}
+
+/// C++'s delete p; nothing for a null pointer.
+export template <typename T>
+void Delete(T* p) {
+  if (p != nullptr) std::default_delete<T>{}(p);
+}
+
+/// C++'s new char[n] and delete[]. std::deallocate has to be told the size,
+/// which most owners of a buffer here do not know.
+export char* NewChars(size_t n) {
+  void* p = malloc(n);
+  if (p == nullptr) std::panic(c"leveldb: out of memory");
+  return static_cast<char*>(p);
+}
+export void DeleteChars(const char* p) { free(const_cast<char*>(p)); }
+
+/// Characters that start out with no value, like a local char[N] in C++.
+export template <size_t N>
+union RawChars {
+  RawChars() {}
+
+  std::array<char, N> chars;
+
+  char* data() { return chars.data(); }
+  const char* data() const { return chars.data(); }
+};
+
+// Thinly wraps std::mutex.
+export class Mutex {
+ public:
+  Mutex() = default;
+
+  Mutex(const Mutex&) = delete;
+  Mutex& operator=(const Mutex&) = delete;
+
+  void Lock() { mu_.lock(); }
+  void Unlock() { mu_.unlock(); }
+  void AssertHeld() {}
+
+ private:
+  friend class CondVar;
+  std::mutex mu_;
+};
+
+// Thinly wraps std::condition_variable.
+export class CondVar {
+ public:
+  CondVar(Mutex* mu) : mu_(mu) { std::assert(mu != nullptr); }
+
+  CondVar(const CondVar&) = delete;
+  CondVar& operator=(const CondVar&) = delete;
+
+  void Wait() {
+    std::unique_lock<std::mutex> lock{mu_->mu_, std::adopt_lock};
+    cv_.wait(lock);
+    lock.release();
+  }
+  void Signal() { cv_.notify_one(); }
+  void SignalAll() { cv_.notify_all(); }
+
+ private:
+  std::condition_variable cv_;
+  Mutex* const mu_;
+};
+
+export bool Snappy_Compress(const char* input, size_t length,
+                            std::string* output) {
+  return false;
+}
+
+export bool Snappy_GetUncompressedLength(const char* input, size_t length,
+                                         size_t* result) {
+  return false;
+}
+
+export bool Snappy_Uncompress(const char* input, size_t length, char* output) {
+  return false;
+}
+
+export bool Zstd_Compress(int32_t level, const char* input, size_t length,
+                          std::string* output) {
+  return false;
+}
+
+export bool Zstd_GetUncompressedLength(const char* input, size_t length,
+                                       size_t* result) {
+  return false;
+}
+
+export bool Zstd_Uncompress(const char* input, size_t length, char* output) {
+  return false;
+}
+
+// Helper class that locks a mutex on construction and unlocks the mutex when
+// the destructor of the MutexLock object is invoked.
+//
+// Typical usage:
+//
+//   void MyClass::MyMethod() {
+//     MutexLock l(&mu_);       // mu_ is an instance variable
+//     ... some complex code, possibly with multiple return paths ...
+//   }
+
+export class MutexLock {
+ public:
+  MutexLock(Mutex* mu)  : mu_(mu) {
+    this->mu_->Lock();
+  }
+  ~MutexLock() { this->mu_->Unlock(); }
+
+  MutexLock(const MutexLock&) = delete;
+  MutexLock& operator=(const MutexLock&) = delete;
+
+ private:
+  Mutex* const mu_;
+};

@@ -1,0 +1,120 @@
+// LevelDB in Kern: util/env_posix_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::Delete;
+using leveldb::Env;
+using leveldb::FileLock;
+using leveldb::RandomAccessFile;
+using leveldb::SequentialFile;
+using leveldb::WritableFile;
+
+constexpr int32_t kReadOnlyFileLimit = 4;
+constexpr int32_t kMMapLimit = 4;
+
+class EnvPosixTest : public Test {
+ public:
+  /// Before the first use of Env::Default().
+  static void SetFileLimits(int32_t read_only_file_limit, int32_t mmap_limit) {
+    leveldb::EnvPosixTestHelper::SetReadOnlyFDLimit(read_only_file_limit);
+    leveldb::EnvPosixTestHelper::SetReadOnlyMMapLimit(mmap_limit);
+  }
+
+  Env* env_ = Env::Default();
+};
+
+export void SetFileLimits() {
+  EnvPosixTest::SetFileLimits(kReadOnlyFileLimit, kMMapLimit);
+}
+
+class EnvPosixTest_TestOpenOnRead : public EnvPosixTest {
+ public:
+  void Run() {
+    // Write some test data to a single file that will be opened |n| times.
+    std::string test_dir;
+    AssertOk(env_->GetTestDirectory(&test_dir));
+    std::string test_file = test_dir + "/open_on_read.txt";
+    const std::string file_data = "abcdefghijklmnopqrstuvwxyz";
+    AssertOk(leveldb::WriteStringToFile(env_, file_data, test_file));
+
+    // Open test file some number above the sum of the two limits to force
+    // open-on-read behavior of POSIX Env leveldb::RandomAccessFile.
+    constexpr size_t kNumFiles = size_t(kReadOnlyFileLimit + kMMapLimit + 5);
+    std::array<RandomAccessFile*, kNumFiles> files{};
+    for (RandomAccessFile*& file : files) {
+      AssertOk(env_->NewRandomAccessFile(test_file, &file));
+    }
+    char scratch = 'x';
+    leveldb::Slice read_result;
+    for (size_t i = 0; i < kNumFiles; i++) {
+      AssertOk(files[i]->Read(i, 1, &read_result, &scratch));
+      AssertEqual(file_data[i], read_result[0]);
+    }
+    for (RandomAccessFile* file : files) Delete(file);
+    AssertOk(env_->RemoveFile(test_file));
+  }
+};
+
+extern "C" int32_t fcntl(int32_t fd, int32_t command, ...);
+
+/// How many files are open that a program started by this one would not
+/// inherit. (C++ has six tests, one for each kind of file, that start the
+/// test program again to look which files are open in it.)
+int32_t CloseOnExecFiles() {
+  constexpr int32_t F_GETFD = 1;
+  constexpr int32_t FD_CLOEXEC = 1;
+  int32_t n = 0;
+  for (int32_t fd = 0; fd < 256; fd++) {
+    const int32_t flags = fcntl(fd, F_GETFD);
+    if (flags != -1 && (flags & FD_CLOEXEC) != 0) n++;
+  }
+  return n;
+}
+
+class EnvPosixTest_TestCloseOnExec : public EnvPosixTest {
+ public:
+  void Run() {
+    const std::string test_file = TempDir() + "close_on_exec.txt";
+    AssertOk(leveldb::WriteStringToFile(env_, "0123456789", test_file));
+    const int32_t before = CloseOnExecFiles();
+
+    SequentialFile* sequential = nullptr;
+    AssertOk(env_->NewSequentialFile(test_file, &sequential));
+    AssertEqual(CloseOnExecFiles(), before + 1);
+    Delete(sequential);
+
+    // The first ones are mapped and have no file open, the next ones keep
+    // it open, the last one opens it for each read.
+    std::array<RandomAccessFile*, size_t(kReadOnlyFileLimit + kMMapLimit + 1)>
+        random{};
+    for (RandomAccessFile*& file : random) {
+      AssertOk(env_->NewRandomAccessFile(test_file, &file));
+    }
+    AssertEqual(CloseOnExecFiles(), before + kReadOnlyFileLimit);
+    for (RandomAccessFile* file : random) Delete(file);
+
+    WritableFile* writable = nullptr;
+    AssertOk(env_->NewWritableFile(test_file, &writable));
+    AssertEqual(CloseOnExecFiles(), before + 1);
+    Delete(writable);
+    AssertOk(env_->NewAppendableFile(test_file, &writable));
+    AssertEqual(CloseOnExecFiles(), before + 1);
+    Delete(writable);
+
+    FileLock* lock = nullptr;
+    AssertOk(env_->LockFile(test_file, &lock));
+    AssertEqual(CloseOnExecFiles(), before + 1);
+    AssertOk(env_->UnlockFile(lock));
+
+    leveldb::Logger* logger = nullptr;
+    AssertOk(env_->NewLogger(test_file, &logger));
+    AssertEqual(CloseOnExecFiles(), before + 1);
+    Delete(logger);
+    AssertEqual(CloseOnExecFiles(), before);
+    AssertOk(env_->RemoveFile(test_file));
+  }
+};

@@ -1,0 +1,151 @@
+// LevelDB in Kern: util/testutil.h, util/testutil.cc and what the tests use
+// of googletest.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::Env;
+using leveldb::EnvWrapper;
+using leveldb::Random;
+using leveldb::Slice;
+using leveldb::Status;
+using leveldb::WritableFile;
+
+/// The base of the classes that hold what several tests share.
+class Test {};
+
+/// Whether a test of that name is to run.
+bool IsWanted(std::span<const std::string_view> filter,
+              std::string_view name) {
+  return filter.empty() ||
+         std::any_of(filter, [&](std::string_view text) {
+           return name.contains(text);
+         });
+}
+
+template <typename T>
+void RunTest(std::span<const std::string_view> filter, std::string_view name) {
+  if (!IsWanted(filter, name)) return;
+  {
+    T test;
+    test.Run();
+  }
+  std::println("{}", name);
+}
+
+using TestFunction = void (*)();
+
+void RunTest(std::span<const std::string_view> filter, std::string_view name,
+             TestFunction test) {
+  if (!IsWanted(filter, name)) return;
+  test();
+  std::println("{}", name);
+}
+
+[[noreturn]] void Fail(const std::string& what, std::source_location at) {
+  std::panic(what.c_str(), at);
+}
+
+/// Numbers are equal when their values are, whatever their types.
+template <typename A, typename B>
+void AssertEqual(const A& a, const B& b,
+                 std::source_location at = std::source_location::current()) {
+  bool equal = false;
+  if constexpr (std::integral<A> && std::integral<B>) {
+    equal = int64_t(a) == int64_t(b);
+  } else {
+    equal = a == b;
+  }
+  if (equal) return;
+  if constexpr (std::is_pointer_v<A>) {
+    Fail("not the same pointer", at);
+  } else if constexpr (std::formattable<A> && std::formattable<B>) {
+    Fail(std::format("{} is not {}", a, b), at);
+  } else {
+    Fail("not equal", at);
+  }
+}
+
+void AssertOk(const Status& s,
+              std::source_location at = std::source_location::current()) {
+  if (!s.ok()) Fail(s.ToString(), at);
+}
+
+/// Where tests make their files: $TEST_TMPDIR.
+std::string TempDir() {
+  std::string dir;
+  AssertOk(Env::Default()->GetTestDirectory(&dir));
+  return dir + "/";
+}
+
+/// Characters from ' ' to '~'.
+Slice test_RandomString(Random* rnd, int32_t len, std::string* dst) {
+  dst->resize(size_t(len));
+  for (char& c : *dst) c = char(uint32_t(' ') + rnd->Uniform(95));
+  return Slice(*dst);
+}
+
+std::string test_RandomKey(Random* rnd, int32_t len) {
+  // Make sure to generate a wide variety of characters so we
+  // test the boundary conditions for short-key optimizations.
+  static constexpr std::array<char, 10> kTestChars = {
+      '\0', '\x01', 'a', 'b', 'c', 'd', 'e', '\xfd', '\xfe', '\xff'};
+  std::string result;
+  for (int32_t i = 0; i < len; i++) {
+    result.push_back(kTestChars[rnd->Uniform(int32_t(kTestChars.size()))]);
+  }
+  return result;
+}
+
+Slice test_CompressibleString(Random* rnd, double compressed_fraction,
+                              size_t len, std::string* dst) {
+  int32_t raw = static_cast<int32_t>(double(len) * compressed_fraction);
+  if (raw < 1) raw = 1;
+  std::string raw_data;
+  test_RandomString(rnd, raw, &raw_data);
+
+  // Duplicate the random data until we have filled "len" bytes
+  dst->clear();
+  while (dst->size() < len) dst->append(raw_data);
+  dst->resize(len);
+  return Slice(*dst);
+}
+
+class test_ErrorEnv : public EnvWrapper {
+ public:
+  bool writable_file_error_ = false;
+  int32_t num_writable_file_errors_ = 0;
+
+  test_ErrorEnv() : EnvWrapper(leveldb::NewMemEnv(Env::Default())) {}
+  ~test_ErrorEnv() override { leveldb::Delete(target()); }
+
+  Status NewWritableFile(const std::string& fname,
+                         WritableFile** result) override {
+    if (writable_file_error_) {
+      ++num_writable_file_errors_;
+      *result = nullptr;
+      return Status::IOError(fname, "fake error");
+    }
+    return target()->NewWritableFile(fname, result);
+  }
+
+  Status NewAppendableFile(const std::string& fname,
+                           WritableFile** result) override {
+    if (writable_file_error_) {
+      ++num_writable_file_errors_;
+      *result = nullptr;
+      return Status::IOError(fname, "fake error");
+    }
+    return target()->NewAppendableFile(fname, result);
+  }
+};
+
+/// The number a text consists of.
+int32_t ParseInt(std::string_view text, int32_t base = 10) {
+  int32_t n = 0;
+  std::from_chars(text.data(), text.data() + text.size(), n, base);
+  return n;
+}

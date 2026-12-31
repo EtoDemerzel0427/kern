@@ -1,0 +1,132 @@
+// LevelDB in Kern: table/filter_block_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::DecodeFixed32;
+using leveldb::EscapeString;
+using leveldb::FilterBlockBuilder;
+using leveldb::FilterBlockReader;
+using leveldb::FilterPolicy;
+using leveldb::Hash;
+using leveldb::PutFixed32;
+using leveldb::Slice;
+
+// For testing: emit an array with one hash value per key
+class TestHashFilter : public FilterPolicy {
+ public:
+  const char* Name() const override { return c"TestHashFilter"; }
+
+  void CreateFilter(const Slice* keys, int32_t n,
+                    std::string* dst) const override {
+    for (int32_t i = 0; i < n; i++) {
+      uint32_t h = Hash(keys[i].data(), keys[i].size(), 1);
+      PutFixed32(dst, h);
+    }
+  }
+
+  bool KeyMayMatch(const Slice& key, const Slice& filter) const override {
+    uint32_t h = Hash(key.data(), key.size(), 1);
+    for (size_t i = 0; i + 4 <= filter.size(); i += 4) {
+      if (h == DecodeFixed32(filter.data() + i)) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+class FilterBlockTest : public Test {
+ public:
+  TestHashFilter policy_;
+};
+
+class FilterBlockTest_EmptyBuilder : public FilterBlockTest {
+ public:
+  void Run() {
+    FilterBlockBuilder builder{&policy_};
+    Slice block = builder.Finish();
+    AssertEqual("\\x00\\x00\\x00\\x00\\x0b", EscapeString(block));
+    FilterBlockReader reader{&policy_, block};
+    std::assert(reader.KeyMayMatch(0, "foo"));
+    std::assert(reader.KeyMayMatch(100000, "foo"));
+  }
+};
+
+class FilterBlockTest_SingleChunk : public FilterBlockTest {
+ public:
+  void Run() {
+    FilterBlockBuilder builder{&policy_};
+    builder.StartBlock(100);
+    builder.AddKey("foo");
+    builder.AddKey("bar");
+    builder.AddKey("box");
+    builder.StartBlock(200);
+    builder.AddKey("box");
+    builder.StartBlock(300);
+    builder.AddKey("hello");
+    Slice block = builder.Finish();
+    FilterBlockReader reader{&policy_, block};
+    std::assert(reader.KeyMayMatch(100, "foo"));
+    std::assert(reader.KeyMayMatch(100, "bar"));
+    std::assert(reader.KeyMayMatch(100, "box"));
+    std::assert(reader.KeyMayMatch(100, "hello"));
+    std::assert(reader.KeyMayMatch(100, "foo"));
+    std::assert(!reader.KeyMayMatch(100, "missing"));
+    std::assert(!reader.KeyMayMatch(100, "other"));
+  }
+};
+
+class FilterBlockTest_MultiChunk : public FilterBlockTest {
+ public:
+  void Run() {
+    FilterBlockBuilder builder{&policy_};
+
+    // First filter
+    builder.StartBlock(0);
+    builder.AddKey("foo");
+    builder.StartBlock(2000);
+    builder.AddKey("bar");
+
+    // Second filter
+    builder.StartBlock(3100);
+    builder.AddKey("box");
+
+    // Third filter is empty
+
+    // Last filter
+    builder.StartBlock(9000);
+    builder.AddKey("box");
+    builder.AddKey("hello");
+
+    Slice block = builder.Finish();
+    FilterBlockReader reader{&policy_, block};
+
+    // Check first filter
+    std::assert(reader.KeyMayMatch(0, "foo"));
+    std::assert(reader.KeyMayMatch(2000, "bar"));
+    std::assert(!reader.KeyMayMatch(0, "box"));
+    std::assert(!reader.KeyMayMatch(0, "hello"));
+
+    // Check second filter
+    std::assert(reader.KeyMayMatch(3100, "box"));
+    std::assert(!reader.KeyMayMatch(3100, "foo"));
+    std::assert(!reader.KeyMayMatch(3100, "bar"));
+    std::assert(!reader.KeyMayMatch(3100, "hello"));
+
+    // Check third filter (empty)
+    std::assert(!reader.KeyMayMatch(4100, "foo"));
+    std::assert(!reader.KeyMayMatch(4100, "bar"));
+    std::assert(!reader.KeyMayMatch(4100, "box"));
+    std::assert(!reader.KeyMayMatch(4100, "hello"));
+
+    // Check last filter
+    std::assert(reader.KeyMayMatch(9000, "box"));
+    std::assert(reader.KeyMayMatch(9000, "hello"));
+    std::assert(!reader.KeyMayMatch(9000, "foo"));
+    std::assert(!reader.KeyMayMatch(9000, "bar"));
+  }
+};

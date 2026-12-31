@@ -1,0 +1,26 @@
+import std;
+import tests;
+
+// Without arguments: all the tests of LevelDB. With names: the tests that
+// have one of them in their name. With the name of a program of scenario.kn
+// and a directory: that program, with its database there.
+int32_t main(int32_t argc, const char** argv) {
+  std::vector<std::string_view> args;
+  for (int32_t i = 1; i < argc; i++) args.push_back(std::string_view{argv[i]});
+  if (args.size() == 2 && args[1].contains('/')) {
+    const std::string dir{args[1]};
+    if (args[0] == "write") {
+      Write(dir);
+    } else if (args[0] == "read") {
+      Read(dir);
+    } else if (args[0] == "stress") {
+      Stress(dir);
+    } else {
+      Bench(dir);
+    }
+    return 0;
+  }
+  tests::SetFileLimits();
+  tests::RunTests(args);
+  return 0;
+}

@@ -1,0 +1,697 @@
+// LevelDB in Kern: db/log_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+import leveldb.crc32c;
+namespace crc32c = leveldb::crc32c;
+
+using leveldb::Delete;
+using leveldb::EncodeFixed32;
+using leveldb::New;
+using leveldb::Random;
+using leveldb::RecordType;
+using leveldb::SequentialFile;
+using leveldb::Slice;
+using leveldb::Status;
+using leveldb::WritableFile;
+using leveldb::LogReader;
+using leveldb::LogWriter;
+using leveldb::kHeaderSize;
+using leveldb::kLogBlockSize;
+
+// Construct a string of the specified length made out of the supplied
+// partial string.
+std::string BigString(const std::string& partial_string, size_t n) {
+  std::string result;
+  while (result.size() < n) {
+    result.append(partial_string);
+  }
+  result.resize(n);
+  return result;
+}
+
+// Construct a string from a number
+std::string NumberString(int32_t n) {
+  const std::string buf = std::format("{}.", n);
+  return buf;
+}
+
+// Return a skewed potentially long string
+std::string RandomSkewedString(int32_t i, Random* rnd) {
+  return BigString(NumberString(i), rnd->Skewed(17));
+}
+
+class LogTest : public Test {
+ public:
+  LogTest()
+      : reading_(false),
+        writer_(New<LogWriter>(&dest_)),
+        reader_(New<LogReader>(&source_, &report_, true /*checksum*/,
+                               uint64_t(0) /*initial_offset*/)) {}
+
+  ~LogTest() {
+    Delete(writer_);
+    Delete(reader_);
+  }
+
+  void ReopenForAppend() {
+    Delete(writer_);
+    writer_ = New<LogWriter>(&dest_, dest_.contents_.size());
+  }
+
+  void Write(const std::string& msg) {
+    std::assert(!reading_);
+    writer_->AddRecord(Slice(msg));
+  }
+
+  size_t WrittenBytes() const { return dest_.contents_.size(); }
+
+  std::string Read() {
+    if (!reading_) {
+      reading_ = true;
+      source_.contents_ = Slice(dest_.contents_);
+    }
+    std::string scratch;
+    Slice record;
+    if (reader_->ReadRecord(&record, &scratch)) {
+      return record.ToString();
+    } else {
+      return "EOF";
+    }
+  }
+
+  void IncrementByte(int32_t offset, int32_t delta) {
+    char& c = dest_.contents_[size_t(offset)];
+    c = char(int32_t(c) + delta);
+  }
+
+  void SetByte(int32_t offset, char new_byte) {
+    dest_.contents_[size_t(offset)] = new_byte;
+  }
+
+  void ShrinkSize(int32_t bytes) {
+    dest_.contents_.resize(dest_.contents_.size() - size_t(bytes));
+  }
+
+  void FixChecksum(int32_t header_offset, int32_t len) {
+    // Compute crc of type/len/data
+    uint32_t crc = crc32c::Value(&dest_.contents_[size_t(header_offset + 6)],
+                                 size_t(1 + len));
+    crc = crc32c::Mask(crc);
+    EncodeFixed32(&dest_.contents_[size_t(header_offset)], crc);
+  }
+
+  void ForceError() { source_.force_error_ = true; }
+
+  size_t DroppedBytes() const { return report_.dropped_bytes_; }
+
+  std::string ReportMessage() const { return report_.message_; }
+
+  // Returns OK iff recorded error message contains "msg"
+  std::string MatchError(const std::string& msg) const {
+    if (!report_.message_.contains(msg)) {
+      return report_.message_;
+    } else {
+      return "OK";
+    }
+  }
+
+  void WriteInitialOffsetLog() {
+    for (int32_t i = 0; i < num_initial_offset_records_; i++) {
+      std::string record{size_t(initial_offset_record_sizes_[size_t(i)]),
+                         char(97 + i)};
+      Write(record);
+    }
+  }
+
+  void StartReadingAt(uint64_t initial_offset) {
+    Delete(reader_);
+    reader_ =
+        New<LogReader>(&source_, &report_, true /*checksum*/, initial_offset);
+  }
+
+  void CheckOffsetPastEndReturnsNoRecords(uint64_t offset_past_end) {
+    WriteInitialOffsetLog();
+    reading_ = true;
+    source_.contents_ = Slice(dest_.contents_);
+    LogReader* offset_reader =
+        New<LogReader>(&source_, &report_, true /*checksum*/,
+                       WrittenBytes() + size_t(offset_past_end));
+    Slice record;
+    std::string scratch;
+    std::assert(!offset_reader->ReadRecord(&record, &scratch));
+    Delete(offset_reader);
+  }
+
+  void CheckInitialOffsetRecord(uint64_t initial_offset,
+                                int32_t expected_record_offset) {
+    WriteInitialOffsetLog();
+    reading_ = true;
+    source_.contents_ = Slice(dest_.contents_);
+    LogReader* offset_reader =
+        New<LogReader>(&source_, &report_, true /*checksum*/, initial_offset);
+
+    // Read all records from expected_record_offset through the last one.
+    std::assert(expected_record_offset < num_initial_offset_records_);
+    for (; expected_record_offset < num_initial_offset_records_;
+         ++expected_record_offset) {
+      Slice record;
+      std::string scratch;
+      std::assert(offset_reader->ReadRecord(&record, &scratch));
+      AssertEqual(initial_offset_record_sizes_[size_t(expected_record_offset)],
+                  record.size());
+      AssertEqual(
+          initial_offset_last_record_offsets_[size_t(expected_record_offset)],
+          offset_reader->LastRecordOffset());
+      AssertEqual(char(97 + expected_record_offset), record.data()[0]);
+    }
+    Delete(offset_reader);
+  }
+
+ private:
+  class StringDest : public WritableFile {
+   public:
+    Status Close() override { return Status::OK(); }
+    Status Flush() override { return Status::OK(); }
+    Status Sync() override { return Status::OK(); }
+    Status Append(const Slice& slice) override {
+      contents_.append(std::string_view{slice.data(), slice.size()});
+      return Status::OK();
+    }
+
+    std::string contents_;
+  };
+
+  class StringSource : public SequentialFile {
+   public:
+    StringSource() : force_error_(false), returned_partial_(false) {}
+
+    Status Read(size_t n, Slice* result, char* scratch) override {
+      std::assert(!returned_partial_);
+
+      if (force_error_) {
+        force_error_ = false;
+        returned_partial_ = true;
+        return Status::Corruption("read error");
+      }
+
+      if (contents_.size() < n) {
+        n = contents_.size();
+        returned_partial_ = true;
+      }
+      *result = Slice(contents_.data(), n);
+      contents_.remove_prefix(n);
+      return Status::OK();
+    }
+
+    Status Skip(uint64_t n) override {
+      if (size_t(n) > contents_.size()) {
+        contents_.clear();
+        return Status::NotFound("in-memory file skipped past end");
+      }
+
+      contents_.remove_prefix(n);
+
+      return Status::OK();
+    }
+
+    Slice contents_;
+    bool force_error_ = false;
+    bool returned_partial_ = false;
+  };
+
+  class ReportCollector : public leveldb::LogReader::Reporter {
+   public:
+    ReportCollector() : dropped_bytes_(0) {}
+    void Corruption(size_t bytes, const Status& status) override {
+      dropped_bytes_ += bytes;
+      message_.append(status.ToString());
+    }
+
+    size_t dropped_bytes_ = 0;
+    std::string message_;
+  };
+
+  // Record metadata for testing initial offset functionality
+  static constexpr int32_t num_initial_offset_records_ = 6;
+  static constexpr std::array<int32_t, 6> initial_offset_record_sizes_ = {
+      10000,  // Two sizable records in first block
+      10000,
+      2 * kLogBlockSize - 1000,  // Span three blocks
+      1,
+      13716,                       // Consume all but two bytes of block 3.
+      kLogBlockSize - kHeaderSize,  // Consume the entirety of block 4.
+  };
+  static constexpr std::array<int32_t, 6> initial_offset_last_record_offsets_ =
+      {
+          0,
+          kHeaderSize + 10000,
+          2 * (kHeaderSize + 10000),
+          2 * (kHeaderSize + 10000) + (2 * kLogBlockSize - 1000) +
+              3 * kHeaderSize,
+          2 * (kHeaderSize + 10000) + (2 * kLogBlockSize - 1000) +
+              3 * kHeaderSize + kHeaderSize + 1,
+          3 * kLogBlockSize,
+  };
+
+  StringDest dest_;
+  StringSource source_;
+  ReportCollector report_;
+  bool reading_ = false;
+  LogWriter* writer_ = nullptr;
+  LogReader* reader_ = nullptr;
+};
+
+class LogTest_Empty : public LogTest {
+ public:
+  void Run() {
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_ReadWrite : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    Write("bar");
+    Write("");
+    Write("xxxx");
+    AssertEqual("foo", Read());
+    AssertEqual("bar", Read());
+    AssertEqual("", Read());
+    AssertEqual("xxxx", Read());
+    AssertEqual("EOF", Read());
+    AssertEqual("EOF", Read());  // Make sure reads at eof work
+  }
+};
+
+class LogTest_ManyBlocks : public LogTest {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < 100000; i++) {
+      Write(NumberString(i));
+    }
+    for (int32_t i = 0; i < 100000; i++) {
+      AssertEqual(NumberString(i), Read());
+    }
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_Fragmentation : public LogTest {
+ public:
+  void Run() {
+    Write("small");
+    Write(BigString("medium", 50000));
+    Write(BigString("large", 100000));
+    AssertEqual("small", Read());
+    AssertEqual(BigString("medium", 50000), Read());
+    AssertEqual(BigString("large", 100000), Read());
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_MarginalTrailer : public LogTest {
+ public:
+  void Run() {
+    // Make a trailer that is exactly the same length as an empty record.
+    const int32_t n = kLogBlockSize - 2 * kHeaderSize;
+    Write(BigString("foo", size_t(n)));
+    AssertEqual(kLogBlockSize - kHeaderSize, WrittenBytes());
+    Write("");
+    Write("bar");
+    AssertEqual(BigString("foo", size_t(n)), Read());
+    AssertEqual("", Read());
+    AssertEqual("bar", Read());
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_MarginalTrailer2 : public LogTest {
+ public:
+  void Run() {
+    // Make a trailer that is exactly the same length as an empty record.
+    const int32_t n = kLogBlockSize - 2 * kHeaderSize;
+    Write(BigString("foo", size_t(n)));
+    AssertEqual(kLogBlockSize - kHeaderSize, WrittenBytes());
+    Write("bar");
+    AssertEqual(BigString("foo", size_t(n)), Read());
+    AssertEqual("bar", Read());
+    AssertEqual("EOF", Read());
+    AssertEqual(0, DroppedBytes());
+    AssertEqual("", ReportMessage());
+  }
+};
+
+class LogTest_ShortTrailer : public LogTest {
+ public:
+  void Run() {
+    const int32_t n = kLogBlockSize - 2 * kHeaderSize + 4;
+    Write(BigString("foo", size_t(n)));
+    AssertEqual(kLogBlockSize - kHeaderSize + 4, WrittenBytes());
+    Write("");
+    Write("bar");
+    AssertEqual(BigString("foo", size_t(n)), Read());
+    AssertEqual("", Read());
+    AssertEqual("bar", Read());
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_AlignedEof : public LogTest {
+ public:
+  void Run() {
+    const int32_t n = kLogBlockSize - 2 * kHeaderSize + 4;
+    Write(BigString("foo", size_t(n)));
+    AssertEqual(kLogBlockSize - kHeaderSize + 4, WrittenBytes());
+    AssertEqual(BigString("foo", size_t(n)), Read());
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_OpenForAppend : public LogTest {
+ public:
+  void Run() {
+    Write("hello");
+    ReopenForAppend();
+    Write("world");
+    AssertEqual("hello", Read());
+    AssertEqual("world", Read());
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_RandomRead : public LogTest {
+ public:
+  void Run() {
+    const int32_t N = 500;
+    Random write_rnd{301};
+    for (int32_t i = 0; i < N; i++) {
+      Write(RandomSkewedString(i, &write_rnd));
+    }
+    Random read_rnd{301};
+    for (int32_t i = 0; i < N; i++) {
+      AssertEqual(RandomSkewedString(i, &read_rnd), Read());
+    }
+    AssertEqual("EOF", Read());
+  }
+};
+
+// Tests of all the error paths in log_reader.cc follow:
+
+class LogTest_ReadError : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    ForceError();
+    AssertEqual("EOF", Read());
+    AssertEqual(kLogBlockSize, DroppedBytes());
+    AssertEqual("OK", MatchError("read error"));
+  }
+};
+
+class LogTest_BadRecordType : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    // Type is stored in header[6]
+    IncrementByte(6, 100);
+    FixChecksum(0, 3);
+    AssertEqual("EOF", Read());
+    AssertEqual(3, DroppedBytes());
+    AssertEqual("OK", MatchError("unknown record type"));
+  }
+};
+
+class LogTest_TruncatedTrailingRecordIsIgnored : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    ShrinkSize(4);  // Drop all payload as well as a header byte
+    AssertEqual("EOF", Read());
+    // Truncated last record is ignored, not treated as an error.
+    AssertEqual(0, DroppedBytes());
+    AssertEqual("", ReportMessage());
+  }
+};
+
+class LogTest_BadLength : public LogTest {
+ public:
+  void Run() {
+    const int32_t kPayloadSize = kLogBlockSize - kHeaderSize;
+    Write(BigString("bar", size_t(kPayloadSize)));
+    Write("foo");
+    // Least significant size byte is stored in header[4].
+    IncrementByte(4, 1);
+    AssertEqual("foo", Read());
+    AssertEqual(kLogBlockSize, DroppedBytes());
+    AssertEqual("OK", MatchError("bad record length"));
+  }
+};
+
+class LogTest_BadLengthAtEndIsIgnored : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    ShrinkSize(1);
+    AssertEqual("EOF", Read());
+    AssertEqual(0, DroppedBytes());
+    AssertEqual("", ReportMessage());
+  }
+};
+
+class LogTest_ChecksumMismatch : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    IncrementByte(0, 10);
+    AssertEqual("EOF", Read());
+    AssertEqual(10, DroppedBytes());
+    AssertEqual("OK", MatchError("checksum mismatch"));
+  }
+};
+
+class LogTest_UnexpectedMiddleType : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    SetByte(6, char(std::to_underlying(RecordType::kMiddleType)));
+    FixChecksum(0, 3);
+    AssertEqual("EOF", Read());
+    AssertEqual(3, DroppedBytes());
+    AssertEqual("OK", MatchError("missing start"));
+  }
+};
+
+class LogTest_UnexpectedLastType : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    SetByte(6, char(std::to_underlying(RecordType::kLastType)));
+    FixChecksum(0, 3);
+    AssertEqual("EOF", Read());
+    AssertEqual(3, DroppedBytes());
+    AssertEqual("OK", MatchError("missing start"));
+  }
+};
+
+class LogTest_UnexpectedFullType : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    Write("bar");
+    SetByte(6, char(std::to_underlying(RecordType::kFirstType)));
+    FixChecksum(0, 3);
+    AssertEqual("bar", Read());
+    AssertEqual("EOF", Read());
+    AssertEqual(3, DroppedBytes());
+    AssertEqual("OK", MatchError("partial record without end"));
+  }
+};
+
+class LogTest_UnexpectedFirstType : public LogTest {
+ public:
+  void Run() {
+    Write("foo");
+    Write(BigString("bar", 100000));
+    SetByte(6, char(std::to_underlying(RecordType::kFirstType)));
+    FixChecksum(0, 3);
+    AssertEqual(BigString("bar", 100000), Read());
+    AssertEqual("EOF", Read());
+    AssertEqual(3, DroppedBytes());
+    AssertEqual("OK", MatchError("partial record without end"));
+  }
+};
+
+class LogTest_MissingLastIsIgnored : public LogTest {
+ public:
+  void Run() {
+    Write(BigString("bar", size_t(kLogBlockSize)));
+    // Remove the LAST block, including header.
+    ShrinkSize(14);
+    AssertEqual("EOF", Read());
+    AssertEqual("", ReportMessage());
+    AssertEqual(0, DroppedBytes());
+  }
+};
+
+class LogTest_PartialLastIsIgnored : public LogTest {
+ public:
+  void Run() {
+    Write(BigString("bar", size_t(kLogBlockSize)));
+    // Cause a bad record length in the LAST block.
+    ShrinkSize(1);
+    AssertEqual("EOF", Read());
+    AssertEqual("", ReportMessage());
+    AssertEqual(0, DroppedBytes());
+  }
+};
+
+class LogTest_SkipIntoMultiRecord : public LogTest {
+ public:
+  void Run() {
+    // Consider a fragmented record:
+    //    first(R1), middle(R1), last(R1), first(R2)
+    // If initial_offset points to a record after first(R1) but before first(R2)
+    // incomplete fragment errors are not actual errors, and must be suppressed
+    // until a new first or full record is encountered.
+    Write(BigString("foo", size_t(3 * kLogBlockSize)));
+    Write("correct");
+    StartReadingAt(uint64_t(kLogBlockSize));
+
+    AssertEqual("correct", Read());
+    AssertEqual("", ReportMessage());
+    AssertEqual(0, DroppedBytes());
+    AssertEqual("EOF", Read());
+  }
+};
+
+class LogTest_ErrorJoinsRecords : public LogTest {
+ public:
+  void Run() {
+    // Consider two fragmented records:
+    //    first(R1) last(R1) first(R2) last(R2)
+    // where the middle two fragments disappear.  We do not want
+    // first(R1),last(R2) to get joined and returned as a valid record.
+
+    // Write records that span two blocks
+    Write(BigString("foo", size_t(kLogBlockSize)));
+    Write(BigString("bar", size_t(kLogBlockSize)));
+    Write("correct");
+
+    // Wipe the middle block
+    for (int32_t offset = kLogBlockSize; offset < 2 * kLogBlockSize; offset++) {
+      SetByte(offset, 'x');
+    }
+
+    AssertEqual("correct", Read());
+    AssertEqual("EOF", Read());
+    const size_t dropped = DroppedBytes();
+    std::assert(dropped <= size_t(2 * kLogBlockSize + 100));
+    std::assert(dropped >= size_t(2 * kLogBlockSize));
+  }
+};
+
+class LogTest_ReadStart : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(0, 0);
+  }
+};
+
+class LogTest_ReadSecondOneOff : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(1, 1);
+  }
+};
+
+class LogTest_ReadSecondTenThousand : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(10000, 1);
+  }
+};
+
+class LogTest_ReadSecondStart : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(10007, 1);
+  }
+};
+
+class LogTest_ReadThirdOneOff : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(10008, 2);
+  }
+};
+
+class LogTest_ReadThirdStart : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(20014, 2);
+  }
+};
+
+class LogTest_ReadFourthOneOff : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(20015, 3);
+  }
+};
+
+class LogTest_ReadFourthFirstBlockTrailer : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(uint64_t(kLogBlockSize - 4), 3);
+  }
+};
+
+class LogTest_ReadFourthMiddleBlock : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(uint64_t(kLogBlockSize + 1), 3);
+  }
+};
+
+class LogTest_ReadFourthLastBlock : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(uint64_t(2 * kLogBlockSize + 1), 3);
+  }
+};
+
+class LogTest_ReadFourthStart : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(
+        uint64_t(2 * (kHeaderSize + 1000) + (2 * kLogBlockSize - 1000) +
+                 3 * kHeaderSize),
+        3);
+  }
+};
+
+class LogTest_ReadInitialOffsetIntoBlockPadding : public LogTest {
+ public:
+  void Run() {
+    CheckInitialOffsetRecord(uint64_t(3 * kLogBlockSize - 3), 5);
+  }
+};
+
+class LogTest_ReadEnd : public LogTest {
+ public:
+  void Run() {
+    CheckOffsetPastEndReturnsNoRecords(0);
+  }
+};
+
+class LogTest_ReadPastEnd : public LogTest {
+ public:
+  void Run() {
+    CheckOffsetPastEndReturnsNoRecords(5);
+  }
+};

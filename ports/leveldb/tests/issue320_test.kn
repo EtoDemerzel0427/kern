@@ -1,0 +1,114 @@
+// LevelDB in Kern: issues/issue320_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::DB;
+using leveldb::Delete;
+using leveldb::DestroyDB;
+using leveldb::Options;
+using leveldb::Random;
+using leveldb::ReadOptions;
+using leveldb::Snapshot;
+using leveldb::WriteBatch;
+using leveldb::WriteOptions;
+
+// Creates a random number in the range of [0, max).
+int32_t GenerateRandomNumber(Random* rnd, int32_t max) {
+  return int32_t(rnd->Uniform(max));
+}
+
+std::string CreateRandomString(Random* rnd, int32_t index) {
+  static constexpr size_t len = 1024;
+  std::array<char, size_t(len)> bytes{};
+  size_t i = 0;
+  while (i < 8) {
+    bytes[i] = char(97 + ((index >> int32_t(4 * i)) & 0xf));
+    ++i;
+  }
+  while (i < sizeof(bytes)) {
+    bytes[i] = char(97 + GenerateRandomNumber(rnd, 26));
+    ++i;
+  }
+  return std::string{bytes.data(), bytes.size()};
+}
+
+void Issue320_Test() {
+  Random random{301};
+  Random* rnd = &random;
+
+  bool delete_before_put = false;
+  bool keep_snapshots = true;
+
+  std::vector<std::unique_ptr<std::pair<std::string, std::string>>> test_map{
+      size_t(10000)};
+  std::vector<const Snapshot*> snapshots{size_t(100), nullptr};
+
+  DB* db = nullptr;
+  Options options;
+  options.create_if_missing = true;
+
+  std::string dbpath = TempDir() + "leveldb_issue320_test";
+  AssertOk(DB::Open(options, dbpath, &db));
+
+  uint32_t target_size = 10000;
+  uint32_t num_items = 0;
+  uint32_t count = 0;
+  std::string key;
+  std::string value;  std::string old_value;
+
+  WriteOptions writeOptions;
+  ReadOptions readOptions;
+  while (count < 200000) {
+    ++count;
+
+    int32_t index = GenerateRandomNumber(rnd, int32_t(test_map.size()));
+    WriteBatch batch;
+
+    if (test_map[size_t(index)] == nullptr) {
+      num_items++;
+      test_map[size_t(index)] =
+          std::make_unique<std::pair<std::string, std::string>>(
+              CreateRandomString(rnd, index), CreateRandomString(rnd, index));
+      batch.Put(test_map[size_t(index)]->first,
+                test_map[size_t(index)]->second);
+    } else {
+      AssertOk(
+          db->Get(readOptions, test_map[size_t(index)]->first, &old_value));
+      AssertEqual(old_value, test_map[size_t(index)]->second);
+
+      if (num_items >= target_size && GenerateRandomNumber(rnd, 100) > 30) {
+        batch.Delete(test_map[size_t(index)]->first);
+        test_map[size_t(index)] = nullptr;
+        --num_items;
+      } else {
+        test_map[size_t(index)]->second = CreateRandomString(rnd, index);
+        if (delete_before_put) batch.Delete(test_map[size_t(index)]->first);
+        batch.Put(test_map[size_t(index)]->first,
+                  test_map[size_t(index)]->second);
+      }
+    }
+
+    AssertOk(db->Write(writeOptions, &batch));
+
+    if (keep_snapshots && GenerateRandomNumber(rnd, 10) == 0) {
+      int32_t i = GenerateRandomNumber(rnd, int32_t(snapshots.size()));
+      if (snapshots[size_t(i)] != nullptr) {
+        db->ReleaseSnapshot(snapshots[size_t(i)]);
+      }
+      snapshots[size_t(i)] = db->GetSnapshot();
+    }
+  }
+
+  for (const Snapshot* snapshot : snapshots) {
+    if (snapshot != nullptr) {
+      db->ReleaseSnapshot(snapshot);
+    }
+  }
+
+  Delete(db);
+  DestroyDB(dbpath, options);
+}

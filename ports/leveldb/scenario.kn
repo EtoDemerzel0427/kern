@@ -1,0 +1,311 @@
+import std;
+import leveldb;
+
+// Programs that use a database the way an application does, new in this
+// port; scenario.cc is the same in C++. "write" leaves a database whose
+// files are the same byte for byte in both, "read" reads one that either
+// has written, "stress" checks a database that is compacted all the time
+// against a map, "bench" measures.
+
+extern "C" uint64_t clock_gettime_nsec_np(int32_t clock);
+
+void Check(const leveldb::Status& s) {
+  if (!s.ok()) std::panic(s.ToString().c_str());
+}
+
+std::string Key(uint32_t n) { return std::format("key{:08}", n); }
+
+std::string Value(leveldb::Random* r, int32_t length) {
+  std::string v;
+  for (int32_t i = 0; i < length; i++) {
+    v.push_back(char(uint32_t(' ') + r->Uniform(95)));
+  }
+  return v;
+}
+
+uint64_t Mix(uint64_t h, const leveldb::Slice& s) {
+  for (size_t i = 0; i < s.size(); i++) {
+    h = (h ^ uint64_t(uint8_t(s[i]))) * 1099511628211;
+  }
+  return (h ^ uint64_t(s.size())) * 1099511628211;
+}
+
+void Dump(leveldb::DB* db, std::string_view what,
+          const leveldb::Snapshot* snapshot) {
+  leveldb::ReadOptions options;
+  options.snapshot = snapshot;
+  options.verify_checksums = true;
+  leveldb::Iterator* it = db->NewIterator(options);
+  uint64_t h = 14695981039346656037;
+  int32_t n = 0;
+  for (it->SeekToFirst(); it->Valid(); it->Next()) {
+    h = Mix(Mix(h, it->key()), it->value());
+    n++;
+  }
+  uint64_t b = 14695981039346656037;
+  int32_t m = 0;
+  for (it->SeekToLast(); it->Valid(); it->Prev()) {
+    b = Mix(Mix(b, it->key()), it->value());
+    m++;
+  }
+  Check(it->status());
+  std::println("{}: {} entries {:016x}, backwards {} {:016x}", what, n, h, m,
+               b);
+  leveldb::Delete(it);
+}
+
+void Layout(leveldb::DB* db) {
+  std::string v;
+  std::print("files:");
+  for (int32_t level = 0; level < 7; level++) {
+    db->GetProperty(std::format("leveldb.num-files-at-level{}", level), &v);
+    std::print(" {}", v);
+  }
+  db->GetProperty("leveldb.sstables", &v);
+  std::print("\n{}", v);
+}
+
+void Gets(leveldb::DB* db, uint32_t seed, uint32_t keys) {
+  leveldb::Random r{seed};
+  int32_t found = 0;
+  uint64_t h = 1;
+  for (int32_t i = 0; i < 5000; i++) {
+    std::string v;
+    leveldb::Status s =
+        db->Get(leveldb::ReadOptions{}, Key(r.Uniform(int32_t(keys * 2))), &v);
+    if (s.ok()) {
+      found++;
+      h = Mix(h, v);
+    } else if (!s.IsNotFound()) {
+      Check(s);
+    }
+  }
+  std::println("gets: {} found {:016x}", found, h);
+}
+
+leveldb::DB* Open(const leveldb::Options& options, const std::string& dir) {
+  leveldb::DB* db = nullptr;
+  Check(leveldb::DB::Open(options, dir, &db));
+  return db;
+}
+
+leveldb::Options FilterOptions(const leveldb::FilterPolicy* filter) {
+  leveldb::Options options;
+  options.create_if_missing = true;
+  options.filter_policy = filter;
+  options.max_file_size = 1 << 20;
+  return options;
+}
+
+/// Nothing here depends on when the background thread runs, so the files
+/// are always the same.
+void Write(const std::string& dir) {
+  const leveldb::FilterPolicy* filter = leveldb::NewBloomFilterPolicy(10);
+  leveldb::Options options = FilterOptions(filter);
+  options.write_buffer_size = 64 << 20;
+  leveldb::DestroyDB(dir, options);
+  leveldb::DB* db = Open(options, dir);
+  const leveldb::WriteOptions w;
+  leveldb::Random r{301};
+  for (int32_t round = 0; round < 4; round++) {
+    for (int32_t i = 0; i < 20000; i++) {
+      std::string k = Key(r.Uniform(30000));
+      if (r.OneIn(5)) {
+        Check(db->Delete(w, k));
+      } else {
+        Check(db->Put(w, k, Value(&r, int32_t(r.Skewed(9)))));
+      }
+    }
+    leveldb::WriteBatch b;
+    for (int32_t i = 0; i < 1000; i++) {
+      std::string k = Key(100000 + r.Uniform(2000));
+      b.Put(k, Value(&r, 20));
+      if (i % 7 == 0) b.Delete(Key(r.Uniform(30000)));
+    }
+    leveldb::WriteBatch c;
+    c.Put("extra", std::to_string(round));
+    b.Append(c);
+    leveldb::WriteOptions sync;
+    sync.sync = true;
+    Check(db->Write(sync, &b));
+    if (round == 1) {
+      std::string first = Key(5000);
+      std::string last = Key(15000);
+      leveldb::Slice a{first};
+      leveldb::Slice z{last};
+      db->CompactRange(&a, &z);
+    }
+    if (round == 2) db->CompactRange(nullptr, nullptr);
+    Dump(db, "round", nullptr);
+    Layout(db);
+  }
+  const leveldb::Snapshot* snapshot = db->GetSnapshot();
+  for (uint32_t i = 0; i < 30000; i += 3) Check(db->Delete(w, Key(i)));
+  Dump(db, "snapshot", snapshot);
+  Dump(db, "now", nullptr);
+  db->CompactRange(nullptr, nullptr);
+  Dump(db, "snapshot", snapshot);
+  Layout(db);
+  db->ReleaseSnapshot(snapshot);
+  std::string a = Key(1000);
+  std::string z = Key(20000);
+  std::string y = Key(200000);
+  std::array<leveldb::Range, 2> ranges = {leveldb::Range{a, z},
+                                          leveldb::Range{z, y}};
+  std::array<uint64_t, 2> sizes{};
+  db->GetApproximateSizes(ranges.data(), 2, sizes.data());
+  std::println("sizes: {} {}", sizes[0], sizes[1]);
+  Gets(db, 17, 30000);
+  leveldb::Delete(db);
+  leveldb::Delete(filter);
+}
+
+void Read(const std::string& dir) {
+  const leveldb::FilterPolicy* filter = leveldb::NewBloomFilterPolicy(10);
+  leveldb::Options options = FilterOptions(filter);
+  options.create_if_missing = false;
+  options.paranoid_checks = true;
+  leveldb::DB* db = Open(options, dir);
+  Dump(db, "read", nullptr);
+  Gets(db, 99, 30000);
+  leveldb::Iterator* it = db->NewIterator(leveldb::ReadOptions{});
+  leveldb::Random r{5};
+  uint64_t h = 1;
+  for (int32_t i = 0; i < 2000; i++) {
+    it->Seek(Key(r.Uniform(120000)));
+    for (int32_t j = 0; j < 20 && it->Valid(); j++) {
+      h = Mix(h, it->key());
+      if (r.OneIn(3)) {
+        it->Prev();
+      } else {
+        it->Next();
+      }
+    }
+  }
+  std::println("walk: {:016x}", h);
+  leveldb::Delete(it);
+  Layout(db);
+  leveldb::Delete(db);
+  leveldb::Delete(filter);
+}
+
+/// Small buffers, so that compactions run all the time.
+void Stress(const std::string& dir) {
+  leveldb::Options options;
+  options.create_if_missing = true;
+  options.write_buffer_size = 64 << 10;
+  options.max_file_size = 1 << 20;
+  options.block_size = 512;
+  leveldb::DestroyDB(dir, options);
+  leveldb::DB* db = Open(options, dir);
+  std::unordered_map<std::string, std::string> model;
+  leveldb::Random r{42};
+  for (int32_t i = 0; i < 200000; i++) {
+    std::string k = Key(r.Uniform(20000));
+    switch (r.Uniform(4)) {
+      case 0:
+        Check(db->Delete(leveldb::WriteOptions{}, k));
+        model.erase(k);
+        break;
+      case 1: {
+        std::string v;
+        leveldb::Status s = db->Get(leveldb::ReadOptions{}, k, &v);
+        auto it = model.find(k);
+        std::assert(s.ok() == (it != model.end()));
+        if (s.ok()) std::assert(v == it->second);
+        break;
+      }
+      default: {
+        std::string v = Value(&r, int32_t(r.Uniform(100)));
+        Check(db->Put(leveldb::WriteOptions{}, k, v));
+        model[k] = v;
+        break;
+      }
+    }
+    if (i % 50000 == 49999) {
+      leveldb::Delete(db);
+      db = Open(options, dir);
+      Dump(db, "stress", nullptr);
+      std::println("model: {}", model.size());
+    }
+  }
+  leveldb::Delete(db);
+  Check(leveldb::RepairDB(dir, options));
+  db = Open(options, dir);
+  Dump(db, "repaired", nullptr);
+  leveldb::Delete(db);
+  Check(leveldb::DestroyDB(dir, options));
+}
+
+void Bench(const std::string& dir) {
+  const leveldb::FilterPolicy* filter = leveldb::NewBloomFilterPolicy(10);
+  leveldb::Cache* cache = leveldb::NewLRUCache(64 << 20);
+  leveldb::Options options;
+  options.create_if_missing = true;
+  options.filter_policy = filter;
+  options.block_cache = cache;
+  const leveldb::ReadOptions reads;
+  const leveldb::WriteOptions writes;
+  constexpr int32_t n = 1000000;
+  leveldb::DB* db = nullptr;
+  uint64_t start = 0;
+  auto line = [&](std::string_view what, int32_t count) {
+    double t = double(clock_gettime_nsec_np(6) - start);
+    std::println("{:<11} {:7.3f} us/op", what, t / 1e3 / double(count));
+    start = clock_gettime_nsec_np(6);
+  };
+  leveldb::Random r{301};
+  std::string data;
+  while (data.size() < 1 << 20) data += Value(&r, 100);
+  for (bool random : {false, true}) {
+    leveldb::DestroyDB(dir, options);
+    db = Open(options, dir);
+    size_t at = 0;
+    start = clock_gettime_nsec_np(6);
+    for (int32_t i = 0; i < n; i++) {
+      uint32_t k = random ? r.Uniform(n) : uint32_t(i);
+      Check(db->Put(writes, Key(k), leveldb::Slice(data.data() + at, 100)));
+      at = (at + 100) % (data.size() - 100);
+    }
+    line(random ? "fillrandom" : "fillseq", n);
+    if (!random) leveldb::Delete(db);
+  }
+  start = clock_gettime_nsec_np(6);
+  db->CompactRange(nullptr, nullptr);
+  line("compact", n);
+  std::string v;
+  int32_t found = 0;
+  for (int32_t i = 0; i < n; i++) {
+    if (db->Get(reads, Key(r.Uniform(n)), &v).ok()) found++;
+  }
+  line("readrandom", n);
+  for (int32_t i = 0; i < n; i++) {
+    if (db->Get(reads, Key(r.Uniform(n)) + ".", &v).ok()) found++;
+  }
+  line("readmissing", n);
+  for (int32_t i = 0; i < n; i++) {
+    if (db->Get(reads, Key(r.Uniform(n / 100)), &v).ok()) found++;
+  }
+  line("readhot", n);
+  leveldb::Iterator* it = db->NewIterator(reads);
+  size_t bytes = 0;
+  int32_t m = 0;
+  for (it->SeekToFirst(); it->Valid(); it->Next()) {
+    bytes += it->value().size();
+    m++;
+  }
+  line("readseq", m);
+  for (it->SeekToLast(); it->Valid(); it->Prev()) bytes += it->key().size();
+  line("readreverse", m);
+  for (int32_t i = 0; i < n / 4; i++) {
+    it->Seek(Key(r.Uniform(n)));
+    if (it->Valid()) bytes++;
+  }
+  line("seekrandom", n / 4);
+  leveldb::Delete(it);
+  std::println("{} {}", found, bytes);
+  leveldb::Delete(db);
+  leveldb::DestroyDB(dir, options);
+  leveldb::Delete(cache);
+  leveldb::Delete(filter);
+}

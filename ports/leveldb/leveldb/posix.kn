@@ -1,0 +1,117 @@
+// The part of POSIX that LevelDB uses, as macOS has it: Kern does not read C
+// headers.  A port to Linux needs other numbers and layouts here.
+
+import std;
+
+extern "C" int32_t* __error();
+
+/// C's errno.
+int32_t LastError() { return *__error(); }
+
+constexpr int32_t ENOENT = 2;
+constexpr int32_t EINTR = 4;
+constexpr int32_t EINVAL = 22;
+
+constexpr int32_t O_RDONLY = 0;
+constexpr int32_t O_WRONLY = 1;
+constexpr int32_t O_RDWR = 2;
+constexpr int32_t O_APPEND = 0x8;
+constexpr int32_t O_CREAT = 0x200;
+constexpr int32_t O_TRUNC = 0x400;
+constexpr int32_t O_CLOEXEC = 0x1000000;
+constexpr int32_t SEEK_CUR = 1;
+constexpr int32_t F_OK = 0;
+constexpr int32_t PROT_READ = 1;
+constexpr int32_t MAP_SHARED = 1;
+constexpr int32_t RLIMIT_NOFILE = 8;
+constexpr uint64_t RLIM_INFINITY = 0x7fffffffffffffff;
+
+constexpr int32_t F_SETLK = 8;
+constexpr int32_t F_FULLFSYNC = 51;
+constexpr int16_t F_UNLCK = 2;
+constexpr int16_t F_WRLCK = 3;
+
+/// struct flock.
+struct FileLockInfo {
+  int64_t l_start = 0;
+  int64_t l_len = 0;
+  int32_t l_pid = 0;
+  int16_t l_type = 0;
+  int16_t l_whence = 0;
+};
+static_assert(sizeof(FileLockInfo) == 24);
+
+/// struct stat: only the size is used.
+struct FileStat {
+  std::array<uint64_t, 12> before{};
+  int64_t st_size = 0;
+  std::array<uint64_t, 5> after{};
+};
+static_assert(sizeof(FileStat) == 144);
+
+/// struct dirent.
+struct DirectoryEntry {
+  uint64_t d_ino = 0;
+  uint64_t d_seekoff = 0;
+  uint16_t d_reclen = 0;
+  uint16_t d_namlen = 0;
+  uint8_t d_type = 0;
+  std::array<char, 1024> d_name{};
+};
+static_assert(sizeof(DirectoryEntry) == 1048);
+
+struct ResourceLimit {
+  uint64_t rlim_cur = 0;
+  uint64_t rlim_max = 0;
+};
+
+struct TimeOfDay {
+  int64_t tv_sec = 0;
+  int32_t tv_usec = 0;
+};
+
+/// struct tm.
+struct CalendarTime {
+  int32_t tm_sec = 0;
+  int32_t tm_min = 0;
+  int32_t tm_hour = 0;
+  int32_t tm_mday = 0;
+  int32_t tm_mon = 0;
+  int32_t tm_year = 0;
+  int32_t tm_wday = 0;
+  int32_t tm_yday = 0;
+  int32_t tm_isdst = 0;
+  int64_t tm_gmtoff = 0;
+  const char* tm_zone = nullptr;
+};
+static_assert(sizeof(CalendarTime) == 56);
+
+extern "C" int32_t open(const char* path, int32_t flags, ...);
+extern "C" int32_t close(int32_t fd);
+extern "C" int64_t read(int32_t fd, void* buf, size_t n);
+extern "C" int64_t pread(int32_t fd, void* buf, size_t n, int64_t offset);
+extern "C" int64_t write(int32_t fd, const void* buf, size_t n);
+extern "C" int64_t lseek(int32_t fd, int64_t offset, int32_t whence);
+extern "C" int32_t fcntl(int32_t fd, int32_t command, ...);
+extern "C" int32_t fsync(int32_t fd);
+extern "C" void* mmap(void* at, size_t n, int32_t protection, int32_t flags,
+                      int32_t fd, int64_t offset);
+extern "C" int32_t munmap(void* at, size_t n);
+extern "C" int32_t access(const char* path, int32_t mode);
+extern "C" void* opendir(const char* path);
+extern "C" DirectoryEntry* readdir(void* dir);
+extern "C" int32_t closedir(void* dir);
+extern "C" int32_t unlink(const char* path);
+extern "C" int32_t mkdir(const char* path, uint16_t mode);
+extern "C" int32_t rmdir(const char* path);
+extern "C" int32_t stat(const char* path, FileStat* result);
+extern "C" int32_t rename(const char* from, const char* to);
+extern "C" int32_t getrlimit(int32_t resource, ResourceLimit* result);
+extern "C" int32_t gettimeofday(TimeOfDay* result, void* zone);
+extern "C" CalendarTime* localtime_r(const int64_t* seconds,
+                                     CalendarTime* result);
+extern "C" int32_t usleep(uint32_t micros);
+extern "C" uint32_t geteuid();
+extern "C" const char* getenv(const char* name);
+extern "C" char* strerror(int32_t error_number);
+extern "C" void* pthread_self();

@@ -1,0 +1,138 @@
+// LevelDB in Kern: db/dbformat_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::AppendInternalKey;
+using leveldb::BytewiseComparator;
+using leveldb::InternalKey;
+using leveldb::InternalKeyComparator;
+using leveldb::ParseInternalKey;
+using leveldb::ParsedInternalKey;
+using leveldb::Slice;
+using leveldb::ValueType;
+using leveldb::kMaxSequenceNumber;
+using leveldb::kValueTypeForSeek;
+
+std::string IKey(const std::string& user_key, uint64_t seq,
+                        ValueType vt) {
+  std::string encoded;
+  AppendInternalKey(&encoded, ParsedInternalKey(user_key, seq, vt));
+  return encoded;
+}
+
+std::string Shorten(const std::string& s, const std::string& l) {
+  std::string result = s;
+  InternalKeyComparator(BytewiseComparator()).FindShortestSeparator(&result, l);
+  return result;
+}
+
+std::string ShortSuccessor(const std::string& s) {
+  std::string result = s;
+  InternalKeyComparator(BytewiseComparator()).FindShortSuccessor(&result);
+  return result;
+}
+
+void TestKey(const std::string& key, uint64_t seq, ValueType vt) {
+  std::string encoded = IKey(key, seq, vt);
+
+  Slice in{encoded};
+  ParsedInternalKey decoded{"", 0, ValueType::kTypeValue};
+
+  std::assert(ParseInternalKey(in, &decoded));
+  AssertEqual(key, decoded.user_key.ToString());
+  AssertEqual(seq, decoded.sequence);
+  AssertEqual(vt, decoded.type);
+
+  std::assert(!ParseInternalKey(Slice("bar"), &decoded));
+}
+
+void FormatTest_InternalKey_EncodeDecode() {
+  const std::vector<std::string_view> keys = {"", "k", "hello",
+                                              "longggggggggggggggggggggg"};
+  const std::vector<uint64_t> seq = {1,
+                          2,
+                          3,
+                          (uint64_t(1) << 8) - 1,
+                          uint64_t(1) << 8,
+                          (uint64_t(1) << 8) + 1,
+                          (uint64_t(1) << 16) - 1,
+                          uint64_t(1) << 16,
+                          (uint64_t(1) << 16) + 1,
+                          (uint64_t(1) << 32) - 1,
+                          uint64_t(1) << 32,
+                          (uint64_t(1) << 32) + 1};
+  for (int32_t k = 0; size_t(k) < keys.size(); k++) {
+    for (int32_t s = 0; size_t(s) < seq.size(); s++) {
+      TestKey(keys[size_t(k)], seq[size_t(s)], ValueType::kTypeValue);
+      TestKey("hello", 1, ValueType::kTypeDeletion);
+    }
+  }
+}
+
+void FormatTest_InternalKey_DecodeFromEmpty() {
+  InternalKey internal_key;
+
+  std::assert(!internal_key.DecodeFrom(""));
+}
+
+void FormatTest_InternalKeyShortSeparator() {
+  // When user keys are same
+  AssertEqual(IKey("foo", 100, ValueType::kTypeValue),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("foo", 99, ValueType::kTypeValue)));
+  AssertEqual(IKey("foo", 100, ValueType::kTypeValue),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("foo", 101, ValueType::kTypeValue)));
+  AssertEqual(IKey("foo", 100, ValueType::kTypeValue),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("foo", 100, ValueType::kTypeValue)));
+  AssertEqual(IKey("foo", 100, ValueType::kTypeValue),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("foo", 100, ValueType::kTypeDeletion)));
+
+  // When user keys are misordered
+  AssertEqual(IKey("foo", 100, ValueType::kTypeValue),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("bar", 99, ValueType::kTypeValue)));
+
+  // When user keys are different, but correctly ordered
+  AssertEqual(IKey("g", kMaxSequenceNumber, kValueTypeForSeek),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("hello", 200, ValueType::kTypeValue)));
+
+  // When start user key is prefix of limit user key
+  AssertEqual(IKey("foo", 100, ValueType::kTypeValue),
+              Shorten(IKey("foo", 100, ValueType::kTypeValue),
+                      IKey("foobar", 200, ValueType::kTypeValue)));
+
+  // When limit user key is prefix of start user key
+  AssertEqual(IKey("foobar", 100, ValueType::kTypeValue),
+              Shorten(IKey("foobar", 100, ValueType::kTypeValue),
+                      IKey("foo", 200, ValueType::kTypeValue)));
+}
+
+void FormatTest_InternalKeyShortestSuccessor() {
+  AssertEqual(IKey("g", kMaxSequenceNumber, kValueTypeForSeek),
+              ShortSuccessor(IKey("foo", 100, ValueType::kTypeValue)));
+  AssertEqual(IKey("\xff\xff", 100, ValueType::kTypeValue),
+              ShortSuccessor(IKey("\xff\xff", 100, ValueType::kTypeValue)));
+}
+
+void FormatTest_ParsedInternalKeyDebugString() {
+  ParsedInternalKey key{"The \"key\" in 'single quotes'", 42,
+                        ValueType::kTypeValue};
+
+  AssertEqual("'The \"key\" in 'single quotes'' @ 42 : 1", key.DebugString());
+}
+
+void FormatTest_InternalKeyDebugString() {
+  InternalKey key{"The \"key\" in 'single quotes'", 42, ValueType::kTypeValue};
+  AssertEqual("'The \"key\" in 'single quotes'' @ 42 : 1", key.DebugString());
+
+  InternalKey invalid_key;
+  AssertEqual("(bad)", invalid_key.DebugString());
+}

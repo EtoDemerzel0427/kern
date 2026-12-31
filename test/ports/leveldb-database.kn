@@ -1,0 +1,8 @@
+// The unit tests of LevelDB that use whole databases, in the port
+// (ports/leveldb), see leveldb.kn. The slowest ones, which write hundreds
+// of megabytes, are left to "leveldb AutoCompact Issue" by hand.
+//
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: %kernc -O2 %S/../../ports/leveldb -o %t/leveldb
+// RUN: env TEST_TMPDIR=%t %t/leveldb DBTest Harness Recovery Corruption \
+// RUN:   Fault Skip Table > %t/database.txt

@@ -1,0 +1,378 @@
+// LevelDB in Kern: db/version_set_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::AddBoundaryInputs;
+using leveldb::BytewiseComparator;
+using leveldb::Delete;
+using leveldb::FileMetaData;
+using leveldb::FindFile;
+using leveldb::InternalKey;
+using leveldb::InternalKeyComparator;
+using leveldb::New;
+using leveldb::SequenceNumber;
+using leveldb::Slice;
+using leveldb::SomeFileOverlapsRange;
+using leveldb::ValueType;
+
+class FindFileTest : public Test {
+ public:
+  FindFileTest() : disjoint_sorted_files_(true) {}
+
+  ~FindFileTest() {
+    for (int32_t i = 0; size_t(i) < files_.size(); i++) {
+      Delete(files_[size_t(i)]);
+    }
+  }
+
+  void Add(const char* smallest, const char* largest,
+           SequenceNumber smallest_seq = 100,
+           SequenceNumber largest_seq = 100) {
+    FileMetaData* f = New<FileMetaData>();
+    f->number = files_.size() + 1;
+    f->smallest = InternalKey(smallest, smallest_seq, ValueType::kTypeValue);
+    f->largest = InternalKey(largest, largest_seq, ValueType::kTypeValue);
+    files_.push_back(f);
+  }
+
+  int32_t Find(const char* key) {
+    InternalKey target{key, 100, ValueType::kTypeValue};
+    InternalKeyComparator cmp{BytewiseComparator()};
+    return FindFile(cmp, files_, target.Encode());
+  }
+
+  bool Overlaps(const char* smallest, const char* largest) {
+    InternalKeyComparator cmp{BytewiseComparator()};
+    Slice s{smallest != nullptr ? smallest : ""};
+    Slice l{largest != nullptr ? largest : ""};
+    return SomeFileOverlapsRange(cmp, disjoint_sorted_files_, files_,
+                                 (smallest != nullptr ? &s : nullptr),
+                                 (largest != nullptr ? &l : nullptr));
+  }
+
+  bool disjoint_sorted_files_ = false;
+
+ private:
+  std::vector<FileMetaData*> files_;
+};
+
+class FindFileTest_Empty : public FindFileTest {
+ public:
+  void Run() {
+    AssertEqual(0, Find(c"foo"));
+    std::assert(!Overlaps(c"a", c"z"));
+    std::assert(!Overlaps(nullptr, c"z"));
+    std::assert(!Overlaps(c"a", nullptr));
+    std::assert(!Overlaps(nullptr, nullptr));
+  }
+};
+
+class FindFileTest_Single : public FindFileTest {
+ public:
+  void Run() {
+    Add(c"p", c"q");
+    AssertEqual(0, Find(c"a"));
+    AssertEqual(0, Find(c"p"));
+    AssertEqual(0, Find(c"p1"));
+    AssertEqual(0, Find(c"q"));
+    AssertEqual(1, Find(c"q1"));
+    AssertEqual(1, Find(c"z"));
+
+    std::assert(!Overlaps(c"a", c"b"));
+    std::assert(!Overlaps(c"z1", c"z2"));
+    std::assert(Overlaps(c"a", c"p"));
+    std::assert(Overlaps(c"a", c"q"));
+    std::assert(Overlaps(c"a", c"z"));
+    std::assert(Overlaps(c"p", c"p1"));
+    std::assert(Overlaps(c"p", c"q"));
+    std::assert(Overlaps(c"p", c"z"));
+    std::assert(Overlaps(c"p1", c"p2"));
+    std::assert(Overlaps(c"p1", c"z"));
+    std::assert(Overlaps(c"q", c"q"));
+    std::assert(Overlaps(c"q", c"q1"));
+
+    std::assert(!Overlaps(nullptr, c"j"));
+    std::assert(!Overlaps(c"r", nullptr));
+    std::assert(Overlaps(nullptr, c"p"));
+    std::assert(Overlaps(nullptr, c"p1"));
+    std::assert(Overlaps(c"q", nullptr));
+    std::assert(Overlaps(nullptr, nullptr));
+  }
+};
+
+class FindFileTest_Multiple : public FindFileTest {
+ public:
+  void Run() {
+    Add(c"150", c"200");
+    Add(c"200", c"250");
+    Add(c"300", c"350");
+    Add(c"400", c"450");
+    AssertEqual(0, Find(c"100"));
+    AssertEqual(0, Find(c"150"));
+    AssertEqual(0, Find(c"151"));
+    AssertEqual(0, Find(c"199"));
+    AssertEqual(0, Find(c"200"));
+    AssertEqual(1, Find(c"201"));
+    AssertEqual(1, Find(c"249"));
+    AssertEqual(1, Find(c"250"));
+    AssertEqual(2, Find(c"251"));
+    AssertEqual(2, Find(c"299"));
+    AssertEqual(2, Find(c"300"));
+    AssertEqual(2, Find(c"349"));
+    AssertEqual(2, Find(c"350"));
+    AssertEqual(3, Find(c"351"));
+    AssertEqual(3, Find(c"400"));
+    AssertEqual(3, Find(c"450"));
+    AssertEqual(4, Find(c"451"));
+
+    std::assert(!Overlaps(c"100", c"149"));
+    std::assert(!Overlaps(c"251", c"299"));
+    std::assert(!Overlaps(c"451", c"500"));
+    std::assert(!Overlaps(c"351", c"399"));
+
+    std::assert(Overlaps(c"100", c"150"));
+    std::assert(Overlaps(c"100", c"200"));
+    std::assert(Overlaps(c"100", c"300"));
+    std::assert(Overlaps(c"100", c"400"));
+    std::assert(Overlaps(c"100", c"500"));
+    std::assert(Overlaps(c"375", c"400"));
+    std::assert(Overlaps(c"450", c"450"));
+    std::assert(Overlaps(c"450", c"500"));
+  }
+};
+
+class FindFileTest_MultipleNullBoundaries : public FindFileTest {
+ public:
+  void Run() {
+    Add(c"150", c"200");
+    Add(c"200", c"250");
+    Add(c"300", c"350");
+    Add(c"400", c"450");
+    std::assert(!Overlaps(nullptr, c"149"));
+    std::assert(!Overlaps(c"451", nullptr));
+    std::assert(Overlaps(nullptr, nullptr));
+    std::assert(Overlaps(nullptr, c"150"));
+    std::assert(Overlaps(nullptr, c"199"));
+    std::assert(Overlaps(nullptr, c"200"));
+    std::assert(Overlaps(nullptr, c"201"));
+    std::assert(Overlaps(nullptr, c"400"));
+    std::assert(Overlaps(nullptr, c"800"));
+    std::assert(Overlaps(c"100", nullptr));
+    std::assert(Overlaps(c"200", nullptr));
+    std::assert(Overlaps(c"449", nullptr));
+    std::assert(Overlaps(c"450", nullptr));
+  }
+};
+
+class FindFileTest_OverlapSequenceChecks : public FindFileTest {
+ public:
+  void Run() {
+    Add(c"200", c"200", 5000, 3000);
+    std::assert(!Overlaps(c"199", c"199"));
+    std::assert(!Overlaps(c"201", c"300"));
+    std::assert(Overlaps(c"200", c"200"));
+    std::assert(Overlaps(c"190", c"200"));
+    std::assert(Overlaps(c"200", c"210"));
+  }
+};
+
+class FindFileTest_OverlappingFiles : public FindFileTest {
+ public:
+  void Run() {
+    Add(c"150", c"600");
+    Add(c"400", c"500");
+    disjoint_sorted_files_ = false;
+    std::assert(!Overlaps(c"100", c"149"));
+    std::assert(!Overlaps(c"601", c"700"));
+    std::assert(Overlaps(c"100", c"150"));
+    std::assert(Overlaps(c"100", c"200"));
+    std::assert(Overlaps(c"100", c"300"));
+    std::assert(Overlaps(c"100", c"400"));
+    std::assert(Overlaps(c"100", c"500"));
+    std::assert(Overlaps(c"375", c"400"));
+    std::assert(Overlaps(c"450", c"450"));
+    std::assert(Overlaps(c"450", c"500"));
+    std::assert(Overlaps(c"450", c"700"));
+    std::assert(Overlaps(c"600", c"700"));
+  }
+};
+
+
+class AddBoundaryInputsTest : public Test {
+ public:
+  std::vector<FileMetaData*> level_files_;
+  std::vector<FileMetaData*> compaction_files_;
+  std::vector<FileMetaData*> all_files_;
+  InternalKeyComparator icmp_;
+
+  AddBoundaryInputsTest() : icmp_(BytewiseComparator()) {}
+
+  ~AddBoundaryInputsTest() {
+    for (size_t i = 0; i < all_files_.size(); ++i) {
+      Delete(all_files_[i]);
+    }
+    all_files_.clear();
+  }
+
+  FileMetaData* CreateFileMetaData(uint64_t number, InternalKey smallest,
+                                   InternalKey largest) {
+    FileMetaData* f = New<FileMetaData>();
+    f->number = number;
+    f->smallest = smallest;
+    f->largest = largest;
+    all_files_.push_back(f);
+    return f;
+  }
+};
+
+class AddBoundaryInputsTest_TestEmptyFileSets : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    std::assert(compaction_files_.empty());
+    std::assert(level_files_.empty());
+  }
+};
+
+class AddBoundaryInputsTest_TestEmptyLevelFiles : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    FileMetaData* f1 = CreateFileMetaData(
+        1, InternalKey("100", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 1, ValueType::kTypeValue)));
+    compaction_files_.push_back(f1);
+
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    AssertEqual(1, compaction_files_.size());
+    AssertEqual(f1, compaction_files_[0]);
+    std::assert(level_files_.empty());
+  }
+};
+
+class AddBoundaryInputsTest_TestEmptyCompactionFiles
+    : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    FileMetaData* f1 = CreateFileMetaData(
+        1, InternalKey("100", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 1, ValueType::kTypeValue)));
+    level_files_.push_back(f1);
+
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    std::assert(compaction_files_.empty());
+    AssertEqual(1, level_files_.size());
+    AssertEqual(f1, level_files_[0]);
+  }
+};
+
+class AddBoundaryInputsTest_TestNoBoundaryFiles : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    FileMetaData* f1 = CreateFileMetaData(
+        1, InternalKey("100", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 1, ValueType::kTypeValue)));
+    FileMetaData* f2 = CreateFileMetaData(
+        1, InternalKey("200", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("200", 1, ValueType::kTypeValue)));
+    FileMetaData* f3 = CreateFileMetaData(
+        1, InternalKey("300", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("300", 1, ValueType::kTypeValue)));
+
+    level_files_.push_back(f3);
+    level_files_.push_back(f2);
+    level_files_.push_back(f1);
+    compaction_files_.push_back(f2);
+    compaction_files_.push_back(f3);
+
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    AssertEqual(2, compaction_files_.size());
+  }
+};
+
+class AddBoundaryInputsTest_TestOneBoundaryFiles
+    : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    FileMetaData* f1 = CreateFileMetaData(
+        1, InternalKey("100", 3, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 2, ValueType::kTypeValue)));
+    FileMetaData* f2 = CreateFileMetaData(
+        1, InternalKey("100", 1, ValueType::kTypeValue),
+        InternalKey(InternalKey("200", 3, ValueType::kTypeValue)));
+    FileMetaData* f3 = CreateFileMetaData(
+        1, InternalKey("300", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("300", 1, ValueType::kTypeValue)));
+
+    level_files_.push_back(f3);
+    level_files_.push_back(f2);
+    level_files_.push_back(f1);
+    compaction_files_.push_back(f1);
+
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    AssertEqual(2, compaction_files_.size());
+    AssertEqual(f1, compaction_files_[0]);
+    AssertEqual(f2, compaction_files_[1]);
+  }
+};
+
+class AddBoundaryInputsTest_TestTwoBoundaryFiles
+    : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    FileMetaData* f1 = CreateFileMetaData(
+        1, InternalKey("100", 6, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 5, ValueType::kTypeValue)));
+    FileMetaData* f2 = CreateFileMetaData(
+        1, InternalKey("100", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("300", 1, ValueType::kTypeValue)));
+    FileMetaData* f3 = CreateFileMetaData(
+        1, InternalKey("100", 4, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 3, ValueType::kTypeValue)));
+
+    level_files_.push_back(f2);
+    level_files_.push_back(f3);
+    level_files_.push_back(f1);
+    compaction_files_.push_back(f1);
+
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    AssertEqual(3, compaction_files_.size());
+    AssertEqual(f1, compaction_files_[0]);
+    AssertEqual(f3, compaction_files_[1]);
+    AssertEqual(f2, compaction_files_[2]);
+  }
+};
+
+class AddBoundaryInputsTest_TestDisjoinFilePointers
+    : public AddBoundaryInputsTest {
+ public:
+  void Run() {
+    FileMetaData* f1 = CreateFileMetaData(
+        1, InternalKey("100", 6, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 5, ValueType::kTypeValue)));
+    FileMetaData* f2 = CreateFileMetaData(
+        1, InternalKey("100", 6, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 5, ValueType::kTypeValue)));
+    FileMetaData* f3 = CreateFileMetaData(
+        1, InternalKey("100", 2, ValueType::kTypeValue),
+        InternalKey(InternalKey("300", 1, ValueType::kTypeValue)));
+    FileMetaData* f4 = CreateFileMetaData(
+        1, InternalKey("100", 4, ValueType::kTypeValue),
+        InternalKey(InternalKey("100", 3, ValueType::kTypeValue)));
+
+    level_files_.push_back(f2);
+    level_files_.push_back(f3);
+    level_files_.push_back(f4);
+
+    compaction_files_.push_back(f1);
+
+    AddBoundaryInputs(icmp_, level_files_, &compaction_files_);
+    AssertEqual(3, compaction_files_.size());
+    AssertEqual(f1, compaction_files_[0]);
+    AssertEqual(f4, compaction_files_[1]);
+    AssertEqual(f3, compaction_files_[2]);
+  }
+};

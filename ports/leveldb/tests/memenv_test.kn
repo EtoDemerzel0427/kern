@@ -1,0 +1,290 @@
+// LevelDB in Kern: helpers/memenv/memenv_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::DB;
+using leveldb::DBImpl;
+using leveldb::Delete;
+using leveldb::DeleteChars;
+using leveldb::Env;
+using leveldb::FileLock;
+using leveldb::Iterator;
+using leveldb::NewChars;
+using leveldb::NewMemEnv;
+using leveldb::Options;
+using leveldb::RandomAccessFile;
+using leveldb::ReadOptions;
+using leveldb::SequentialFile;
+using leveldb::Slice;
+using leveldb::WritableFile;
+using leveldb::WriteOptions;
+using leveldb::WriteStringToFile;
+
+class MemEnvTest : public Test {
+ public:
+  MemEnvTest() : env_(NewMemEnv(Env::Default())) {}
+  ~MemEnvTest() { Delete(env_); }
+
+  Env* env_ = nullptr;
+};
+
+class MemEnvTest_Basics : public MemEnvTest {
+ public:
+  void Run() {
+    uint64_t file_size = 0;
+    WritableFile* writable_file = nullptr;
+    std::vector<std::string> children;
+
+    AssertOk(env_->CreateDir("/dir"));
+
+    // Check that the directory is empty.
+    std::assert(!env_->FileExists("/dir/non_existent"));
+    std::assert(!env_->GetFileSize("/dir/non_existent", &file_size).ok());
+    AssertOk(env_->GetChildren("/dir", &children));
+    AssertEqual(0, children.size());
+
+    // Create a file.
+    AssertOk(env_->NewWritableFile("/dir/f", &writable_file));
+    AssertOk(env_->GetFileSize("/dir/f", &file_size));
+    AssertEqual(0, file_size);
+    Delete(writable_file);
+
+    // Check that the file exists.
+    std::assert(env_->FileExists("/dir/f"));
+    AssertOk(env_->GetFileSize("/dir/f", &file_size));
+    AssertEqual(0, file_size);
+    AssertOk(env_->GetChildren("/dir", &children));
+    AssertEqual(1, children.size());
+    AssertEqual("f", children[0]);
+
+    // Write to the file.
+    AssertOk(env_->NewWritableFile("/dir/f", &writable_file));
+    AssertOk(writable_file->Append("abc"));
+    Delete(writable_file);
+
+    // Check that append works.
+    AssertOk(env_->NewAppendableFile("/dir/f", &writable_file));
+    AssertOk(env_->GetFileSize("/dir/f", &file_size));
+    AssertEqual(3, file_size);
+    AssertOk(writable_file->Append("hello"));
+    Delete(writable_file);
+
+    // Check for expected size.
+    AssertOk(env_->GetFileSize("/dir/f", &file_size));
+    AssertEqual(8, file_size);
+
+    // Check that renaming works.
+    std::assert(!env_->RenameFile("/dir/non_existent", "/dir/g").ok());
+    AssertOk(env_->RenameFile("/dir/f", "/dir/g"));
+    std::assert(!env_->FileExists("/dir/f"));
+    std::assert(env_->FileExists("/dir/g"));
+    AssertOk(env_->GetFileSize("/dir/g", &file_size));
+    AssertEqual(8, file_size);
+
+    // Check that opening non-existent file fails.
+    SequentialFile* seq_file = nullptr;
+    RandomAccessFile* rand_file = nullptr;
+    std::assert(!env_->NewSequentialFile("/dir/non_existent", &seq_file).ok());
+    std::assert(seq_file == nullptr);
+    std::assert(
+        !env_->NewRandomAccessFile("/dir/non_existent", &rand_file).ok());
+    std::assert(rand_file == nullptr);
+
+    // Check that deleting works.
+    std::assert(!env_->RemoveFile("/dir/non_existent").ok());
+    AssertOk(env_->RemoveFile("/dir/g"));
+    std::assert(!env_->FileExists("/dir/g"));
+    AssertOk(env_->GetChildren("/dir", &children));
+    AssertEqual(0, children.size());
+    AssertOk(env_->RemoveDir("/dir"));
+  }
+};
+
+class MemEnvTest_ReadWrite : public MemEnvTest {
+ public:
+  void Run() {
+    WritableFile* writable_file = nullptr;
+    SequentialFile* seq_file = nullptr;
+    RandomAccessFile* rand_file = nullptr;
+    Slice result;
+    std::array<char, 100> scratch{};
+
+    AssertOk(env_->CreateDir("/dir"));
+
+    AssertOk(env_->NewWritableFile("/dir/f", &writable_file));
+    AssertOk(writable_file->Append("hello "));
+    AssertOk(writable_file->Append("world"));
+    Delete(writable_file);
+
+    // Read sequentially.
+    AssertOk(env_->NewSequentialFile("/dir/f", &seq_file));
+    AssertOk(seq_file->Read(5, &result, scratch.data()));  // Read "hello".
+    AssertEqual(0, result.compare("hello"));
+    AssertOk(seq_file->Skip(1));
+    AssertOk(seq_file->Read(1000, &result, scratch.data()));  // Read "world".
+    AssertEqual(0, result.compare("world"));
+    AssertOk(seq_file->Read(1000, &result,
+                            scratch.data()));  // Try reading past EOF.
+    AssertEqual(0, result.size());
+    AssertOk(seq_file->Skip(100));  // Try to skip past end of file.
+    AssertOk(seq_file->Read(1000, &result, scratch.data()));
+    AssertEqual(0, result.size());
+    Delete(seq_file);
+
+    // Random reads.
+    AssertOk(env_->NewRandomAccessFile("/dir/f", &rand_file));
+    AssertOk(rand_file->Read(6, 5, &result, scratch.data()));  // Read "world".
+    AssertEqual(0, result.compare("world"));
+    AssertOk(rand_file->Read(0, 5, &result, scratch.data()));  // Read "hello".
+    AssertEqual(0, result.compare("hello"));
+    AssertOk(rand_file->Read(10, 100, &result, scratch.data()));  // Read "d".
+    AssertEqual(0, result.compare("d"));
+
+    // Too high offset.
+    std::assert(!rand_file->Read(1000, 5, &result, scratch.data()).ok());
+    Delete(rand_file);
+  }
+};
+
+class MemEnvTest_Locks : public MemEnvTest {
+ public:
+  void Run() {
+    FileLock* lock = nullptr;
+
+    // These are no-ops, but we test they return success.
+    AssertOk(env_->LockFile("some file", &lock));
+    AssertOk(env_->UnlockFile(lock));
+  }
+};
+
+class MemEnvTest_Misc : public MemEnvTest {
+ public:
+  void Run() {
+    std::string test_dir;
+    AssertOk(env_->GetTestDirectory(&test_dir));
+    std::assert(!test_dir.empty());
+
+    WritableFile* writable_file = nullptr;
+    AssertOk(env_->NewWritableFile("/a/b", &writable_file));
+
+    // These are no-ops, but we test they return success.
+    AssertOk(writable_file->Sync());
+    AssertOk(writable_file->Flush());
+    AssertOk(writable_file->Close());
+    Delete(writable_file);
+  }
+};
+
+class MemEnvTest_LargeWrite : public MemEnvTest {
+ public:
+  void Run() {
+    const size_t kWriteSize = 300 * 1024;
+    char* scratch = NewChars(kWriteSize * 2);
+
+    std::string write_data;
+    for (size_t i = 0; i < kWriteSize; ++i) {
+      write_data.append(1, static_cast<char>(i));
+    }
+
+    WritableFile* writable_file = nullptr;
+    AssertOk(env_->NewWritableFile("/dir/f", &writable_file));
+    AssertOk(writable_file->Append("foo"));
+    AssertOk(writable_file->Append(write_data));
+    Delete(writable_file);
+
+    SequentialFile* seq_file = nullptr;
+    Slice result;
+    AssertOk(env_->NewSequentialFile("/dir/f", &seq_file));
+    AssertOk(seq_file->Read(3, &result, scratch));  // Read "foo".
+    AssertEqual(0, result.compare("foo"));
+
+    size_t read = 0;
+    std::string read_data;
+    while (read < kWriteSize) {
+      AssertOk(seq_file->Read(kWriteSize - read, &result, scratch));
+      read_data.append(std::string_view{result.data(), result.size()});
+      read += result.size();
+    }
+    std::assert(write_data == read_data);
+    Delete(seq_file);
+    DeleteChars(scratch);
+  }
+};
+
+class MemEnvTest_OverwriteOpenFile : public MemEnvTest {
+ public:
+  void Run() {
+    const std::string_view kWrite1Data = "Write #1 data";
+    constexpr size_t kFileDataLen = 13;
+    const std::string kTestFileName = TempDir() + "leveldb-TestFile.dat";
+
+    AssertOk(WriteStringToFile(env_, kWrite1Data, kTestFileName));
+
+    RandomAccessFile* rand_file = nullptr;
+    AssertOk(env_->NewRandomAccessFile(kTestFileName, &rand_file));
+
+    const std::string_view kWrite2Data = "Write #2 data";
+    AssertOk(WriteStringToFile(env_, kWrite2Data, kTestFileName));
+
+    // Verify that overwriting an open file will result in the new file data
+    // being read from files opened before the write.
+    Slice result;
+    std::array<char, size_t(kFileDataLen)> scratch{};
+    AssertOk(rand_file->Read(0, kFileDataLen, &result, scratch.data()));
+    AssertEqual(0, result.compare(kWrite2Data));
+
+    Delete(rand_file);
+  }
+};
+
+class MemEnvTest_DBTest : public MemEnvTest {
+ public:
+  void Run() {
+    Options options;
+    options.create_if_missing = true;
+    options.env = env_;
+    DB* db = nullptr;
+
+    const std::array<Slice, 3> keys = {Slice("aaa"), Slice("bbb"),
+                                       Slice("ccc")};
+    const std::array<Slice, 3> vals = {Slice("foo"), Slice("bar"),
+                                       Slice("baz")};
+
+    AssertOk(DB::Open(options, "/dir/db", &db));
+    for (size_t i = 0; i < 3; ++i) {
+      AssertOk(db->Put(WriteOptions(), keys[i], vals[i]));
+    }
+
+    for (size_t i = 0; i < 3; ++i) {
+      std::string res;
+      AssertOk(db->Get(ReadOptions(), keys[i], &res));
+      std::assert(res == vals[i]);
+    }
+
+    Iterator* iterator = db->NewIterator(ReadOptions());
+    iterator->SeekToFirst();
+    for (size_t i = 0; i < 3; ++i) {
+      std::assert(iterator->Valid());
+      std::assert(keys[i] == iterator->key());
+      std::assert(vals[i] == iterator->value());
+      iterator->Next();
+    }
+    std::assert(!iterator->Valid());
+    Delete(iterator);
+
+    DBImpl* dbi = reinterpret_cast<DBImpl*>(db);
+    AssertOk(dbi->TEST_CompactMemTable());
+
+    for (size_t i = 0; i < 3; ++i) {
+      std::string res;
+      AssertOk(db->Get(ReadOptions(), keys[i], &res));
+      std::assert(res == vals[i]);
+    }
+
+    Delete(db);
+  }
+};

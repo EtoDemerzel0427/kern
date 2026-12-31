@@ -1,0 +1,358 @@
+// LevelDB in Kern: db/recovery_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::CurrentFileName;
+using leveldb::DB;
+using leveldb::DBImpl;
+using leveldb::Delete;
+using leveldb::DestroyDB;
+using leveldb::Env;
+using leveldb::FileType;
+using leveldb::LogFileName;
+using leveldb::LogWriter;
+using leveldb::Options;
+using leveldb::ParseFileName;
+using leveldb::ReadFileToString;
+using leveldb::ReadOptions;
+using leveldb::SequenceNumber;
+using leveldb::Slice;
+using leveldb::Snapshot;
+using leveldb::Status;
+using leveldb::WritableFile;
+using leveldb::WriteBatch;
+using leveldb::WriteBatchInternal;
+using leveldb::WriteOptions;
+
+class RecoveryTest : public Test {
+ public:
+  RecoveryTest() : env_(Env::Default()), db_(nullptr) {
+    dbname_ = TempDir() + "recovery_test";
+    DestroyDB(dbname_, Options());
+    Open();
+  }
+
+  ~RecoveryTest() {
+    Close();
+    DestroyDB(dbname_, Options());
+  }
+
+  DBImpl* dbfull() const { return reinterpret_cast<DBImpl*>(db_); }
+  Env* env() const { return env_; }
+
+  bool CanAppend() {
+    WritableFile* tmp = nullptr;
+    Status s = env_->NewAppendableFile(CurrentFileName(dbname_), &tmp);
+    Delete(tmp);
+    if (s.IsNotSupportedError()) {
+      return false;
+    } else {
+      return true;
+    }
+  }
+
+  void Close() {
+    Delete(db_);
+    db_ = nullptr;
+  }
+
+  Status OpenWithStatus(Options* options = nullptr) {
+    Close();
+    Options opts;
+    if (options != nullptr) {
+      opts = *options;
+    } else {
+      opts.reuse_logs = true;  // TODO(sanjay): test both ways
+      opts.create_if_missing = true;
+    }
+    if (opts.env == nullptr) {
+      opts.env = env_;
+    }
+    return DB::Open(opts, dbname_, &db_);
+  }
+
+  void Open(Options* options = nullptr) {
+    AssertOk(OpenWithStatus(options));
+    AssertEqual(1, NumLogs());
+  }
+
+  Status Put(const std::string& k, const std::string& v) {
+    return db_->Put(WriteOptions(), k, v);
+  }
+
+  std::string Get(const std::string& k, const Snapshot* snapshot = nullptr) {
+    std::string result;
+    Status s = db_->Get(ReadOptions(), k, &result);
+    if (s.IsNotFound()) {
+      result = "NOT_FOUND";
+    } else if (!s.ok()) {
+      result = s.ToString();
+    }
+    return result;
+  }
+
+  std::string ManifestFileName() {
+    std::string current;
+    AssertOk(
+        ReadFileToString(env_, CurrentFileName(dbname_), &current));
+    size_t len = current.size();
+    if (len > 0 && current[len - 1] == '\n') {
+      current.resize(len - 1);
+    }
+    return dbname_ + "/" + current;
+  }
+
+  std::string LogName(uint64_t number) { return LogFileName(dbname_, number); }
+
+  size_t RemoveLogFiles() {
+    // Linux allows unlinking open files, but Windows does not.
+    // Closing the db allows for file deletion.
+    Close();
+    std::vector<uint64_t> logs = GetFiles(FileType::kLogFile);
+    for (size_t i = 0; i < logs.size(); i++) {
+      AssertOk(env_->RemoveFile(LogName(logs[i])));
+    }
+    return logs.size();
+  }
+
+  void RemoveManifestFile() {
+    AssertOk(env_->RemoveFile(ManifestFileName()));
+  }
+
+  uint64_t FirstLogFile() { return GetFiles(FileType::kLogFile)[0]; }
+
+  std::vector<uint64_t> GetFiles(FileType t) {
+    std::vector<std::string> filenames;
+    AssertOk(env_->GetChildren(dbname_, &filenames));
+    std::vector<uint64_t> result;
+    for (size_t i = 0; i < filenames.size(); i++) {
+      uint64_t number = 0;
+      FileType type = FileType::kLogFile;
+      if (ParseFileName(filenames[i], &number, &type) && type == t) {
+        result.push_back(number);
+      }
+    }
+    return result;
+  }
+
+  int32_t NumLogs() { return int32_t(GetFiles(FileType::kLogFile).size()); }
+
+  int32_t NumTables() { return int32_t(GetFiles(FileType::kTableFile).size()); }
+
+  uint64_t FileSize(const std::string& fname) {
+    uint64_t result = 0;
+    AssertOk(env_->GetFileSize(fname, &result));
+    return result;
+  }
+
+  void CompactMemTable() { dbfull()->TEST_CompactMemTable(); }
+
+  // Directly construct a log file that sets key to val.
+  void MakeLogFile(uint64_t lognum, SequenceNumber seq, Slice key, Slice val) {
+    std::string fname = LogFileName(dbname_, lognum);
+    WritableFile* file = nullptr;
+    AssertOk(env_->NewWritableFile(fname, &file));
+    LogWriter writer{file};
+    WriteBatch batch;
+    batch.Put(key, val);
+    WriteBatchInternal::SetSequence(&batch, seq);
+    AssertOk(writer.AddRecord(WriteBatchInternal::Contents(&batch)));
+    AssertOk(file->Flush());
+    Delete(file);
+  }
+
+ private:
+  std::string dbname_;
+  Env* env_ = nullptr;
+  DB* db_ = nullptr;
+};
+
+class RecoveryTest_ManifestReused : public RecoveryTest {
+ public:
+  void Run() {
+    if (!CanAppend()) {
+      return;
+    }
+    AssertOk(Put("foo", "bar"));
+    Close();
+    std::string old_manifest = ManifestFileName();
+    Open();
+    AssertEqual(old_manifest, ManifestFileName());
+    AssertEqual("bar", Get("foo"));
+    Open();
+    AssertEqual(old_manifest, ManifestFileName());
+    AssertEqual("bar", Get("foo"));
+  }
+};
+
+class RecoveryTest_LargeManifestCompacted : public RecoveryTest {
+ public:
+  void Run() {
+    if (!CanAppend()) {
+      return;
+    }
+    AssertOk(Put("foo", "bar"));
+    Close();
+    std::string old_manifest = ManifestFileName();
+
+    // Pad with zeroes to make manifest file very big.
+    {
+      uint64_t len = FileSize(old_manifest);
+      WritableFile* file = nullptr;
+      AssertOk(env()->NewAppendableFile(old_manifest, &file));
+      std::string zeroes{3 * 1048576 - static_cast<size_t>(len), '\0'};
+      AssertOk(file->Append(zeroes));
+      AssertOk(file->Flush());
+      Delete(file);
+    }
+
+    Open();
+    std::string new_manifest = ManifestFileName();
+    std::assert(old_manifest != new_manifest);
+    std::assert(10000 > FileSize(new_manifest));
+    AssertEqual("bar", Get("foo"));
+
+    Open();
+    AssertEqual(new_manifest, ManifestFileName());
+    AssertEqual("bar", Get("foo"));
+  }
+};
+
+class RecoveryTest_NoLogFiles : public RecoveryTest {
+ public:
+  void Run() {
+    AssertOk(Put("foo", "bar"));
+    AssertEqual(1, RemoveLogFiles());
+    Open();
+    AssertEqual("NOT_FOUND", Get("foo"));
+    Open();
+    AssertEqual("NOT_FOUND", Get("foo"));
+  }
+};
+
+class RecoveryTest_LogFileReuse : public RecoveryTest {
+ public:
+  void Run() {
+    if (!CanAppend()) {
+      return;
+    }
+    for (int32_t i = 0; i < 2; i++) {
+      AssertOk(Put("foo", "bar"));
+      if (i == 0) {
+        // Compact to ensure current log is empty
+        CompactMemTable();
+      }
+      Close();
+      AssertEqual(1, NumLogs());
+      uint64_t number = FirstLogFile();
+      if (i == 0) {
+        AssertEqual(0, FileSize(LogName(number)));
+      } else {
+        std::assert(0 < FileSize(LogName(number)));
+      }
+      Open();
+      AssertEqual(1, NumLogs());
+      AssertEqual(number, FirstLogFile());
+      AssertEqual("bar", Get("foo"));
+      Open();
+      AssertEqual(1, NumLogs());
+      AssertEqual(number, FirstLogFile());
+      AssertEqual("bar", Get("foo"));
+    }
+  }
+};
+
+class RecoveryTest_MultipleMemTables : public RecoveryTest {
+ public:
+  void Run() {
+    // Make a large log.
+    const int32_t kNum = 1000;
+    for (int32_t i = 0; i < kNum; i++) {
+      const std::string buf = std::format("{:050}", i);
+      AssertOk(Put(buf, buf));
+    }
+    AssertEqual(0, NumTables());
+    Close();
+    AssertEqual(0, NumTables());
+    AssertEqual(1, NumLogs());
+    uint64_t old_log_file = FirstLogFile();
+
+    // Force creation of multiple memtables by reducing the write buffer size.
+    Options opt;
+    opt.reuse_logs = true;
+    opt.write_buffer_size = size_t((kNum * 100) / 2);
+    Open(&opt);
+    std::assert(2 <= NumTables());
+    AssertEqual(1, NumLogs());
+    std::assert(old_log_file != FirstLogFile());
+    for (int32_t i = 0; i < kNum; i++) {
+      const std::string buf = std::format("{:050}", i);
+      AssertEqual(buf, Get(buf));
+    }
+  }
+};
+
+class RecoveryTest_MultipleLogFiles : public RecoveryTest {
+ public:
+  void Run() {
+    AssertOk(Put("foo", "bar"));
+    Close();
+    AssertEqual(1, NumLogs());
+
+    // Make a bunch of uncompacted log files.
+    uint64_t old_log = FirstLogFile();
+    MakeLogFile(old_log + 1, 1000, "hello", "world");
+    MakeLogFile(old_log + 2, 1001, "hi", "there");
+    MakeLogFile(old_log + 3, 1002, "foo", "bar2");
+
+    // Recover and check that all log files were processed.
+    Open();
+    std::assert(1 <= NumTables());
+    AssertEqual(1, NumLogs());
+    uint64_t new_log = FirstLogFile();
+    std::assert(old_log + 3 <= new_log);
+    AssertEqual("bar2", Get("foo"));
+    AssertEqual("world", Get("hello"));
+    AssertEqual("there", Get("hi"));
+
+    // Test that previous recovery produced recoverable state.
+    Open();
+    std::assert(1 <= NumTables());
+    AssertEqual(1, NumLogs());
+    if (CanAppend()) {
+      AssertEqual(new_log, FirstLogFile());
+    }
+    AssertEqual("bar2", Get("foo"));
+    AssertEqual("world", Get("hello"));
+    AssertEqual("there", Get("hi"));
+
+    // Check that introducing an older log file does not cause it to be re-read.
+    Close();
+    MakeLogFile(old_log + 1, 2000, "hello", "stale write");
+    Open();
+    std::assert(1 <= NumTables());
+    AssertEqual(1, NumLogs());
+    if (CanAppend()) {
+      AssertEqual(new_log, FirstLogFile());
+    }
+    AssertEqual("bar2", Get("foo"));
+    AssertEqual("world", Get("hello"));
+    AssertEqual("there", Get("hi"));
+  }
+};
+
+class RecoveryTest_ManifestMissing : public RecoveryTest {
+ public:
+  void Run() {
+    AssertOk(Put("foo", "bar"));
+    Close();
+    RemoveManifestFile();
+
+    Status status = OpenWithStatus();
+    std::assert(status.IsCorruption());
+  }
+};

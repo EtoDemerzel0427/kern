@@ -1,0 +1,134 @@
+// LevelDB in Kern: db/filename_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::CurrentFileName;
+using leveldb::DescriptorFileName;
+using leveldb::FileType;
+using leveldb::InfoLogFileName;
+using leveldb::LockFileName;
+using leveldb::LogFileName;
+using leveldb::OldInfoLogFileName;
+using leveldb::ParseFileName;
+using leveldb::Slice;
+using leveldb::TableFileName;
+using leveldb::TempFileName;
+
+void FileNameTest_Parse() {
+  Slice db;
+  FileType type = FileType::kLogFile;
+  uint64_t number = 0;
+
+  // Successful parses
+  struct Case {
+    std::string_view fname;
+    uint64_t number = 0;
+    FileType type = FileType::kLogFile;
+  };
+  const std::vector<Case> cases = {
+      Case{"100.log", 100, FileType::kLogFile},
+      Case{"0.log", 0, FileType::kLogFile},
+      Case{"0.sst", 0, FileType::kTableFile},
+      Case{"0.ldb", 0, FileType::kTableFile},
+      Case{"CURRENT", 0, FileType::kCurrentFile},
+      Case{"LOCK", 0, FileType::kDBLockFile},
+      Case{"MANIFEST-2", 2, FileType::kDescriptorFile},
+      Case{"MANIFEST-7", 7, FileType::kDescriptorFile},
+      Case{"LOG", 0, FileType::kInfoLogFile},
+      Case{"LOG.old", 0, FileType::kInfoLogFile},
+      Case{"18446744073709551615.log", uint64_t(18446744073709551615),
+           FileType::kLogFile},
+  };
+  for (int32_t i = 0; size_t(i) < cases.size(); i++) {
+    std::string f{cases[size_t(i)].fname};
+    std::assert(ParseFileName(f, &number, &type));
+    AssertEqual(cases[size_t(i)].type, type);
+    AssertEqual(cases[size_t(i)].number, number);
+  }
+
+  // Errors
+  const std::vector<std::string_view> errors = {"",
+                                 "foo",
+                                 "foo-dx-100.log",
+                                 ".log",
+                                 "",
+                                 "manifest",
+                                 "CURREN",
+                                 "CURRENTX",
+                                 "MANIFES",
+                                 "MANIFEST",
+                                 "MANIFEST-",
+                                 "XMANIFEST-3",
+                                 "MANIFEST-3x",
+                                 "LOC",
+                                 "LOCKx",
+                                 "LO",
+                                 "LOGx",
+                                 "18446744073709551616.log",
+                                 "184467440737095516150.log",
+                                 "100",
+                                 "100.",
+                                 "100.lop"};
+  for (int32_t i = 0; size_t(i) < errors.size(); i++) {
+    std::string f = errors[size_t(i)];
+    std::assert(!ParseFileName(f, &number, &type));
+  }
+}
+
+void FileNameTest_Construction() {
+  uint64_t number = 0;
+  FileType type = FileType::kLogFile;
+  std::string fname;
+
+  fname = CurrentFileName("foo");
+  AssertEqual("foo/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(0, number);
+  AssertEqual(FileType::kCurrentFile, type);
+
+  fname = LockFileName("foo");
+  AssertEqual("foo/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(0, number);
+  AssertEqual(FileType::kDBLockFile, type);
+
+  fname = LogFileName("foo", 192);
+  AssertEqual("foo/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(192, number);
+  AssertEqual(FileType::kLogFile, type);
+
+  fname = TableFileName("bar", 200);
+  AssertEqual("bar/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(200, number);
+  AssertEqual(FileType::kTableFile, type);
+
+  fname = DescriptorFileName("bar", 100);
+  AssertEqual("bar/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(100, number);
+  AssertEqual(FileType::kDescriptorFile, type);
+
+  fname = TempFileName("tmp", 999);
+  AssertEqual("tmp/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(999, number);
+  AssertEqual(FileType::kTempFile, type);
+
+  fname = InfoLogFileName("foo");
+  AssertEqual("foo/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(0, number);
+  AssertEqual(FileType::kInfoLogFile, type);
+
+  fname = OldInfoLogFileName("foo");
+  AssertEqual("foo/", std::string(fname.data(), 4));
+  std::assert(ParseFileName(fname.c_str() + 4, &number, &type));
+  AssertEqual(0, number);
+  AssertEqual(FileType::kInfoLogFile, type);
+}

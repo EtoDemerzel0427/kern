@@ -1,0 +1,835 @@
+// LevelDB in Kern: table/table_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::AppendInternalKey;
+using leveldb::Block;
+using leveldb::BlockBuilder;
+using leveldb::BlockContents;
+using leveldb::BytewiseComparator;
+using leveldb::Comparator;
+using leveldb::CompressionType;
+using leveldb::DB;
+using leveldb::Delete;
+using leveldb::DestroyDB;
+using leveldb::InternalKeyComparator;
+using leveldb::Iterator;
+using leveldb::MemTable;
+using leveldb::New;
+using leveldb::Options;
+using leveldb::ParseInternalKey;
+using leveldb::ParsedInternalKey;
+using leveldb::PutFixed32;
+using leveldb::PutVarint32;
+using leveldb::Random;
+using leveldb::RandomAccessFile;
+using leveldb::ReadOptions;
+using leveldb::Slice;
+using leveldb::Status;
+using leveldb::Table;
+using leveldb::TableBuilder;
+using leveldb::ValueType;
+using leveldb::WritableFile;
+using leveldb::WriteBatch;
+using leveldb::WriteBatchInternal;
+using leveldb::WriteOptions;
+using leveldb::kMaxSequenceNumber;
+using leveldb::kNumLevels;
+using leveldb::memcpy;
+
+// Return reverse of "key".
+// Used to test non-lexicographic comparators.
+std::string Reverse(const Slice& key) {
+  std::string str{key.ToString()};
+  std::string rev{""};
+  for (std::string::reverse_iterator rit = str.rbegin(); rit != str.rend();
+       ++rit) {
+    rev.push_back(*rit);
+  }
+  return rev;
+}
+
+class ReverseKeyComparator : public Comparator {
+ public:
+  const char* Name() const override {
+    return c"leveldb.ReverseBytewiseComparator";
+  }
+
+  int32_t Compare(const Slice& a, const Slice& b) const override {
+    return BytewiseComparator()->Compare(Reverse(a), Reverse(b));
+  }
+
+  void FindShortestSeparator(std::string* start,
+                             const Slice& limit) const override {
+    std::string s = Reverse(*start);
+    std::string l = Reverse(limit);
+    BytewiseComparator()->FindShortestSeparator(&s, l);
+    *start = Reverse(s);
+  }
+
+  void FindShortSuccessor(std::string* key) const override {
+    std::string s = Reverse(*key);
+    BytewiseComparator()->FindShortSuccessor(&s);
+    *key = Reverse(s);
+  }
+};
+const ReverseKeyComparator* ReverseComparator() {
+  static const ReverseKeyComparator comparator;
+  return &comparator;
+}
+
+void Increment(const Comparator* cmp, std::string* key) {
+  if (cmp == BytewiseComparator()) {
+    key->push_back('\0');
+  } else {
+    std::assert(cmp == ReverseComparator());
+    std::string rev = Reverse(*key);
+    rev.push_back('\0');
+    *key = Reverse(rev);
+  }
+}
+
+// An STL comparator that uses a Comparator
+struct STLLessThan {
+  const Comparator* cmp = nullptr;
+
+  STLLessThan() : cmp(BytewiseComparator()) {}
+  STLLessThan(const Comparator* c) : cmp(c) {}
+  bool operator()(const std::string& a, const std::string& b) const {
+    return cmp->Compare(Slice(a), Slice(b)) < 0;
+  }
+};
+
+class StringSink : public WritableFile {
+ public:
+
+  const std::string& contents() const { return contents_; }
+
+  Status Close() override { return Status::OK(); }
+  Status Flush() override { return Status::OK(); }
+  Status Sync() override { return Status::OK(); }
+
+  Status Append(const Slice& data) override {
+    contents_.append(std::string_view{data.data(), data.size()});
+    return Status::OK();
+  }
+
+ private:
+  std::string contents_;
+};
+
+class StringSource : public RandomAccessFile {
+ public:
+  StringSource(const Slice& contents)
+      : contents_(contents.data(), contents.size()) {}
+
+  uint64_t Size() const { return contents_.size(); }
+
+  Status Read(uint64_t offset, size_t n, Slice* result,
+              char* scratch) const override {
+    if (size_t(offset) >= contents_.size()) {
+      return Status::InvalidArgument("invalid Read offset");
+    }
+    if (size_t(offset) + n > contents_.size()) {
+      n = contents_.size() - size_t(offset);
+    }
+    memcpy(scratch, &contents_[offset], n);
+    *result = Slice(scratch, n);
+    return Status::OK();
+  }
+
+ private:
+  std::string contents_;
+};
+
+using TableMap = std::flat_map<std::string, std::string, STLLessThan>;
+
+// Helper class for tests to unify the interface between
+// BlockBuilder/TableBuilder and Block/Table.
+class Constructor {
+ public:
+  Constructor(const Comparator* cmp) : data_{STLLessThan(cmp)} {}
+
+  void Add(const std::string& key, const Slice& value) {
+    data_[key] = value.ToString();
+  }
+
+  // Finish constructing the data structure with all the keys that have
+  // been added so far.  Returns the keys in sorted order in "*keys"
+  // and stores the key/value pairs in "*kvmap"
+  void Finish(const Options& options, std::vector<std::string>* keys,
+              TableMap* kvmap) {
+    *kvmap = data_;
+    keys->clear();
+    for (const auto& kvp : data_) {
+      keys->push_back(kvp.first);
+    }
+    data_.clear();
+    Status s = FinishImpl(options, *kvmap);
+    std::assert(s.ok());
+  }
+
+  // Construct the data structure from the data in "data"
+  virtual Status FinishImpl(const Options& options, const TableMap& data) = 0;
+
+  virtual Iterator* NewIterator() const = 0;
+
+  const TableMap& data() const { return data_; }
+
+  virtual DB* db() const { return nullptr; }  // Overridden in DBConstructor
+
+ private:
+  TableMap data_;
+};
+
+class BlockConstructor : public Constructor {
+ public:
+  BlockConstructor(const Comparator* cmp)
+      : Constructor(cmp), comparator_(cmp), block_(nullptr) {}
+  ~BlockConstructor() override { Delete(block_); }
+  Status FinishImpl(const Options& options, const TableMap& data) override {
+    Delete(block_);
+    block_ = nullptr;
+    BlockBuilder builder{&options};
+
+    for (const auto& kvp : data) {
+      builder.Add(kvp.first, kvp.second);
+    }
+    // Open the block
+    data_ = builder.Finish().ToString();
+    BlockContents contents;
+    contents.data = data_;
+    contents.cachable = false;
+    contents.heap_allocated = false;
+    block_ = New<Block>(contents);
+    return Status::OK();
+  }
+  Iterator* NewIterator() const override {
+    return block_->NewIterator(comparator_);
+  }
+
+ private:
+  const Comparator* const comparator_;
+  std::string data_;
+  Block* block_ = nullptr;
+};
+
+class TableConstructor : public Constructor {
+ public:
+  TableConstructor(const Comparator* cmp)
+      : Constructor(cmp), source_(nullptr), table_(nullptr) {}
+  ~TableConstructor() override { Reset(); }
+  Status FinishImpl(const Options& options, const TableMap& data) override {
+    Reset();
+    StringSink sink;
+    TableBuilder builder{options, &sink};
+
+    for (const auto& kvp : data) {
+      builder.Add(kvp.first, kvp.second);
+      AssertOk(builder.status());
+    }
+    Status s = builder.Finish();
+    AssertOk(s);
+
+    AssertEqual(sink.contents().size(), builder.FileSize());
+
+    // Open the table
+    source_ = New<StringSource>(sink.contents());
+    Options table_options;
+    table_options.comparator = options.comparator;
+    return Table::Open(table_options, source_, sink.contents().size(), &table_);
+  }
+
+  Iterator* NewIterator() const override {
+    return table_->NewIterator(ReadOptions());
+  }
+
+  uint64_t ApproximateOffsetOf(const Slice& key) const {
+    return table_->ApproximateOffsetOf(key);
+  }
+
+ private:
+  void Reset() {
+    Delete(table_);
+    Delete(source_);
+    table_ = nullptr;
+    source_ = nullptr;
+  }
+
+  StringSource* source_ = nullptr;
+  Table* table_ = nullptr;
+};
+
+// A helper class that converts internal format keys into user keys
+class KeyConvertingIterator : public Iterator {
+ public:
+  KeyConvertingIterator(Iterator* iter) : iter_(iter) {}
+
+  KeyConvertingIterator(const KeyConvertingIterator&) = delete;
+  KeyConvertingIterator& operator=(const KeyConvertingIterator&) = delete;
+
+  ~KeyConvertingIterator() override { Delete(iter_); }
+
+  bool Valid() const override { return iter_->Valid(); }
+  void Seek(const Slice& target) override {
+    ParsedInternalKey ikey{target, kMaxSequenceNumber, ValueType::kTypeValue};
+    std::string encoded;
+    AppendInternalKey(&encoded, ikey);
+    iter_->Seek(encoded);
+  }
+  void SeekToFirst() override { iter_->SeekToFirst(); }
+  void SeekToLast() override { iter_->SeekToLast(); }
+  void Next() override { iter_->Next(); }
+  void Prev() override { iter_->Prev(); }
+
+  Slice key() const override {
+    std::assert(Valid());
+    ParsedInternalKey key;
+    if (!ParseInternalKey(iter_->key(), &key)) {
+      status_ = Status::Corruption("malformed internal key");
+      return Slice("corrupted key");
+    }
+    return key.user_key;
+  }
+
+  Slice value() const override { return iter_->value(); }
+  Status status() const override {
+    return status_.ok() ? iter_->status() : status_;
+  }
+
+ private:
+  mutable Status status_;
+  Iterator* iter_ = nullptr;
+};
+
+class MemTableConstructor : public Constructor {
+ public:
+  MemTableConstructor(const Comparator* cmp)
+      : Constructor(cmp), internal_comparator_(cmp) {
+    memtable_ = New<MemTable>(internal_comparator_);
+    memtable_->Ref();
+  }
+  ~MemTableConstructor() override { memtable_->Unref(); }
+  Status FinishImpl(const Options& options, const TableMap& data) override {
+    memtable_->Unref();
+    memtable_ = New<MemTable>(internal_comparator_);
+    memtable_->Ref();
+    int32_t seq = 1;
+    for (const auto& kvp : data) {
+      memtable_->Add(uint64_t(seq), ValueType::kTypeValue, kvp.first,
+                     kvp.second);
+      seq++;
+    }
+    return Status::OK();
+  }
+  Iterator* NewIterator() const override {
+    return New<KeyConvertingIterator>(memtable_->NewIterator());
+  }
+
+ private:
+  const InternalKeyComparator internal_comparator_;
+  MemTable* memtable_ = nullptr;
+};
+
+class DBConstructor : public Constructor {
+ public:
+  DBConstructor(const Comparator* cmp)
+      : Constructor(cmp), comparator_(cmp) {
+    db_ = nullptr;
+    NewDB();
+  }
+  ~DBConstructor() override { Delete(db_); }
+  Status FinishImpl(const Options& options, const TableMap& data) override {
+    Delete(db_);
+    db_ = nullptr;
+    NewDB();
+    for (const auto& kvp : data) {
+      WriteBatch batch;
+      batch.Put(kvp.first, kvp.second);
+      std::assert(db_->Write(WriteOptions(), &batch).ok());
+    }
+    return Status::OK();
+  }
+  Iterator* NewIterator() const override {
+    return db_->NewIterator(ReadOptions());
+  }
+
+  DB* db() const override { return db_; }
+
+ private:
+  void NewDB() {
+    std::string name = TempDir() + "table_testdb";
+
+    Options options;
+    options.comparator = comparator_;
+    Status status = DestroyDB(name, options);
+    std::assert(status.ok());
+
+    options.create_if_missing = true;
+    options.error_if_exists = true;
+    options.write_buffer_size = 10000;  // Something small to force merging
+    status = DB::Open(options, name, &db_);
+    std::assert(status.ok());
+  }
+
+  const Comparator* const comparator_;
+  DB* db_ = nullptr;
+};
+
+enum class TestType { TABLE_TEST, BLOCK_TEST, MEMTABLE_TEST, DB_TEST };
+
+struct TestArgs {
+  TestType type = TestType{};
+  bool reverse_compare = false;
+  int32_t restart_interval = 0;
+};
+
+constexpr std::array<TestArgs, 16> kTestArgList = {
+    TestArgs{TestType::TABLE_TEST, false, 16},
+    TestArgs{TestType::TABLE_TEST, false, 1},
+    TestArgs{TestType::TABLE_TEST, false, 1024},
+    TestArgs{TestType::TABLE_TEST, true, 16},
+    TestArgs{TestType::TABLE_TEST, true, 1},
+    TestArgs{TestType::TABLE_TEST, true, 1024},
+
+    TestArgs{TestType::BLOCK_TEST, false, 16},
+    TestArgs{TestType::BLOCK_TEST, false, 1},
+    TestArgs{TestType::BLOCK_TEST, false, 1024},
+    TestArgs{TestType::BLOCK_TEST, true, 16},
+    TestArgs{TestType::BLOCK_TEST, true, 1},
+    TestArgs{TestType::BLOCK_TEST, true, 1024},
+
+    // Restart interval does not matter for memtables
+    TestArgs{TestType::MEMTABLE_TEST, false, 16},
+    TestArgs{TestType::MEMTABLE_TEST, true, 16},
+
+    // Do not bother with restart interval variations for DB
+    TestArgs{TestType::DB_TEST, false, 16},
+    TestArgs{TestType::DB_TEST, true, 16},
+};
+constexpr int32_t kNumTestArgs = int32_t(kTestArgList.size());
+
+class Harness : public Test {
+ public:
+  Harness() : constructor_(nullptr) {}
+
+  void Init(const TestArgs& args) {
+    Delete(constructor_);
+    constructor_ = nullptr;
+    options_ = Options();
+
+    options_.block_restart_interval = args.restart_interval;
+    // Use shorter block size for tests to exercise block boundary
+    // conditions more.
+    options_.block_size = 256;
+    if (args.reverse_compare) {
+      options_.comparator = ReverseComparator();
+    }
+    switch (args.type) {
+      case TestType::TABLE_TEST:
+        constructor_ = New<TableConstructor>(options_.comparator);
+        break;
+      case TestType::BLOCK_TEST:
+        constructor_ = New<BlockConstructor>(options_.comparator);
+        break;
+      case TestType::MEMTABLE_TEST:
+        constructor_ = New<MemTableConstructor>(options_.comparator);
+        break;
+      case TestType::DB_TEST:
+        constructor_ = New<DBConstructor>(options_.comparator);
+        break;
+    }
+  }
+
+  ~Harness() { Delete(constructor_); }
+
+  void Add(const std::string& key, const std::string& value) {
+    constructor_->Add(key, value);
+  }
+
+  void TestAll(Random* rnd) {
+    std::vector<std::string> keys;
+    TableMap data;
+    constructor_->Finish(options_, &keys, &data);
+
+    TestForwardScan(keys, data);
+    TestBackwardScan(keys, data);
+    TestRandomAccess(rnd, keys, data);
+  }
+
+  void TestForwardScan(const std::vector<std::string>& keys,
+                       const TableMap& data) {
+    Iterator* iter = constructor_->NewIterator();
+    std::assert(!iter->Valid());
+    iter->SeekToFirst();
+    for (auto model_iter = data.begin();
+         model_iter != data.end(); ++model_iter) {
+      AssertEqual(ToString(data, model_iter), ToString(iter));
+      iter->Next();
+    }
+    std::assert(!iter->Valid());
+    Delete(iter);
+  }
+
+  void TestBackwardScan(const std::vector<std::string>& keys,
+                        const TableMap& data) {
+    Iterator* iter = constructor_->NewIterator();
+    std::assert(!iter->Valid());
+    iter->SeekToLast();
+    for (auto model_iter = data.rbegin();
+         model_iter != data.rend(); ++model_iter) {
+      AssertEqual(ToString(data, model_iter), ToString(iter));
+      iter->Prev();
+    }
+    std::assert(!iter->Valid());
+    Delete(iter);
+  }
+
+  void TestRandomAccess(Random* rnd, const std::vector<std::string>& keys,
+                        const TableMap& data) {
+    Iterator* iter = constructor_->NewIterator();
+    std::assert(!iter->Valid());
+    auto model_iter = data.begin();
+
+    for (int32_t i = 0; i < 200; i++) {
+      const int32_t toss = int32_t(rnd->Uniform(5));
+      switch (toss) {
+        case 0: {
+          if (iter->Valid()) {
+
+            iter->Next();
+            ++model_iter;
+            AssertEqual(ToString(data, model_iter), ToString(iter));
+          }
+          break;
+        }
+
+        case 1: {
+
+          iter->SeekToFirst();
+          model_iter = data.begin();
+          AssertEqual(ToString(data, model_iter), ToString(iter));
+          break;
+        }
+
+        case 2: {
+          std::string key = PickRandomKey(rnd, keys);
+          model_iter = data.lower_bound(key);
+
+          iter->Seek(Slice(key));
+          AssertEqual(ToString(data, model_iter), ToString(iter));
+          break;
+        }
+
+        case 3: {
+          if (iter->Valid()) {
+
+            iter->Prev();
+            if (model_iter == data.begin()) {
+              model_iter = data.end();  // Wrap around to invalid value
+            } else {
+              --model_iter;
+            }
+            AssertEqual(ToString(data, model_iter), ToString(iter));
+          }
+          break;
+        }
+
+        case 4: {
+
+          iter->SeekToLast();
+          if (keys.empty()) {
+            model_iter = data.end();
+          } else {
+            std::string last = data.rbegin()->first;
+            model_iter = data.lower_bound(last);
+          }
+          AssertEqual(ToString(data, model_iter), ToString(iter));
+          break;
+        }
+      }
+    }
+    Delete(iter);
+  }
+
+  std::string ToString(const TableMap& data,
+                       const TableMap::const_iterator& it) {
+    if (it == data.end()) {
+      return "END";
+    } else {
+      return "'" + it->first + "->" + it->second + "'";
+    }
+  }
+
+  std::string ToString(const TableMap& data,
+                       const TableMap::const_reverse_iterator& it) {
+    if (it == data.rend()) {
+      return "END";
+    } else {
+      return "'" + it->first + "->" + it->second + "'";
+    }
+  }
+
+  std::string ToString(const Iterator* it) {
+    if (!it->Valid()) {
+      return "END";
+    } else {
+      return "'" + it->key().ToString() + "->" + it->value().ToString() + "'";
+    }
+  }
+
+  std::string PickRandomKey(Random* rnd, const std::vector<std::string>& keys) {
+    if (keys.empty()) {
+      return "foo";
+    } else {
+      const int32_t index = int32_t(rnd->Uniform(int32_t(keys.size())));
+      std::string result = keys[size_t(index)];
+      switch (rnd->Uniform(3)) {
+        case 0:
+          // Return an existing key
+          break;
+        case 1: {
+          // Attempt to return something smaller than an existing key
+          if (!result.empty() && result[result.size() - 1] > '\0') {
+            char& last = result[result.size() - 1];
+            last = char(uint8_t(last) - 1);
+          }
+          break;
+        }
+        case 2: {
+          // Return something larger than an existing key
+          Increment(options_.comparator, &result);
+          break;
+        }
+      }
+      return result;
+    }
+  }
+
+  // Returns nullptr if not running against a DB
+  DB* db() const { return constructor_->db(); }
+
+ private:
+  Options options_;
+  Constructor* constructor_ = nullptr;
+};
+
+// Test empty table/block.
+class Harness_Empty : public Harness {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < kNumTestArgs; i++) {
+      Init(kTestArgList[size_t(i)]);
+      Random rnd{uint32_t(0 + 1)};
+      TestAll(&rnd);
+    }
+  }
+};
+
+// Special test for a block with no restart entries.  The C++ leveldb
+// code never generates such blocks, but the Java version of leveldb
+// seems to.
+class Harness_ZeroRestartPointsInBlock : public Harness {
+ public:
+  void Run() {
+    std::array<char, sizeof(uint32_t)> data{};
+    BlockContents contents;
+    contents.data = Slice(data.data(), sizeof(data));
+    contents.cachable = false;
+    contents.heap_allocated = false;
+    Block block{contents};
+    Iterator* iter = block.NewIterator(BytewiseComparator());
+    iter->SeekToFirst();
+    std::assert(!iter->Valid());
+    iter->SeekToLast();
+    std::assert(!iter->Valid());
+    iter->Seek("foo");
+    std::assert(!iter->Valid());
+    Delete(iter);
+  }
+};
+
+class Harness_CorruptedBlockEntryLengthOverflow : public Harness {
+ public:
+  void Run() {
+    std::string data;
+    PutVarint32(&data, 0);           // shared = 0
+    PutVarint32(&data, 1);           // non_shared = 1
+    PutVarint32(&data, 0xffffffff);  // value_length = UINT32_MAX (wraps with 1)
+    data.push_back('a');             // 1 key byte so limit - p == 1
+    PutFixed32(&data, 0);            // restart[0] = 0
+    PutFixed32(&data, 1);            // num_restarts = 1
+
+    BlockContents contents;
+    contents.data = Slice(data);
+    contents.cachable = false;
+    contents.heap_allocated = false;
+    Block block{contents};
+    Iterator* iter = block.NewIterator(BytewiseComparator());
+
+    iter->SeekToFirst();
+    std::assert(!(iter->Valid()));
+    std::assert(iter->status().IsCorruption());
+
+    Delete(iter);
+  }
+};
+
+// Test the empty key
+class Harness_SimpleEmptyKey : public Harness {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < kNumTestArgs; i++) {
+      Init(kTestArgList[size_t(i)]);
+      Random rnd{uint32_t(0 + 1)};
+      Add("", "v");
+      TestAll(&rnd);
+    }
+  }
+};
+
+class Harness_SimpleSingle : public Harness {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < kNumTestArgs; i++) {
+      Init(kTestArgList[size_t(i)]);
+      Random rnd{uint32_t(0 + 2)};
+      Add("abc", "v");
+      TestAll(&rnd);
+    }
+  }
+};
+
+class Harness_SimpleMulti : public Harness {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < kNumTestArgs; i++) {
+      Init(kTestArgList[size_t(i)]);
+      Random rnd{uint32_t(0 + 3)};
+      Add("abc", "v");
+      Add("abcd", "v");
+      Add("ac", "v2");
+      TestAll(&rnd);
+    }
+  }
+};
+
+class Harness_SimpleSpecialKey : public Harness {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < kNumTestArgs; i++) {
+      Init(kTestArgList[size_t(i)]);
+      Random rnd{uint32_t(0 + 4)};
+      Add("\xff\xff", "v3");
+      TestAll(&rnd);
+    }
+  }
+};
+
+class Harness_Randomized : public Harness {
+ public:
+  void Run() {
+    for (int32_t i = 0; i < kNumTestArgs; i++) {
+      Init(kTestArgList[size_t(i)]);
+      Random rnd{uint32_t(0 + 5)};
+      for (int32_t num_entries = 0; num_entries < 2000;
+           num_entries += (num_entries < 50 ? 1 : 200)) {
+        for (int32_t e = 0; e < num_entries; e++) {
+          std::string v;
+          Add(test_RandomKey(&rnd, int32_t(rnd.Skewed(4))),
+              test_RandomString(&rnd, int32_t(rnd.Skewed(5)), &v).ToString());
+        }
+        TestAll(&rnd);
+      }
+    }
+  }
+};
+
+class Harness_RandomizedLongDB : public Harness {
+ public:
+  void Run() {
+    Random rnd{uint32_t(0)};
+    const TestArgs args{TestType::DB_TEST, false, 16};
+    Init(args);
+    int32_t num_entries = 100000;
+    for (int32_t e = 0; e < num_entries; e++) {
+      std::string v;
+      Add(test_RandomKey(&rnd, int32_t(rnd.Skewed(4))),
+          test_RandomString(&rnd, int32_t(rnd.Skewed(5)), &v).ToString());
+    }
+    TestAll(&rnd);
+
+    // We must have created enough data to force merging
+    int32_t files = 0;
+    for (int32_t level = 0; level < kNumLevels; level++) {
+      std::string value;
+      const std::string name =
+          std::format("leveldb.num-files-at-level{}", level);
+      std::assert(db()->GetProperty(name, &value));
+      files += ParseInt(value);
+    }
+    std::assert(files > 0);
+  }
+};
+
+void MemTableTest_Simple() {
+  InternalKeyComparator cmp{BytewiseComparator()};
+  MemTable* memtable = New<MemTable>(cmp);
+  memtable->Ref();
+  WriteBatch batch;
+  WriteBatchInternal::SetSequence(&batch, 100);
+  batch.Put(std::string("k1"), std::string("v1"));
+  batch.Put(std::string("k2"), std::string("v2"));
+  batch.Put(std::string("k3"), std::string("v3"));
+  batch.Put(std::string("largekey"), std::string("vlarge"));
+  std::assert(WriteBatchInternal::InsertInto(&batch, memtable).ok());
+
+  Iterator* iter = memtable->NewIterator();
+  iter->SeekToFirst();
+  while (iter->Valid()) {
+    iter->Next();
+  }
+
+  Delete(iter);
+  memtable->Unref();
+}
+
+bool OffsetBetween(uint64_t val, uint64_t low, uint64_t high) {
+  return (val >= low) && (val <= high);
+}
+
+void TableTest_ApproximateOffsetOfPlain() {
+  TableConstructor c{BytewiseComparator()};
+  c.Add("k01", "hello");
+  c.Add("k02", "hello2");
+  c.Add("k03", std::string(10000, 'x'));
+  c.Add("k04", std::string(200000, 'x'));
+  c.Add("k05", std::string(300000, 'x'));
+  c.Add("k06", "hello3");
+  c.Add("k07", std::string(100000, 'x'));
+  std::vector<std::string> keys;
+  TableMap kvmap;
+  Options options;
+  options.block_size = 1024;
+  options.compression = CompressionType::kNoCompression;
+  c.Finish(options, &keys, &kvmap);
+
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("abc"), 0, 0));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k01"), 0, 0));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k01a"), 0, 0));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k02"), 0, 0));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k03"), 0, 0));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k04"), 10000, 11000));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k04a"), 210000, 211000));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k05"), 210000, 211000));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k06"), 510000, 511000));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("k07"), 510000, 511000));
+  std::assert(OffsetBetween(c.ApproximateOffsetOf("xyz"), 610000, 612000));
+}
+
+// The tests of the compressed format are left out: this port has no
+// compression, and C++'s skips them without the libraries.

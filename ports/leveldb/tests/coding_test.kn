@@ -1,0 +1,200 @@
+// LevelDB in Kern: util/coding_test.cc.
+// An altered version, not the original software; see ../README.md.
+// Copyright (c) 2011 The LevelDB Authors. All rights reserved. Use of this
+// source code is governed by a BSD-style license, see ../LICENSE.txt.
+
+import std;
+import leveldb;
+
+using leveldb::DecodeFixed32;
+using leveldb::DecodeFixed64;
+using leveldb::GetLengthPrefixedSlice;
+using leveldb::GetVarint32Ptr;
+using leveldb::GetVarint64Ptr;
+using leveldb::PutFixed32;
+using leveldb::PutFixed64;
+using leveldb::PutLengthPrefixedSlice;
+using leveldb::PutVarint32;
+using leveldb::PutVarint64;
+using leveldb::Slice;
+using leveldb::VarintLength;
+
+void Coding_Fixed32() {
+  std::string s;
+  for (uint32_t v = 0; v < 100000; v++) {
+    PutFixed32(&s, v);
+  }
+
+  const char* p = s.data();
+  for (uint32_t v = 0; v < 100000; v++) {
+    uint32_t actual = DecodeFixed32(p);
+    AssertEqual(v, actual);
+    p += sizeof(uint32_t);
+  }
+}
+
+void Coding_Fixed64() {
+  std::string s;
+  for (int32_t power = 0; power <= 63; power++) {
+    uint64_t v = static_cast<uint64_t>(1) << power;
+    PutFixed64(&s, v - 1);
+    PutFixed64(&s, v + 0);
+    PutFixed64(&s, v + 1);
+  }
+
+  const char* p = s.data();
+  for (int32_t power = 0; power <= 63; power++) {
+    uint64_t v = static_cast<uint64_t>(1) << power;
+    uint64_t actual = 0;
+    actual = DecodeFixed64(p);
+    AssertEqual(v - 1, actual);
+    p += sizeof(uint64_t);
+
+    actual = DecodeFixed64(p);
+    AssertEqual(v + 0, actual);
+    p += sizeof(uint64_t);
+
+    actual = DecodeFixed64(p);
+    AssertEqual(v + 1, actual);
+    p += sizeof(uint64_t);
+  }
+}
+
+// Test that encoding routines generate little-endian encodings
+void Coding_EncodingOutput() {
+  std::string dst;
+  PutFixed32(&dst, 0x04030201);
+  AssertEqual(4, dst.size());
+  AssertEqual(0x01, static_cast<int32_t>(dst[0]));
+  AssertEqual(0x02, static_cast<int32_t>(dst[1]));
+  AssertEqual(0x03, static_cast<int32_t>(dst[2]));
+  AssertEqual(0x04, static_cast<int32_t>(dst[3]));
+
+  dst.clear();
+  PutFixed64(&dst, 0x0807060504030201);
+  AssertEqual(8, dst.size());
+  AssertEqual(0x01, static_cast<int32_t>(dst[0]));
+  AssertEqual(0x02, static_cast<int32_t>(dst[1]));
+  AssertEqual(0x03, static_cast<int32_t>(dst[2]));
+  AssertEqual(0x04, static_cast<int32_t>(dst[3]));
+  AssertEqual(0x05, static_cast<int32_t>(dst[4]));
+  AssertEqual(0x06, static_cast<int32_t>(dst[5]));
+  AssertEqual(0x07, static_cast<int32_t>(dst[6]));
+  AssertEqual(0x08, static_cast<int32_t>(dst[7]));
+}
+
+void Coding_Varint32() {
+  std::string s;
+  for (uint32_t i = 0; i < (32 * 32); i++) {
+    uint32_t v = (i / 32) << (i % 32);
+    PutVarint32(&s, v);
+  }
+
+  const char* p = s.data();
+  const char* limit = p + s.size();
+  for (uint32_t i = 0; i < (32 * 32); i++) {
+    uint32_t expected = (i / 32) << (i % 32);
+    uint32_t actual = 0;
+    const char* start = p;
+    p = GetVarint32Ptr(p, limit, &actual);
+    std::assert(p != nullptr);
+    AssertEqual(expected, actual);
+    AssertEqual(VarintLength(actual), p - start);
+  }
+  AssertEqual(p, s.data() + s.size());
+}
+
+void Coding_Varint64() {
+  // Construct the list of values to check
+  std::vector<uint64_t> values;
+  // Some special values
+  values.push_back(0);
+  values.push_back(100);
+  values.push_back(~static_cast<uint64_t>(0));
+  values.push_back(~static_cast<uint64_t>(0) - 1);
+  for (uint32_t k = 0; k < 64; k++) {
+    // Test values near powers of two
+    const uint64_t power = uint64_t(1) << k;
+    values.push_back(power);
+    values.push_back(power - 1);
+    values.push_back(power + 1);
+  }
+
+  std::string s;
+  for (size_t i = 0; i < values.size(); i++) {
+    PutVarint64(&s, values[i]);
+  }
+
+  const char* p = s.data();
+  const char* limit = p + s.size();
+  for (size_t i = 0; i < values.size(); i++) {
+    std::assert(p < limit);
+    uint64_t actual = 0;
+    const char* start = p;
+    p = GetVarint64Ptr(p, limit, &actual);
+    std::assert(p != nullptr);
+    AssertEqual(values[i], actual);
+    AssertEqual(VarintLength(actual), p - start);
+  }
+  AssertEqual(p, limit);
+}
+
+void Coding_Varint32Overflow() {
+  uint32_t result = 0;
+  std::string input{"\x81\x82\x83\x84\x85\x11"};
+  std::assert(GetVarint32Ptr(input.data(), input.data() + input.size(),
+                             &result) == nullptr);
+}
+
+void Coding_Varint32Truncation() {
+  uint32_t large_value = (1 << 31) + 100;
+  std::string s;
+  PutVarint32(&s, large_value);
+  uint32_t result = 0;
+  for (size_t len = 0; len < s.size() - 1; len++) {
+    std::assert(GetVarint32Ptr(s.data(), s.data() + len, &result) == nullptr);
+  }
+  std::assert(GetVarint32Ptr(s.data(), s.data() + s.size(), &result) !=
+              nullptr);
+  AssertEqual(large_value, result);
+}
+
+void Coding_Varint64Overflow() {
+  uint64_t result = 0;
+  std::string input{"\x81\x82\x83\x84\x85\x81\x82\x83\x84\x85\x11"};
+  std::assert(GetVarint64Ptr(input.data(), input.data() + input.size(),
+                             &result) == nullptr);
+}
+
+void Coding_Varint64Truncation() {
+  uint64_t large_value = (uint64_t(1) << 63) + uint64_t(100);
+  std::string s;
+  PutVarint64(&s, large_value);
+  uint64_t result = 0;
+  for (size_t len = 0; len < s.size() - 1; len++) {
+    std::assert(GetVarint64Ptr(s.data(), s.data() + len, &result) == nullptr);
+  }
+  std::assert(GetVarint64Ptr(s.data(), s.data() + s.size(), &result) !=
+              nullptr);
+  AssertEqual(large_value, result);
+}
+
+void Coding_Strings() {
+  std::string s;
+  PutLengthPrefixedSlice(&s, Slice(""));
+  PutLengthPrefixedSlice(&s, Slice("foo"));
+  PutLengthPrefixedSlice(&s, Slice("bar"));
+  PutLengthPrefixedSlice(&s, Slice(std::string(200, 'x')));
+
+  Slice input{s};
+  Slice v;
+  std::assert(GetLengthPrefixedSlice(&input, &v));
+  AssertEqual("", v.ToString());
+  std::assert(GetLengthPrefixedSlice(&input, &v));
+  AssertEqual("foo", v.ToString());
+  std::assert(GetLengthPrefixedSlice(&input, &v));
+  AssertEqual("bar", v.ToString());
+  std::assert(GetLengthPrefixedSlice(&input, &v));
+  AssertEqual(std::string(200, 'x'), v.ToString());
+  AssertEqual("", input.ToString());
+}
