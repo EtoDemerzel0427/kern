@@ -19,7 +19,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **`sizeof` 表达式**：`sizeof(x)`、`sizeof x`、`sizeof s.m`、`(sizeof(xs) + ...)`。以前只能写类型。`sizeof x` 当成 `sizeof(decltype(x))` 处理，所以操作数不求值，在模板、数组大小、`static_assert` 里都能用。
 - **`&S::g`，`g` 是静态成员函数**：以前报"不能取临时值的地址"，只能写不带 `&` 的 `S::g`。
 - **`o.g`、`&o.g`、`p->g`，`g` 是没有重载的静态成员函数**：是指向它的指针，`o` 照样求值（[expr.ref]/6.3，上一块漏掉的）。有重载时 C++ 只允许调用，Kern 也报错。
-- **`+p`、`+f`、`+[](int32_t x) {...}`**：指针、函数，以及没有捕获的 lambda 转成的函数指针。
+- **`+p`、`+f`、`+[](int32_t x) {...}`**：审计时曾经加上，2026-12-31 去掉：`+` 只用于数字，函数指针写出类型来要（spec §7.1）。
 - **lambda 里只在 `sizeof`、`decltype`、`requires` 里提到的变量不算用到**（[expr.prim.lambda.capture]/7）：以前 `[] { return sizeof(decltype(x)); }` 要求捕获 `x`，`[=]` 会多捕获一份，闭包变大（C++ 是 1 字节，Kern 是 4）。成员和 `this`、参数包、嵌套的 lambda 也一样。审 7.5 时没有发现。
 
 **报错改好的：** `new`、`delete`、`co_await`、`noexcept(e)`、`typeid` 只报一条"不是 Kern 的一部分"，后面不再跟着"没有声明的名字"或语法错误。
@@ -36,7 +36,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /4 | `&S::m` 是成员指针；加了括号就不是 | 无 | op4-pointer-to-member：没有成员指针（§4.3）；op4-qualified-name-in-a-member-function：`&(S::a)` 同 |
 | /5 | 重载的 `operator&` | 异 | op5-overloaded-address：不能重载（§5.6），所以 `&` 永远取地址 |
 | /6 | 重载函数的地址由上下文决定是哪一个 | 同 | op6-address-of-an-overloaded-function、op6-which-function-is-not-known |
-| /7 | `+` 用于数字、指针；函数和 lambda 先转成指针 | 同 | op7-plus（审计中改的）、op7-plus-of-a-lambda-that-captures |
+| /7 | `+` 用于数字、指针；函数和 lambda 先转成指针 | 异（指针） | op7-plus、op7-plus-of-a-pointer、op7-pointer-to-a-lambda、op7-plus-of-a-lambda-that-captures |
 | /7、8、10 | 先做整数提升 | 异 | op7-no-promotion：结果是操作数自己的类型（§4.2） |
 | /8 | `-`；无符号数按 2^n 取模 | 同 | op8-minus、op8-minus-of-a-pointer |
 | /7、8 | `bool`、`char` 当数字用 | 异 | op8-minus-of-bool-and-char（§3.1） |

@@ -435,30 +435,45 @@ int32_t main() {
 }
 
 //--- capture6-init-capture-forms.kn
-// [expr.prim.lambda.capture]/6: "x = e", "x{e}", "x(e)", "&r = e", and a
-// pack "...ys = xs".
+// [expr.prim.lambda.capture]/6: "x = e", "&r = e", and a pack
+// "...ys = xs".
 import std;
 template<typename... Ts> int32_t sum(Ts... xs) {
-    auto f = [...ys{xs}] { return (ys + ... + 0); };
+    auto f = [...ys = xs] { return (ys + ... + 0); };
     return f();
 }
 int32_t main() {
     int32_t a = 1;
-    auto f = [x{a + 1}, y(a + 2), &r{a}] { r = 10; return x + y; };
+    auto f = [x = a + 1, y = a + 2, &r = a] { r = 10; return x + y; };
     std::unique_ptr<int32_t> p = std::make_unique<int32_t>(5);
-    auto g = [q(std::move(p))] { return *q; };
+    auto g = [q = std::move(p)] { return *q; };
     int32_t first = f();
     std::println("{} {} {} {} {}", first, a, g(), p == nullptr, sum(1, 2, 3));
     return 0;
 }
 //> 5 10 5 true 6
 
+//--- capture6-init-capture-brackets.kn
+// [expr.prim.lambda.capture]/6: "x{e}" and "x(e)" mean "x = e".
+template<typename... Ts> int32_t sum(Ts... xs) {
+    auto f = [...ys{xs}] { return (ys + ... + 0); }; // expect-error: is written with '='
+    return f();
+}
+int32_t main() {
+    int32_t a = 1;
+    auto f = [x{a + 1}] { return x; }; // expect-error: is written with '='
+    auto g = [x(a + 1)] { return x; }; // expect-error: is written with '='
+    auto h = [&r{a}] { return r; }; // expect-error: is written with '='
+    return f() + g() + h() + sum(1, 2);
+}
+// differs: §6.1 one way to write it
+
 //--- capture6-init-capture-one-value.kn
 // [expr.prim.lambda.capture]/6, [dcl.type.auto.deduct]: 'auto x{a, b}' is
 // ill-formed.
 int32_t main() {
     int32_t a = 1;
-    auto f = [x{a, a}] { return x; }; // expect-error: one value
+    auto f = [x{a, a}] { return x; }; // expect-error: is written with '='
     return 0;
 }
 

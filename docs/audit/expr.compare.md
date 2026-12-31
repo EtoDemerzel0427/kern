@@ -83,7 +83,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [expr.throw]/1～4 | `throw` | 异 | throw1-throw：没有异常（§9） |
 | [expr.ass]/1、2 | 结果是左值，从右到左结合 | 同 | ass1-result |
 | /1 | 先算右边再算左边 | 同 | ass1-order |
-| /1 | 左边是能修改的左值 | 同 | ass1-left-operand；类对象的赋值是函数调用，临时对象也可以，和 C++ 一样 |
+| /1 | 左边是能修改的左值 | 同（临时的类对象异） | ass1-left-operand；临时的类对象也不能被赋值，除非 `operator=` 是 `const` 或 `&&` 的（§5.6） |
 | /3 | 右边隐式转换成左边的类型 | 同 | ass3-conversions、ass3-no-conversion |
 | /3 | 会丢值的转换 | 异 | ass3-narrowing（§4.2） |
 | /4 | 位域 | 无 | 没有位域 |

@@ -418,10 +418,11 @@ struct A { int32_t v = 1; };
 int32_t main() { const A a{}; A b{}; a = b; return 0; } // expect-error: cannot assign to a const object: 'a' is declared const
 
 //--- assign2-to-a-temporary.kn
-// The assignment the compiler makes can be used on a temporary in C++.
+// The assignment the compiler makes is for lvalues.
 import std;
 struct A { int32_t v = 1; };
-int32_t main() { A b{}; A{} = b; return 0; }
+int32_t main() { A b{}; A{} = b; return 0; } // expect-error: cannot assign to a temporary object
+// differs: §5.6 the value would be lost
 
 //--- assign2-not-beside-a-move.kn
 import std;
@@ -510,7 +511,7 @@ int32_t main() { D a{}; D b{}; b.v = 5; b.w = 6; B& r = a; r = b; std::println("
 //--- assign-ref-qualified.kn
 import std;
 struct A { int32_t v = 1; A() = default; A(const A&) = default; A& operator=(const A&) & = default; };
-int32_t main() { A a{}; A b{}; a = b; A{} = b; return 0; } // expect-error: cannot call 'operator=' on a temporary, because it is
+int32_t main() { A a{}; A b{}; a = b; A{} = b; return 0; } // expect-error: cannot assign to a temporary object
 
 //--- dtor1-forms.kn
 import std;

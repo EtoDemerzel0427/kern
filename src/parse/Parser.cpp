@@ -1629,8 +1629,9 @@ void Parser::orderSpecifiers() {
   size_t End = Index;
   while (Rank(Tokens[End]) != std::size(Order))
     ++End;
-  // "int32_t static x": moved in front of the type, with a 'const' among
-  // them. A 'const' alone is part of the type (parseType).
+  // "int32_t static x" is C++'s; here they are in front of the type. Moved
+  // there, so that the rest is checked. A 'const' alone is part of the
+  // type (parseType).
   if (unsigned Length = typeNameLength(End - Index)) {
     size_t Behind = End + Length;
     size_t Stop = Behind;
@@ -1640,6 +1641,11 @@ void Parser::orderSpecifiers() {
     // "int32_t implicit = 1;": meant as the name, which has its own error.
     if (Any && Tokens[Stop].isOneOf(tok::identifier, tok::star, tok::amp,
                                     tok::ampamp, tok::kw_operator)) {
+      const Token &First = *llvm::find_if(
+          Tokens.slice(Behind, Stop - Behind),
+          [](const Token &T) { return T.isNot(tok::kw_const); });
+      error(First.getLocation(), "'" + First.getText() +
+                                     "' is written in front of the type");
       std::rotate(Tokens.begin() + End, Tokens.begin() + Behind,
                   Tokens.begin() + Stop);
       End += Stop - Behind;

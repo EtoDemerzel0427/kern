@@ -208,7 +208,7 @@ struct S {
 };
 int32_t main() {
     S a;
-    S{} = a; // expect-error: cannot call 'operator=' on a temporary
+    S{} = a; // expect-error: cannot assign to a temporary object
     return 0;
 }
 

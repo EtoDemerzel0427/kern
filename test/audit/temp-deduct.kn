@@ -1395,19 +1395,18 @@ int32_t main() { return f(make()); } // expect-error: cannot bind a reference of
 //--- cr-operator-assign.kn
 import std;
 struct S { int32_t v = 3; const S operator+(const S& o) const { return S{v + o.v}; } }; 
-int32_t main() { S a; S b; (a + b) = a; return 0; }
-// differs: §6 the 'const' of a returned value says nothing
+int32_t main() { S a; S b; (a + b) = a; return 0; } // expect-error: cannot assign to a temporary object
 
 //--- cr-assign-move.kn
 import std;
 struct S { int32_t v = 3; };
-int32_t main() { const S s; S t; std::move(s) = t; return 0; } // expect-error: cannot assign to a const object
+int32_t main() { const S s; S t; std::move(s) = t; return 0; } // expect-error: cannot assign to a temporary object
 
 //--- cr-assign-temp.kn
 import std;
 struct S { int32_t v = 3; }; S make() { return S{}; }
-int32_t main() { S t; make() = t; S{} = t; std::println("{}", t.v); }
-//> 3
+int32_t main() { S t; make() = t; } // expect-error: cannot assign to a temporary object
+// differs: §5.6 the value would be lost
 
 //--- call-derived-by-value.kn
 import std;

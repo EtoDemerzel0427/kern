@@ -1784,42 +1784,31 @@ EnumeratorExpr *Parser::noteQualifiedUse(EnumeratorExpr *E) {
   return E;
 }
 
-// The initializer of an init-capture: "= e", "{e}" or "(e)". The type
-// of the member is deduced from e, as for "auto x = e;", "auto x{e};"
-// and "auto x(e);", which all give the same type and value here: a
-// deduced type has no narrowing, and the copy is never 'explicit'.
+// The initializer of an init-capture, "= e". C++ also has "x{e}" and
+// "x(e)", which mean the same; the value in them is read all the same, so
+// that the lambda is still checked.
 Expr *Parser::parseCaptureInitializer() {
   if (tryConsume(tok::equal))
     return parseAssignment();
-  bool Brace = cur().is(tok::l_brace);
-  tok::TokenKind Close = Brace ? tok::r_brace : tok::r_paren;
-  llvm::SMLoc Open = consume().getLocation();
-  if (cur().is(Close)) {
-    error(Open, "a capture needs a value to deduce its type from; write "
-                "one between the brackets");
+  errorAtCur("a capture with a value of its own is written with '=': "
+             "'[x = e]'");
+  tok::TokenKind Close = cur().is(tok::l_brace) ? tok::r_brace : tok::r_paren;
+  consume();
+  if (cur().is(Close))
     return nullptr;
-  }
   Expr *Init = parseAssignment();
-  if (!Init)
-    return nullptr;
-  if (cur().is(tok::comma)) {
-    errorAtCur("a capture is initialized from one value, and its type is "
-               "deduced from it");
-    // Go on with the first value, so the lambda is still checked.
-    while (cur().isNot(Close) && cur().isNot(tok::eof)) {
-      if (cur().isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
-        skipBalanced();
-      else
-        consume();
-    }
+  while (cur().isNot(Close) && cur().isNot(tok::eof)) {
+    if (cur().isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+      skipBalanced();
+    else
+      consume();
   }
-  if (!expect(Close, "after the value of the capture"))
-    return nullptr;
+  tryConsume(Close);
   return Init;
 }
 
 // capture:
-//   identifier ('=' expression | '{' expression '}' | '(' expression ')')?
+//   identifier ('=' expression)?
 //   '&' identifier ('=' expression)?
 //   'this'
 //   '*' 'this'
@@ -1879,7 +1868,7 @@ bool Parser::parseLambdaCapture(
   if (InitPack.isValid()) {
     PackUses.resize(std::min(Mark, PackUses.size()));
     if (!cur().isOneOf(tok::equal, tok::l_brace, tok::l_paren)) {
-      errorAtCur("expected '=', '{' or '(' after the name of a pack made in "
+      errorAtCur("expected '=' after the name of a pack made in "
                  "the capture list: '..." + Name.getText().str() + " = ...'");
       return false;
     }
@@ -1897,7 +1886,7 @@ bool Parser::parseLambdaCapture(
     return true;
   }
   if (cur().isOneOf(tok::equal, tok::l_brace, tok::l_paren)) {
-    // "x = e", "x{e}", "x(e)": e belongs to the enclosing code.
+    // "x = e": e belongs to the enclosing code.
     C.Init = parseCaptureInitializer();
     if (!C.Init)
       return false;

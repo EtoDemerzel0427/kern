@@ -98,7 +98,8 @@ struct tuple {
     }
 
     /// Assigns each element. To a tuple of references, as tie makes, that
-    /// is to what they refer to.
+    /// is to what they refer to; those are const, so that "tie(a, b) = t"
+    /// can assign to the temporary tuple (spec §5.6).
     template <typename... Us>
         requires assignable_elements_<tuple<Ts...>, tuple<const Us&...>>
     constexpr tuple& operator=(const tuple<Us...>& other) {
@@ -121,6 +122,32 @@ struct tuple {
     template <typename U, typename V>
         requires assignable_elements_<tuple<Ts...>, tuple<U, V>>
     constexpr tuple& operator=(pair<U, V>&& other) {
+        elems...[0] = std::forward<U>(other.first);
+        elems...[1] = std::forward<V>(other.second);
+        return *this;
+    }
+    template <typename... Us>
+        requires assignable_elements_<tuple<const Ts...>, tuple<const Us&...>>
+    constexpr const tuple& operator=(const tuple<Us...>& other) const {
+        ((elems = other.elems), ...);
+        return *this;
+    }
+    template <typename... Us>
+        requires assignable_elements_<tuple<const Ts...>, tuple<Us...>>
+    constexpr const tuple& operator=(tuple<Us...>&& other) const {
+        ((elems = std::forward<Us>(other.elems)), ...);
+        return *this;
+    }
+    template <typename U, typename V>
+        requires assignable_elements_<tuple<const Ts...>, tuple<const U&, const V&>>
+    constexpr const tuple& operator=(const pair<U, V>& other) const {
+        elems...[0] = other.first;
+        elems...[1] = other.second;
+        return *this;
+    }
+    template <typename U, typename V>
+        requires assignable_elements_<tuple<const Ts...>, tuple<U, V>>
+    constexpr const tuple& operator=(pair<U, V>&& other) const {
         elems...[0] = std::forward<U>(other.first);
         elems...[1] = std::forward<V>(other.second);
         return *this;

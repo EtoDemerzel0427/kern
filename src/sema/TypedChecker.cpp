@@ -2227,11 +2227,20 @@ Operand TypedChecker::unary(UnaryExpr *E) {
         return typed(make<hir::Unary>(Op, B, Ctx.getBoolType(), Loc), E);
       Why = Before;
     }
-    // "+[](int32_t x) { ... }": the pointer the lambda converts to.
-    if (Op == UnaryOp::Plus && R && R->isClosure())
-      for (const FunctionDecl *F : R->getMethods())
-        if (F->isClosureConversion() && F->getReturnType())
-          return typed(throughFunction(O, F, F->getReturnType()), E);
+    // C++'s "+[](int32_t x) { ... }", for the pointer the lambda converts
+    // to: '+' is for numbers here.
+    if (Op == UnaryOp::Plus && R && R->isClosure() &&
+        llvm::any_of(R->getMethods(), [](const FunctionDecl *F) {
+          return F->isClosureConversion();
+        })) {
+      S.error(E->getOpLoc(),
+              "operator '+' needs a number, but the operand is a lambda; to "
+              "get a function pointer, name its type: 'using Fn = "
+              "R(*)(Args...);', then 'Fn f = [](...) { ... };' or "
+              "'Fn{[](...) { ... }}'",
+              E->getOperand()->getRange());
+      return invalid("no such operator");
+    }
     Operands Args{O};
     return callOperator(getSpelling(Op), Args, E, isPostfix(Op) ? 1 : 0);
   }
@@ -2250,7 +2259,6 @@ Operand TypedChecker::unary(UnaryExpr *E) {
   case UnaryOp::LogicalNot:
     if (!(Op == UnaryOp::LogicalNot ? T->isBool()
           : Op == UnaryOp::BitNot   ? T->isInteger()
-          : Op == UnaryOp::Plus     ? T->isArithmetic() || T->isPointer()
                                     : T->isArithmetic()))
       return Needs(Op == UnaryOp::LogicalNot ? "a 'bool'"
                    : Op == UnaryOp::BitNot   ? "an integer"
@@ -2447,17 +2455,37 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
   QualType T = To.type().withoutConst();
   const RecordDecl *R = T->getRecordDecl();
   bool Plain = E->getOp() == BinaryOp::Assign;
-  // A temporary object can be assigned to, as in C++: its operator= is a
-  // member function like any other. A class keeps that out with
-  // "operator=(...) &". Not "std::move(c) = x" with c const, unless there
-  // is one for const objects: of a class that stands for another object,
-  // which is what is assigned to.
+  // Not to a const object, unless there is an operator= for const objects:
+  // of a class that stands for another object, which is what is assigned
+  // to.
   llvm::SmallVector<FunctionDecl *, 4> Declared;
   llvm::SmallVector<TemplateDecl *, 2> Templates;
   if (Plain)
     Sema::memberOverloads(R, "operator=", &Declared, &Templates);
+  // Nor to a temporary one (spec §5.6): the value would be lost. Unless
+  // the operator= says that it is for those too, as one for const objects
+  // does: "std::tie(a, b) = f();", "at(v, i) = x;".
+  bool Temporary = Plain && !To.isLValue();
+  auto RejectTemporary = [&] {
+    S.error(E->getOpLoc(),
+            "cannot assign to a temporary object: the value would be lost "
+            "with it; a class that stands for another object declares its "
+            "'operator=' const, and can be assigned to here",
+            E->getLHS()->getRange());
+    return invalid("assignment to a temporary");
+  };
+  auto TakesTemporary = [](const FunctionDecl *F) {
+    return F->takesConstObject() || F->isForRValues();
+  };
+  if (Temporary && llvm::none_of(Declared, TakesTemporary) &&
+      llvm::none_of(Templates, [&](const TemplateDecl *T) {
+        return TakesTemporary(cast<FunctionDecl>(T->getPattern()));
+      })) {
+    check(E->getRHS());
+    return RejectTemporary();
+  }
   bool Changes =
-      !Plain || (!To.isLValue() && !To.type().isConst()) ||
+      !Plain || Temporary ||
       llvm::any_of(Declared, [](auto *F) { return F->takesConstObject(); }) ||
       llvm::any_of(
           Templates,
@@ -2489,6 +2517,8 @@ Operand TypedChecker::assignClass(BinaryExpr *E, Operand To) {
       S.reportNotAssignable(R, E->getOpLoc(), E->getLHS()->getRange());
       return invalid("no assignment");
     }
+    if (Temporary && Declared.empty() && Templates.empty())
+      return RejectTemporary();
     // A class that is copied bit by bit is stored like a number.
     if (Declared.empty() && Templates.empty() && R->hasTrivialCopy()) {
       Operand O = settle(From, T);

@@ -204,7 +204,10 @@ void TypedChecker::CallReport::say() {
                       ? " on an object that is still in use, because it is "
                         "declared '&&'; give the object up with 'std::move' "
                         "if that is meant"
-                      : " on a temporary, because it is declared '&'");
+                  : Closest[0]->F->getRefQualifier() ==
+                          FunctionDecl::RefQualifier::LValue
+                      ? " on a temporary, because it is declared '&'"
+                      : " on a temporary: the value would be lost with it");
   case Stage::Literal:
   case Stage::Arguments:
   case Stage::Fits:

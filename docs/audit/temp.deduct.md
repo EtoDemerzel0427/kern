@@ -26,7 +26,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 - **没有 SFINAE**（§8.2）：sf-\*、dd-invalid-ref-to-void、dd-pointer-to-ref-explicit、rq-\*。推导出来的实参放进签名后不成立是错误，不是少一个候选；要让模板退出就写约束（sf-concept-instead）。代价：概念里调用一个没写约束的模板，参数不合适时是错误，不是"不满足"（rq-sfinae-in-concept），C++ 里能用的探测写法在 Kern 里要由那个模板自己写约束。
 - **`{...}` 实参要写出类型**（§3.2），所以 [temp.deduct.call]/1 里从 `{1, 2, 3}` 推导 `initializer_list<T>` 的规则用不上：call-init-list\*。写了类型的见 call-init-list-written。
-- **返回类型里的 `const` 不起作用**（§5.2、§6）：cr-decltype、cr-member、cr-ref、cr-operator-assign、call-ref-const-rvalue。`const S make()` 的结果就是一个 `S`。C++ 里它是 `const S`，不能从它移动，`T&` 还能推出 `const S` 绑到临时对象上。
+- **返回类型里的 `const` 不起作用**（§5.2、§6）：cr-decltype、cr-member、cr-ref、call-ref-const-rvalue。`const S make()` 的结果就是一个 `S`。C++ 里它是 `const S`，不能从它移动，`T&` 还能推出 `const S` 绑到临时对象上。
 - 按值传给基类的参数不会切掉派生类的部分（§5.7）：call-derived-by-value。引用和指针和 C++ 一样。
 - 字符串字面量是 `std::string_view`（§1），推导得到的也是它：call-string-literal。
 - 没有模板模板参数（§8.2）：ty-template-template\*。函数模板不能特化、没有显式实例化、没有前向声明：dc-\*。

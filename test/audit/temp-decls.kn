@@ -1423,7 +1423,7 @@ int32_t main() { int32_t x = 0; { S::Guard<int32_t> a{&x}; auto b = std::make_un
 //--- mc-virtual.kn
 import std;
 struct F { struct Base { virtual int32_t call() const = 0; virtual ~Base() = default; }; template<typename T> struct Impl final : Base { T f; Impl(T g) : f{std::move(g)} {} int32_t call() const override { return f(); } }; };
-int32_t main() { std::vector<std::unique_ptr<F::Base>> v; v.push_back(std::make_unique<F::Impl<int32_t(*)()>>(+[] { return 3; })); auto g = [] { return 4; }; v.push_back(std::make_unique<F::Impl<decltype(g)>>(g)); std::println("{} {}", v[0]->call(), v[1]->call()); }
+int32_t main() { std::vector<std::unique_ptr<F::Base>> v; v.push_back(std::make_unique<F::Impl<int32_t(*)()>>([] { return 3; })); auto g = [] { return 4; }; v.push_back(std::make_unique<F::Impl<decltype(g)>>(g)); std::println("{} {}", v[0]->call(), v[1]->call()); }
 //> 3 4
 
 //--- mc-constexpr.kn

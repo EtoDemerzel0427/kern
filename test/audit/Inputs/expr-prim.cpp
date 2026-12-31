@@ -539,17 +539,31 @@ int32_t main() {
 #include <utility>
 #include <vector>
 template<typename... Ts> int32_t sum(Ts... xs) {
+    auto f = [...ys = xs] { return (ys + ... + 0); };
+    return f();
+}
+int32_t main() {
+    int32_t a = 1;
+    auto f = [x = a + 1, y = a + 2, &r = a] { r = 10; return x + y; };
+    std::unique_ptr<int32_t> p = std::make_unique<int32_t>(5);
+    auto g = [q = std::move(p)] { return *q; };
+    int32_t first = f();
+    std::println("{} {} {} {} {}", first, a, g(), p == nullptr, sum(1, 2, 3));
+    return 0;
+}
+
+//--- capture6-init-capture-brackets.cpp
+#include <cstdint>
+template<typename... Ts> int32_t sum(Ts... xs) {
     auto f = [...ys{xs}] { return (ys + ... + 0); };
     return f();
 }
 int32_t main() {
     int32_t a = 1;
-    auto f = [x{a + 1}, y(a + 2), &r{a}] { r = 10; return x + y; };
-    std::unique_ptr<int32_t> p = std::make_unique<int32_t>(5);
-    auto g = [q(std::move(p))] { return *q; };
-    int32_t first = f();
-    std::println("{} {} {} {} {}", first, a, g(), p == nullptr, sum(1, 2, 3));
-    return 0;
+    auto f = [x{a + 1}] { return x; };
+    auto g = [x(a + 1)] { return x; };
+    auto h = [&r{a}] { return r; };
+    return f() + g() + h() + sum(1, 2);
 }
 
 //--- capture6-init-capture-one-value.cpp

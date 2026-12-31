@@ -611,19 +611,23 @@ public:
   enum class RefQualifier : uint8_t { None, LValue, RValue };
   RefQualifier getRefQualifier() const { return RefQual; }
   void setRefQualifier(RefQualifier Q) { RefQual = Q; }
-  /// Whether the function can be called on an object of this kind.
+  /// Whether the function can be called on an object of this kind. An
+  /// assignment is for lvalues unless it says otherwise (spec §5.6).
   bool acceptsObject(bool IsConst, bool IsRValue) const {
     if (IsConst && !takesConstObject())
       return false;
-    RefQualifier Q = RefQual;
-    if (IsExplicitObject)
-      Q = getParams()[0]->getType()->isRValueReference() ? RefQualifier::RValue
-                                                         : RefQualifier::LValue;
-    if (Q == RefQualifier::RValue)
+    if (isForRValues())
       return IsRValue;
-    if (Q == RefQualifier::LValue)
+    if (IsExplicitObject || RefQual == RefQualifier::LValue ||
+        getName() == "operator=")
       return !IsRValue || takesConstObject();
     return true;
+  }
+  /// "f() &&", or "f(this S&& self)", "f(this auto&& self)".
+  bool isForRValues() const {
+    return IsExplicitObject
+               ? getParams()[0]->getType()->isRValueReference()
+               : RefQual == RefQualifier::RValue;
   }
   /// "f() const", or "f(this const S& self)".
   bool takesConstObject() const {

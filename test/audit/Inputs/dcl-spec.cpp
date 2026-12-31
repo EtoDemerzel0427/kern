@@ -147,27 +147,27 @@ int main() {
 #include <utility>
 #include <vector>
 const constexpr int32_t a = 1;
-int32_t constexpr b = 2;
+constexpr int32_t b = 2;
 const constinit int32_t c = 3;
-int32_t constexpr const d = 4;
+constexpr const int32_t d = 4;
 struct S {
     constexpr static int32_t n = 5;
     const static constexpr int32_t m = 6;
-    int32_t static constexpr k = 7;
+    static constexpr int32_t k = 7;
     constexpr virtual int32_t f() const { return v; }
-    int32_t constexpr g() const { return v + 1; }
-    int32_t static h() { return 10; }
-    int32_t mutable i = 11;
+    constexpr int32_t g() const { return v + 1; }
+    static int32_t h() { return 10; }
+    mutable int32_t i = 11;
     int32_t v = 8;
 };
-int32_t constexpr twice(int32_t x) { return 2 * x; }
+constexpr int32_t twice(int32_t x) { return 2 * x; }
 int main() {
     const static int32_t s = 12;
     constinit static int32_t t = 13;
-    int32_t static u = 14;
-    int32_t const static w = 15;
-    auto constexpr x = 16;
-    auto static y = 17;
+    static int32_t u = 14;
+    static int32_t const w = 15;
+    constexpr auto x = 16;
+    static auto y = 17;
     const S o;
     o.i += 1;
     static_assert(twice(b) == 4 && x == 16);
@@ -177,10 +177,27 @@ int main() {
     return 0;
 }
 
+//--- spec1-behind-the-type.cpp
+#include <cstdint>
+int32_t constexpr b = 2;
+struct S {
+    int32_t static constexpr k = 7;
+    int32_t constexpr g() const { return 1; }
+    int32_t static h() { return 10; }
+    int32_t mutable i = 11;
+};
+int32_t constexpr twice(int32_t x) { return 2 * x; }
+int main() {
+    int32_t static u = 14;
+    int32_t const static w = 15;
+    auto constexpr x = 16;
+    return 0;
+}
+
 //--- spec2-written-twice.cpp
 #include <cstdint>
 constexpr constexpr int32_t b = 1;
-int32_t constexpr static constexpr f() { return 1; }
+constexpr static constexpr int32_t f() { return 1; }
 struct S {
     static static int32_t f() { return 1; }
     virtual virtual int32_t g() { return 1; }

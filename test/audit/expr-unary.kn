@@ -227,29 +227,45 @@ int32_t main() {
 }
 
 //--- op7-plus.kn
-// /7: numbers, pointers, functions; what a lambda converts to.
+// /7: a number is its own value, of its own type.
 import std;
-using U = int32_t(*)(int32_t);
+int32_t main() {
+    int32_t x = 1;
+    double d = 1.5;
+    std::println("{} {} {}", +x, +d, std::same_as<decltype(+x), int32_t>);
+    return 0;
+}
+//> 1 1.5 true
+
+//--- op7-plus-of-a-pointer.kn
+// /7: C++ has it for pointers, and so for functions and lambdas. A function
+// pointer comes from the type that is wanted.
 int32_t f(int32_t x) { return x + 1; }
 int32_t main() {
     int32_t x = 1;
     int32_t* p = &x;
-    double d = 1.5;
-    std::println("{} {} {}", +x, +d, +p == p);
-    auto g = +f;
-    std::println("{}", g(1));
-    auto h = +[](int32_t v) { return v * 2; };
-    std::println("{} {}", h(4), std::same_as<decltype(h), U>);
-    h = [](int32_t v) { return v * 3; };
-    std::println("{}", h(4));
-    std::println("{} {}", std::same_as<decltype(+p), int32_t*>, std::same_as<decltype(+x), int32_t>);
+    auto q = +p; // expect-error: operator '+' needs a number
+    auto g = +f; // expect-error: operator '+' needs a number
+    auto h = +[](int32_t v) { return v * 2; }; // expect-error: name its type
     return 0;
 }
-//> 1 1.5 true
-//> 2
-//> 8 true
-//> 12
-//> true true
+// differs: §7.1 '+' is for numbers
+
+//--- op7-pointer-to-a-lambda.kn
+// The other ways to get one.
+import std;
+using U = int32_t(*)(int32_t);
+template<typename T> using Unary = T(*)(T);
+template<typename T> T on(Unary<T> f, T x) { return f(x); }
+int32_t main() {
+    U a = [](int32_t v) { return v * 2; };
+    auto b = U{[](int32_t v) { return v * 3; }};
+    std::println("{} {}", a(4), b(4));
+    std::println("{}", on<int32_t>([](int32_t v) { return v * 4; }, 4));
+    return 0;
+}
+//> 8 12
+//> 16
 
 //--- op7-plus-of-a-lambda-that-captures.kn
 int32_t main() {

@@ -81,8 +81,8 @@ void bad(Point p, Point* pp, const Point* cp, int32_t n) {
     // CHECK: classes.kn:[[@LINE-1]]:19: error: cannot assign to a temporary value
     make().x = 5;
     // CHECK: classes.kn:[[@LINE-1]]:14: error: cannot assign to a temporary value
-    // The whole temporary can be assigned to, as in C++.
     make() = p;
+    // CHECK: classes.kn:[[@LINE-1]]:12: error: cannot assign to a temporary object: the value would be lost with it
     Point* addr = &Point{1, 2};
     // CHECK: classes.kn:[[@LINE-1]]:19: error: cannot take the address of a temporary value
     Secret s;

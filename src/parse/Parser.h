@@ -915,7 +915,7 @@ private:
   /// The specifiers in front of a declaration can come in any order in
   /// C++: "const static", "constinit static". Puts those here in the order
   /// the parser reads them; one that is written twice is an error.
-  /// One behind the type, "int32_t static x", counts as well.
+  /// One behind the type, "int32_t static x", is an error too.
   void orderSpecifiers();
   /// "struct R r", "enum E e": C++'s other way of naming a type. Reports
   /// the keyword and goes past it; false if this is not one.

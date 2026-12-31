@@ -23,8 +23,8 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 
 **以前报错、现在和 C++ 一样的：**
 
-- 给临时的类对象赋值：`make() = s;`、`T{} = t;`、`at(a, i) = 7;`（`at` 返回一个代理对象，`operator=` 写穿过去）。以前 spec §5.6 规定"赋值只能对左值做"，这些都报错。这条规定挡住的是写错的代码，代价是代理对象（`vector<bool>` 的元素引用、`std::tie` 一类返回引用的元组）写不出来，而 C++ 已经有挡住它的办法：把 `operator=` 声明成 `&`。所以改成和 C++ 一样。内置类型和成员的赋值仍然要左值（`f() = 2;`、`make().x = 5;` 报错），和 C++ 一样。
-  - 编译器生成的赋值对临时对象也能用：降级时左边是纯右值就先把它造出来，再赋值，编译期求值也一样。
+- 给临时的类对象赋值：审计时曾改成和 C++ 一样，为的是代理对象（`at(a, i) = 7;`）和 `std::tie`，2026-12-31 改回：`make() = s;`、`T{} = t;` 报错。那两种用法只要 `operator=` 写成 `const` 就行，不必让所有的类都能这样写错（spec §5.6）。内置类型和成员的赋值一直要左值。
+  - 降级时左边是纯右值就先把它造出来，再调用 `operator=`，编译期求值也一样。
 
 **报错更准确的：**
 
@@ -55,7 +55,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /9 | 纯右值的类型完整；类的纯右值不能是抽象类 | 同 | 抽象类不能构造（§5.7） |
 | /10 | `const` 的左值和函数不能修改 | 同 | lval-scalar-prvalue-not-assignable；`const` 对象赋值报错（§4.4） |
 | /11 | 通过不相似的类型访问对象是 UB（严格别名） | 异 | Kern 没有 `reinterpret_cast`，换类型读字节用 `std::bit_cast`（§4.2） |
-| [over.match.oper]（相关） | 临时的类对象可以被赋值，`operator= &` 不行 | 同 | lval-class-prvalue-assignable、lval-ref-qualified-assignment（§5.6）。审计中改的，见上面 |
+| [over.match.oper]（相关） | 临时的类对象可以被赋值，`operator= &` 不行 | 异 | 要 `operator=` 是 `const` 或 `&&` 的（§5.6）：lval-class-prvalue-assignable、lval-class-prvalue-not-assignable、lval-ref-qualified-assignment |
 
 ### [expr.type]、[expr.context]
 

@@ -302,20 +302,36 @@ int main() {
 #include <typeinfo>
 #include <utility>
 #include <vector>
-using U = int32_t(*)(int32_t);
+int main() {
+    int32_t x = 1;
+    double d = 1.5;
+    std::println("{} {} {}", +x, +d, std::same_as<decltype(+x), int32_t>);
+    return 0;
+}
+
+//--- op7-plus-of-a-pointer.cpp
+#include <cstdint>
 int32_t f(int32_t x) { return x + 1; }
 int main() {
     int32_t x = 1;
     int32_t* p = &x;
-    double d = 1.5;
-    std::println("{} {} {}", +x, +d, +p == p);
+    auto q = +p;
     auto g = +f;
-    std::println("{}", g(1));
     auto h = +[](int32_t v) { return v * 2; };
-    std::println("{} {}", h(4), std::same_as<decltype(h), U>);
-    h = [](int32_t v) { return v * 3; };
-    std::println("{}", h(4));
-    std::println("{} {}", std::same_as<decltype(+p), int32_t*>, std::same_as<decltype(+x), int32_t>);
+    return 0;
+}
+
+//--- op7-pointer-to-a-lambda.cpp
+#include <cstdint>
+#include <print>
+using U = int32_t(*)(int32_t);
+template<typename T> using Unary = T(*)(T);
+template<typename T> T on(Unary<T> f, T x) { return f(x); }
+int main() {
+    U a = [](int32_t v) { return v * 2; };
+    auto b = U{[](int32_t v) { return v * 3; }};
+    std::println("{} {}", a(4), b(4));
+    std::println("{}", on<int32_t>([](int32_t v) { return v * 4; }, 4));
     return 0;
 }
 

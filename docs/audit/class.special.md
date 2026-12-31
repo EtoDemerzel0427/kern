@@ -100,7 +100,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /1 | 接受 `T&` | 异 | assign1-non-const-parameter（§5.4） |
 | /1 | 模板不是拷贝赋值 | 同 | assign1-template-is-not-one、assign1-template-only |
 | /1、[over.match] | 模板抢走非 `const` 的对象 | 异 | assign1-template-and-copy（§5.4） |
-| /2 | 生成的版本；返回左值；不能赋给 `const` 对象 | 同 | assign2-chain、assign2-const-object、assign2-to-a-temporary、assign-ref-qualified |
+| /2 | 生成的版本；返回左值；不能赋给 `const` 对象 | 同（临时对象异，§5.6） | assign2-chain、assign2-const-object、assign2-to-a-temporary、assign-ref-qualified |
 | /2 | 声明了移动就没有 | 同 | assign2-not-beside-a-move |
 | /2、4 | 声明了拷贝或析构，赋值还在（弃用） | 异 | assign4-not-beside-a-copy、assign1-template-does-not-copy（§5.4） |
 | /7 | 什么时候算被删除 | 同 | assign7-deleted-by-members、assign8-called-by-name-wrong |

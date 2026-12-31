@@ -76,30 +76,46 @@ int32_t main() {
 
 //--- lval-class-prvalue-assignable.kn
 // [basic.lval]/7, [over.match.oper]: a temporary of class type can be
-// assigned to; its operator= is a member function ("proxy = value").
+// assigned to if its operator= is const: it stands for another object.
 import std;
-struct S { int32_t x = 0; };
-S make() { std::println("make"); return S{1}; }
-struct T { int32_t x = 0; T& operator=(const T& o) { std::println("assign {}", o.x); x = o.x; return *this; } };
 struct Ref {
     int32_t* p;
-    Ref& operator=(int32_t v) { *p = v; return *this; }
+    const Ref& operator=(int32_t v) const { *p = v; return *this; }
 };
+struct Sink { void operator=(int32_t v) && { std::println("sink {}", v); } };
 Ref at(std::array<int32_t, 2>& a, size_t i) { return Ref{&a[i]}; }
 int32_t main() {
-    S s{3};
-    make() = s;
-    S{5} = s;
-    T t{4};
-    T{} = t;
     std::array<int32_t, 2> a{};
     at(a, 1) = 7;
     std::println("{}", a[1]);
+    Sink{} = 3;
     return 0;
 }
-//> make
-//> assign 4
 //> 7
+//> sink 3
+
+//--- lval-class-prvalue-not-assignable.kn
+// [over.match.funcs]/5: any other operator= is for lvalues.
+struct S { int32_t x = 0; };
+struct T { int32_t x = 0; T& operator=(const T& o) { x = o.x; return *this; } };
+struct Ref {
+    int32_t* p;
+    const Ref& operator=(int32_t v) const { *p = v; return *this; }
+};
+S make() { return S{1}; }
+int32_t main() {
+    S s{3};
+    make() = s; // expect-error: cannot assign to a temporary object
+    T t{4};
+    T{} = t; // expect-error: cannot assign to a temporary object
+    T{}.operator=(t); // expect-error: cannot call 'operator=' on a temporary: the value would be lost
+    static_cast<S&&>(s) = s; // expect-error: cannot assign to a temporary object
+    int32_t n = 0;
+    Ref r{&n};
+    Ref{&n} = r; // expect-error: 'Ref'
+    return 0;
+}
+// differs: §5.6 the value would be lost
 
 //--- lval-ref-qualified-assignment.kn
 // [over.match.funcs]/4: an operator= declared '&' cannot be called on a
@@ -108,7 +124,7 @@ struct Only { int32_t v = 0; Only& operator=(const Only& o) & { v = o.v; return 
 Only make() { return Only{}; }
 int32_t main() {
     Only o;
-    make() = o; // expect-error: declared '&'
+    make() = o; // expect-error: cannot assign to a temporary object
     return 0;
 }
 

@@ -47,23 +47,37 @@ int main() {
 #include <array>
 #include <cstddef>
 #include <print>
-struct S { int x = 0; };
-S make() { std::println("make"); return S{1}; }
-struct T { int x = 0; T& operator=(const T& o) { std::println("assign {}", o.x); x = o.x; return *this; } };
 struct Ref {
     int* p;
-    Ref& operator=(int v) { *p = v; return *this; }
+    const Ref& operator=(int v) const { *p = v; return *this; }
 };
+struct Sink { void operator=(int v) && { std::println("sink {}", v); } };
 Ref at(std::array<int, 2>& a, std::size_t i) { return Ref{&a[i]}; }
 int main() {
-    S s{3};
-    make() = s;
-    S{5} = s;
-    T t{4};
-    T{} = t;
     std::array<int, 2> a{};
     at(a, 1) = 7;
     std::println("{}", a[1]);
+    Sink{} = 3;
+}
+
+//--- lval-class-prvalue-not-assignable.cpp
+struct S { int x = 0; };
+struct T { int x = 0; T& operator=(const T& o) { x = o.x; return *this; } };
+struct Ref {
+    int* p;
+    const Ref& operator=(int v) const { *p = v; return *this; }
+};
+S make() { return S{1}; }
+int main() {
+    S s{3};
+    make() = s;
+    T t{4};
+    T{} = t;
+    T{}.operator=(t);
+    static_cast<S&&>(s) = s;
+    int n = 0;
+    Ref r{&n};
+    Ref{&n} = r;
 }
 
 //--- lval-ref-qualified-assignment.cpp

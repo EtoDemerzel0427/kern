@@ -25,7 +25,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **带概念的 `auto`**：`Small auto x = f();`、`const Same<int32_t> auto& y = x;`、`Ref decltype(auto) z = (x);`，变量、循环变量、返回类型、lambda 的返回类型。以前只有函数参数可以。
 - **`auto... xs`** 和 `Small auto... xs` 做参数包。
 - **`auto&&` 做返回类型**，按转发引用推导。
-- **说明符的顺序**：`const static`、`constinit static`、`int32_t constexpr x`。以前只认一种顺序，其他的报 "expected a type"。
+- **说明符的顺序**：`const static`、`constinit static`。以前只认一种顺序，其他的报 "expected a type"。写在类型后面的 `int32_t constexpr x` 也曾经放开，2026-12-31 改成报错，说要写在前面（spec §3.1）。
 - **参数相同、`requires` 子句不同的两个构造函数**。以前报重复，普通的成员函数没有这个问题。这是 `explicit(条件)` 在 Kern 里的替代写法。
 
 **报错改好的：**
@@ -54,7 +54,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /10 | 模板里的 `static_assert(false)` 实例化时才失败 | 同 | pre10-false-in-a-template-not-used |
 | /10 | 条件是一个数：`static_assert(sizeof(int32_t))` | 异 | pre10-number-as-condition：数不当条件用（§4.1、§7.1） |
 | /11 | 空声明 | 同 | pre11-empty |
-| [dcl.spec.general]/1 | 说明符不分先后，可以在类型后面 | 同 | spec1-any-order（审计中改的） |
+| [dcl.spec.general]/1 | 说明符不分先后，可以在类型后面 | 异（类型后面） | spec1-any-order（审计中改的）、spec1-behind-the-type（§3.1） |
 | /2 | 每个说明符最多写一次 | 同 | spec2-written-twice、spec2-const-twice；clang 对这些只警告 |
 | /2 | `constexpr`、`consteval`、`constinit` 最多一个 | 同 | spec2-one-of-three |
 | /2 | `long long` | 不适用 | 整数类型的名字带位数（§4.1） |

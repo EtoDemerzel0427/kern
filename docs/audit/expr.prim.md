@@ -21,7 +21,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 - **`decltype(e)::name`**（[expr.prim.id.qual]/3）：以前只能当值用（`decltype(s)::k`），当类型用（`decltype(s)::type x;`、函数的返回类型、模板实参 `vector<decltype(s)::type>`）报错。
 - **按名字用运算符函数**：`a.operator+(b)`、`p->operator()(x)`、`operator+(a, b)`、`S::operator()(x)`、派生类赋值里的 `Base::operator=(o)`。以前在 `.`、`->`、`::` 后面和表达式开头都不认 `operator`。
   - 顺带修了一个崩溃：按名字调用 `operator()`（`v.operator()(4)`），降级时当成了"调用结果对象的 `operator()`"，断言失败。
-- **初始化捕获的 `x{e}`、`x(e)`**：以前报"初始化捕获写成 `name = value`"。三种写法类型都从 `e` 推出，结果相同；`x{a, b}` 报错。
+- **初始化捕获的 `x{e}`、`x(e)`**：审计时曾经加上，2026-12-31 去掉：和 `x = e` 意思相同，只留一种写法（spec §6.1）。
 - **lambda 上的 `requires` 子句**：以前报"还没有实现"。两处都能写（模板参数后面、参数后面），泛型 lambda 的约束参加重载决议；模板里不是泛型的 lambda 也可以写，约束在造闭包类型时定下来。
 
 **以前不报错、现在报错的：**
@@ -85,7 +85,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | /2 | `&` 默认之后不能再写 `&x`，`=` 默认之后不能再写 `x`；同一个名字只捕获一次；`[=, this]` 可以 | 同 | capture2-redundant-with-default、capture2-twice、capture2-this-with-default |
 | /3、4 | 只能捕获局部实体；函数之外的 lambda 不能有默认捕获 | 同 | capture4-variable-outside-functions；§6.1 |
 | /5 | 捕获和参数不能同名 | 同 | capture5-capture-and-parameter |
-| /6 | 初始化捕获：`x = e`、`x{e}`、`x(e)`、`&x = e`、包 `...ys = xs` | 同 | capture6-init-capture-forms（审计中改的）、capture6-init-capture-one-value |
+| /6 | 初始化捕获：`x = e`、`x{e}`、`x(e)`、`&x = e`、包 `...ys = xs` | 同（`{e}`、`(e)` 异） | capture6-init-capture-forms、capture6-init-capture-brackets、capture6-init-capture-one-value |
 | /7～9 | 隐式捕获：用到的局部实体；`[=]` 隐式捕获 `this`（C++20 起废弃） | 同（`this` 异） | capture-implicit-this：`[=]` 不捕获 `this`，要写 `[=, this]` 或 `[=, *this]`（§6.1） |
 | /10～13 | 按值捕获的是成员，lambda 创建时拷贝；按引用的指向原对象 | 同 | capture10-copy-is-made-when-the-lambda-is |
 | /14 | 内层 lambda 的捕获经过外层 | 同 | capture14-nested-lambda-captures-from-enclosing |
