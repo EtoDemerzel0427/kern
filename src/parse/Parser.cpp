@@ -3,6 +3,7 @@
 #include "ast/ASTContext.h"
 #include "basic/Diagnostic.h"
 #include "basic/LibraryNames.h"
+#include "lex/Lexer.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -531,7 +532,7 @@ bool Parser::parseAttribute(DeclAttributes &A) {
     return false;
   }
   // Shown as written: nothing reads its bytes.
-  *Reason = consume().getText().drop_front().drop_back();
+  *Reason = Ctx.copyString(writtenText(consume().getText()));
   return expect(tok::r_paren, "after the reason");
 }
 

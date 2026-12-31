@@ -2,8 +2,10 @@
 #define KERN_LEX_LEXER_H
 
 #include "lex/Token.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace llvm {
@@ -49,6 +51,8 @@ private:
   Token lexNumber(const char *Start);
   Token lexCharLiteral(const char *Start);
   Token lexStringLiteral(const char *Start, tok::TokenKind Kind);
+  Token lexTextBlock(const char *Start, tok::TokenKind Kind);
+  void checkTextBlock(const char *Text, const char *Close);
   void lexEscape();
   bool isLineSplice(const char *P) const;
   static const char *digraphFor(const char *P);
@@ -73,6 +77,24 @@ private:
   /// How many "#if" are open, which were reported.
   unsigned OpenConditionals = 0;
 };
+
+/// One line of a text block, a literal between two '"""' (spec §1).
+struct TextLine {
+  /// Without the indentation that every line has and the line break;
+  /// escapes are as they are written.
+  llvm::StringRef Text;
+  /// Whether a line break follows in the value: not after the last line,
+  /// and not where the line ends in '\'.
+  bool Breaks;
+};
+
+/// Whether Literal, a string literal as it is written, is a text block.
+bool isTextBlock(llvm::StringRef Literal);
+/// The lines of one. It may be a broken one that the lexer has reported.
+llvm::SmallVector<TextLine> linesOfTextBlock(llvm::StringRef Literal);
+/// What a message says that is shown as it is written, with its escapes:
+/// what is between the quotes, or the lines of a text block.
+std::string writtenText(llvm::StringRef Literal);
 
 } // namespace kern
 

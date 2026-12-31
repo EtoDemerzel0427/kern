@@ -396,7 +396,7 @@ int32_t main() {
 
 //--- string-raw.kn
 // [lex.string]/4: raw string literals.
-// differs: spec §1 — not implemented.
+// differs: spec §1 — text blocks are for this.
 int32_t main() {
     auto s = R"(a\b)"; // expect-error: raw
     return 0;

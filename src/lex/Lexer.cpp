@@ -308,8 +308,9 @@ bool Lexer::isLineSplice(const char *P) const {
 bool Lexer::diagnoseLiteralPrefix(llvm::StringRef Prefix) {
   const char *Loc = Prefix.data();
   if (llvm::is_contained({"R", "u8R", "uR", "UR", "LR", "cR"}, Prefix)) {
-    error(Loc, "raw string literals are not implemented; write the "
-               "characters with escapes");
+    error(Loc, "Kern has no raw string literals; write text of several "
+               "lines or with quotes in it between '\"\"\"', with escapes for "
+               "the backslashes");
     return true;
   }
   if (Prefix == "u8") {
@@ -808,8 +809,143 @@ void Lexer::lexEscape() {
   }
 }
 
+// Takes the first line off Rest, without the CR LF, LF or CR that ends it.
+static llvm::StringRef takeLine(llvm::StringRef &Rest, bool &Ended) {
+  size_t End = Rest.find_first_of("\r\n");
+  llvm::StringRef Line = Rest.take_front(End);
+  Rest = Rest.drop_front(Line.size());
+  Ended = !Rest.empty();
+  if (!Rest.consume_front("\r\n") && Ended)
+    Rest = Rest.drop_front();
+  return Line;
+}
+
+static bool isBlank(llvm::StringRef Line) {
+  return Line.find_first_not_of(" \t") == llvm::StringRef::npos;
+}
+
+bool kern::isTextBlock(llvm::StringRef Literal) {
+  Literal.consume_front("c");
+  return Literal.starts_with("\"\"\"");
+}
+
+llvm::SmallVector<TextLine> kern::linesOfTextBlock(llvm::StringRef Literal) {
+  Literal.consume_front("c");
+  Literal.consume_front("\"\"\"");
+  Literal.consume_back("\"\"\"");
+  bool Ended;
+  takeLine(Literal, Ended); // what is behind the opening quotes: nothing
+  llvm::SmallVector<TextLine> Lines;
+  while (true) {
+    llvm::StringRef Line = takeLine(Literal, Ended);
+    if (Ended) {
+      size_t Slashes = Line.size() - Line.rtrim('\\').size();
+      Lines.push_back({Line, Slashes % 2 == 0});
+      continue;
+    }
+    // The line of the closing quotes: what is in front of them is the
+    // indentation of the others.
+    for (TextLine &L : Lines) {
+      if (!L.Text.consume_front(Line) && isBlank(L.Text))
+        L.Text = {};
+      if (!L.Breaks)
+        L.Text.consume_back("\\");
+    }
+    if (!Lines.empty())
+      Lines.back().Breaks = false;
+    return Lines;
+  }
+}
+
+std::string kern::writtenText(llvm::StringRef Literal) {
+  if (!isTextBlock(Literal)) {
+    Literal.consume_front("c");
+    return Literal.drop_front().drop_back().str();
+  }
+  std::string Text;
+  for (const TextLine &L : linesOfTextBlock(Literal)) {
+    Text += L.Text;
+    if (L.Breaks)
+      Text += '\n';
+  }
+  return Text;
+}
+
+// What is between the quotes of a text block, from Text to Close: it starts
+// on a new line, and every line is indented as the closing quotes are.
+void Lexer::checkTextBlock(const char *Text, const char *Close) {
+  llvm::StringRef Rest(Text, Close - Text);
+  bool Ended;
+  if (llvm::StringRef First = takeLine(Rest, Ended); !isBlank(First) || !Ended)
+    return error(First.ltrim(" \t").begin(),
+                 "the text of a '\"\"\"' literal starts on the next line");
+  llvm::SmallVector<llvm::StringRef> Lines;
+  while (Ended)
+    Lines.push_back(takeLine(Rest, Ended));
+  llvm::StringRef Indent = Lines.pop_back_val();
+  if (!isBlank(Indent))
+    return error(Close, "the closing '\"\"\"' has to be on a line of its own; "
+                        "the line break in front of it is not part of the "
+                        "text. Quotes in the text are written '\\\"\"\"'");
+  for (llvm::StringRef Line : Lines) {
+    if (Line.starts_with(Indent) || isBlank(Line))
+      continue;
+    // The first of them is enough: the closing quotes may be what is wrong.
+    size_t Own = Line.size() - Line.ltrim(" \t").size();
+    return error(Line.begin() + Own,
+                 Own < Indent.size()
+                     ? "this line is indented less than the closing '\"\"\"', "
+                       "whose indentation is taken off every line"
+                     : "this line is not indented with the same spaces and "
+                       "tabs as the closing '\"\"\"', whose indentation is "
+                       "taken off every line");
+  }
+}
+
+// Called with Cur at the opening quotes of a text block:
+//
+//   std::string_view usage = """
+//       usage: "tool" <file>
+//         -v   say more
+//       """;
+//
+// It is "usage: ...\n  -v   say more". Escapes are those of every literal,
+// and a '\' at the end of a line leaves the line break out.
+Token Lexer::lexTextBlock(const char *Start, tok::TokenKind Kind) {
+  Cur += 3;
+  const char *Text = Cur;
+  while (!atEnd() && !llvm::StringRef(Cur, BufEnd - Cur).starts_with("\"\"\"")) {
+    if (*Cur != '\\') {
+      ++Cur;
+      continue;
+    }
+    const char *Next = Cur + 1;
+    while (*Next == ' ' || *Next == '\t')
+      ++Next;
+    if (*Next != '\n' && *Next != '\r') {
+      lexEscape();
+      continue;
+    }
+    if (Next != Cur + 1)
+      error(Cur, "a '\\' that joins two lines has to be the last character of "
+                 "its line; there are spaces behind it");
+    Cur = Next;
+  }
+  if (atEnd()) {
+    error(Start, "unterminated '\"\"\"' literal");
+    return formToken(Kind, Start);
+  }
+  checkTextBlock(Text, Cur);
+  Cur += 3;
+  Token T = formToken(Kind, Start);
+  diagnoseLiteralSuffix();
+  return T;
+}
+
 // Called with Cur at the opening double quote.
 Token Lexer::lexStringLiteral(const char *Start, tok::TokenKind Kind) {
+  if (Cur[1] == '"' && Cur[2] == '"')
+    return lexTextBlock(Start, Kind);
   ++Cur;
   while (true) {
     if (atEnd() || *Cur == '\n') {

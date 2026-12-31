@@ -1289,7 +1289,8 @@ Expr *Parser::parsePrimary() {
     // C++ joins adjacent literals ([lex.phases]/6); Kern does not (spec §1).
     if (cur().isOneOf(tok::string_literal, tok::c_string_literal)) {
       errorAtCur("Kern does not join adjacent string literals; write them "
-                 "as one");
+                 "as one, a long one between '\"\"\"' with a '\\' at the end "
+                 "of each line");
       while (cur().isOneOf(tok::string_literal, tok::c_string_literal))
         consume();
     }

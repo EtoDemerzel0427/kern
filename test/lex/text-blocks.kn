@@ -1,0 +1,82 @@
+// Text blocks (spec §1): the text between two '"""' lines. The indentation
+// of the closing quotes is taken off every line, and the line break in front
+// of them is not part of the text.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines --strict-whitespace
+// The same with lines that end in CR LF.
+// RUN: %python -c "import sys; d=open(sys.argv[1],'rb').read().replace(b'\n',b'\r\n'); open(sys.argv[2],'wb').write(d)" %s %t.crlf.kn
+// RUN: %kernc %t.crlf.kn -o %t.crlf && %t.crlf | FileCheck %s --match-full-lines --strict-whitespace
+import std;
+
+constexpr std::string_view Usage = """
+    usage: "tool" [options] <file>
+      -v    say more
+
+      -o    where to	put it
+    """;
+
+static_assert("""
+    a
+      b
+    """ == "a\n  b");
+static_assert("""
+a
+""" == "a");
+// Nothing, one line break, and one at the end.
+static_assert("""
+    """ == "");
+static_assert("""
+
+    """ == "");
+static_assert("""
+    a
+
+    """ == "a\n");
+// A line with nothing but spaces: the indentation goes, what is left stays.
+static_assert("""
+    a
+  
+      
+    b
+    """ == "a\n\n  \nb");
+// '\' joins two lines, without the indentation of the second.
+static_assert("""
+    one \
+    two\
+      three
+    four\\
+    five\
+    """ == "one two  three\nfour\\\nfive");
+// Every escape works; quotes need none, except three in a row.
+static_assert("""
+    \t\x41\u{e9}\0"" ' // /* \"""x"
+    """ == "\tA\u{e9}\0\"\" ' // /* \"\"\"x\"");
+static_assert(c"""
+    ab
+    c
+    """[2] == '\n');
+
+template <typename T> void show(T text) { std::println("[{}]", text); }
+
+int32_t main() {
+//CHECK:[usage: "tool" [options] <file>
+//CHECK-NEXT:  -v    say more
+//CHECK-EMPTY:
+//CHECK-NEXT:  -o    where to	put it]
+    show(Usage);
+    // As a format string, and as an argument between others.
+//CHECK-NEXT:<a>
+//CHECK-NEXT:  <b n="7"/>
+//CHECK-NEXT:</a>
+    std::println("""
+        <a>
+          <b n="{}"/>
+        </a>
+        """, 7);
+    // For C, with a '\0' behind it.
+//CHECK-NEXT:[7]
+    show(std::string_view{c"""
+        abc
+        def
+        """}.size());
+    return 0;
+}

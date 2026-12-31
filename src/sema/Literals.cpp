@@ -1,6 +1,7 @@
 #include "sema/Sema.h"
 
 #include "ast/ASTContext.h"
+#include "lex/Lexer.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Error.h"
@@ -87,6 +88,17 @@ std::optional<char> Sema::valueOf(const CharLiteral *C) {
 std::optional<std::string> Sema::valueOf(const StringLiteral *S) {
   if (!S->isCString() && !S->getText().starts_with("\""))
     return std::nullopt; // u8"..." or R"(...)": the lexer reported the prefix
+  if (isTextBlock(S->getText())) {
+    std::string Bytes;
+    for (const TextLine &L : linesOfTextBlock(S->getText())) {
+      if (!decodeLiteralBody(L.Text, llvm::SMLoc::getFromPointer(L.Text.data()),
+                             Bytes))
+        return std::nullopt;
+      if (L.Breaks)
+        Bytes += '\n';
+    }
+    return Bytes;
+  }
   // c" ... " or " ... "
   llvm::StringRef Body =
       S->getText().drop_front(S->isCString() ? 2 : 1).drop_back();

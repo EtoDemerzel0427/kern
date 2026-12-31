@@ -1283,7 +1283,14 @@ static std::string textOf(llvm::SMRange Range) {
       Space = true;
       continue;
     }
-    if (Rest[0] == '"' ||
+    bool Block = Rest.starts_with("\"\"\"");
+    if (Block) {
+      // Its lines would not fit in the message.
+      Length = 3;
+      while (Length < Rest.size() && !Rest.substr(Length).starts_with("\"\"\""))
+        Length += Rest[Length] == '\\' ? 2 : 1;
+      Length += 3;
+    } else if (Rest[0] == '"' ||
         (Rest[0] == '\'' && !llvm::isAlnum(Text.empty() ? ' ' : Text.back()))) {
       while (Length < Rest.size() && Rest[Length] != Rest[0])
         Length += Rest[Length] == '\\' ? 2 : 1;
@@ -1292,7 +1299,7 @@ static std::string textOf(llvm::SMRange Range) {
     if (Space && !Text.empty())
       Text += ' ';
     Space = false;
-    Text += Rest.take_front(Length);
+    Text += Block ? "\"\"\"...\"\"\"" : Rest.take_front(Length);
     Rest = Rest.drop_front(std::min(Length, Rest.size()));
   }
   return Text;

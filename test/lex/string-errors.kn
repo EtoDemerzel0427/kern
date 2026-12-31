@@ -44,8 +44,8 @@ u8"a" u"a" U'a' L"a" R"x(a"b)x" u8R"(\q)"
 // CHECK: :[[#@LINE-2]]:7: error: Kern has no UTF-16, UTF-32 or wide literals; a literal is UTF-8, written without a prefix
 // CHECK: :[[#@LINE-3]]:12: error: Kern has no UTF-16, UTF-32 or wide literals; a literal is UTF-8, written without a prefix
 // CHECK: :[[#@LINE-4]]:17: error: Kern has no UTF-16, UTF-32 or wide literals; a literal is UTF-8, written without a prefix
-// CHECK: :[[#@LINE-5]]:22: error: raw string literals are not implemented; write the characters with escapes
-// CHECK: :[[#@LINE-6]]:33: error: raw string literals are not implemented; write the characters with escapes
+// CHECK: :[[#@LINE-5]]:22: error: Kern has no raw string literals; write text of several lines or with quotes in it between '"""', with escapes for the backslashes
+// CHECK: :[[#@LINE-6]]:33: error: Kern has no raw string literals; write text of several lines or with quotes in it between '"""', with escapes for the backslashes
 
 // User-defined literals.
 "abc"s 'a'_c
@@ -53,6 +53,6 @@ u8"a" u"a" U'a' L"a" R"x(a"b)x" u8R"(\q)"
 // CHECK: :[[#@LINE-2]]:11: error: user-defined literals are not implemented; '_c' cannot follow a literal
 
 // Last in the file: an unterminated raw string takes the rest of it.
-// CHECK: :[[#@LINE+2]]:1: error: raw string literals are not implemented; write the characters with escapes
+// CHECK: :[[#@LINE+2]]:1: error: Kern has no raw string literals; write text of several lines or with quotes in it between '"""', with escapes for the backslashes
 // CHECK: :[[#@LINE+1]]:1: error: unterminated raw string literal
 R"(never closed

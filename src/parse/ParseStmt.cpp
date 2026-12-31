@@ -1,4 +1,5 @@
 #include "ast/ASTContext.h"
+#include "lex/Lexer.h"
 #include "parse/Parser.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
@@ -436,9 +437,7 @@ Stmt *Parser::parseStaticAssert() {
       return nullptr;
     }
     // The message is shown as written: nothing reads its bytes.
-    Message = consume().getText();
-    Message.consume_front("c");
-    Message = Message.drop_front().drop_back();
+    Message = Ctx.copyString(writtenText(consume().getText()));
   }
   if (!expect(tok::r_paren, "after the static_assert") ||
       !expect(tok::semi, "after the static_assert"))

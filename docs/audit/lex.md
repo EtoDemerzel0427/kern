@@ -63,7 +63,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [lex.charset]/6 | 通用字符名不能是代理码点、不能超过 U+10FFFF | 同 | charset-surrogate、charset-too-large |
 | [lex.charset] | 基本字符集之外的字符只能出现在字面量、注释里 | 同 | 标识符见 [lex.name] |
 | [lex.pptoken]/3 | 最长匹配 | 同 | pptoken-maximal-munch、pptoken-munch-ok |
-| [lex.pptoken]/3.1 | 原始字符串 | 无 | string-raw |
+| [lex.pptoken]/3.1 | 原始字符串 | 异 | string-raw（§1，用文本块） |
 | [lex.pptoken]/3.2 | `<::` 是 `<` 和 `::` | 同 | pptoken-less-colons、`test/lex/cxx-spellings.kn` |
 | [lex.pptoken]/3.3、4 | `<` 后面的头文件名，`import`、`module` 指令 | 不适用 | 没有预处理器 |
 | [lex.digraph] | 双字符组、替代记号 | 异 | digraph-alternative-tokens、digraph-punctuators（§1） |
@@ -95,7 +95,7 @@ python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=
 | [lex.fcon]/2 | `l` 后缀（`long double`） | 异 | fcon-long-double（§4.1） |
 | [lex.fcon]/3 | 超出范围不合法 | 同 | fcon-overflow、fcon-overflow-float（clang、gcc 只警告，clang-differs）；fcon-underflow |
 | [lex.string] | 转义、UTF-8 文字 | 同 | string-escapes；类型是 `std::string_view`（§1） |
-| [lex.string]/4 | 原始字符串 | 无 | string-raw |
+| [lex.string]/4 | 原始字符串 | 异 | string-raw（§1，用文本块） |
 | [lex.bool]、[lex.nullptr] | `true`、`false`、`nullptr` | 同 | bool-nullptr |
 | [lex.ext] | 用户定义字面量 | 无 | ext-user-defined |
 

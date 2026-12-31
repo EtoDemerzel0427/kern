@@ -414,7 +414,11 @@ int32_t main( int32_t argc, const char** argv )
 
     FILE* fp = fopen( c"resources/dream.xml", c"r" );
     if ( fp == nullptr ) {
-        printf( c"Error opening test file 'dream.xml'.\nIs your working directory the same as where \nthe xmltest.cpp and dream.xml file are?\n\n"
+        printf( c"""
+            Error opening test file 'dream.xml'.
+            Is your working directory the same as where 
+            the xmltest.cpp and dream.xml file are?\n\n
+            """
               );
         exit( 1 );
     }
@@ -434,7 +438,11 @@ int32_t main( int32_t argc, const char** argv )
                                         c"<element><subelement></subelement></element>",
                                         c"<element><subelement><subsub/></subelement></element>",
                                         c"<!--comment beside elements--><element><subelement></subelement></element>",
-                                        c"<!--comment beside elements, this time with spaces-->  \n <element>  <subelement> \n </subelement> </element>",
+                                        c"""
+                                        <!--comment beside elements, this time with spaces-->  
+                                         <element>  <subelement> 
+                                         </subelement> </element>
+                                        """,
                                         c"<element attrib1='foo' attrib2=\"bar\" ></element>",
                                         c"<element attrib1='foo' attrib2=\"bar\" ><subelement attrib3='yeehaa' /></element>",
                                         c"<element>Text inside element.</element>",
@@ -638,7 +646,12 @@ int32_t main( int32_t argc, const char** argv )
 
 
     {
-        const char* error = c"<?xml version=\"1.0\" standalone=\"no\" ?>\n<passages count=\"006\" formatversion=\"20020620\">\n    <wrong error>\n</passages>";
+        const char* error = c"""
+            <?xml version="1.0" standalone="no" ?>
+            <passages count="006" formatversion="20020620">
+                <wrong error>
+            </passages>
+            """;
 
         XMLDocument doc;
         doc.Parse( error );
@@ -1170,7 +1183,10 @@ int32_t main( int32_t argc, const char** argv )
 
     // ---------- CDATA ---------------
     {
-        const char* str = c"<xmlElement><![CDATA[I am > the rules!\n...since I make symbolic puns]]></xmlElement>";
+        const char* str = c"""
+            <xmlElement><![CDATA[I am > the rules!
+            ...since I make symbolic puns]]></xmlElement>
+            """;
         XMLDocument doc;
         doc.Parse( str );
         XMLTest( c"CDATA symbolic puns round 1", false, doc.Error() );
@@ -1183,7 +1199,10 @@ int32_t main( int32_t argc, const char** argv )
 
     // ----------- CDATA -------------
     {
-        const char* str = c"<xmlElement><![CDATA[<b>I am > the rules!</b>\n...since I make symbolic puns]]></xmlElement>";
+        const char* str = c"""
+            <xmlElement><![CDATA[<b>I am > the rules!</b>
+            ...since I make symbolic puns]]></xmlElement>
+            """;
         XMLDocument doc;
         doc.Parse( str );
         XMLTest( c"CDATA symbolic puns round 2", false, doc.Error() );
@@ -1218,7 +1237,11 @@ int32_t main( int32_t argc, const char** argv )
         // From Lynn Allen
 
         const char* passages =
-            c"<?xml version=\"1.0\" standalone=\"no\" ?><passages count=\"006\" formatversion=\"20020620\"><psg context=\"Line 5 has &quot;quotation marks&quot; and &apos;apostrophe marks&apos;. It also has &lt;, &gt;, and &amp;, as well as a fake copyright &#xA9;.\"> </psg></passages>";
+            c"""
+            <?xml version="1.0" standalone="no" ?><passages count="006" formatversion="20020620">\
+            <psg context="Line 5 has &quot;quotation marks&quot; and &apos;apostrophe marks&apos;. It also has &lt;, &gt;, and &amp;, as well as a fake copyright &#xA9;."> </psg>\
+            </passages>
+            """;
 
         XMLDocument doc;
         doc.Parse( passages );
@@ -1256,7 +1279,11 @@ int32_t main( int32_t argc, const char** argv )
     {
         // Suppress entities.
         const char* passages =
-            c"<?xml version=\"1.0\" standalone=\"no\" ?><passages count=\"006\" formatversion=\"20020620\"><psg context=\"Line 5 has &quot;quotation marks&quot; and &apos;apostrophe marks&apos;.\">Crazy &ttk;</psg></passages>";
+            c"""
+            <?xml version="1.0" standalone="no" ?><passages count="006" formatversion="20020620">\
+            <psg context="Line 5 has &quot;quotation marks&quot; and &apos;apostrophe marks&apos;.">Crazy &ttk;</psg>\
+            </passages>
+            """;
 
         XMLDocument doc{ false };
         doc.Parse( passages );
@@ -1297,7 +1324,10 @@ int32_t main( int32_t argc, const char** argv )
         // DOCTYPE not preserved (950171)
         //
         const char* doctype =
-            c"<?xml version=\"1.0\" ?><!DOCTYPE PLAY SYSTEM 'play.dtd'><!ELEMENT title (#PCDATA)><!ELEMENT books (title,authors)><element />";
+            c"""
+            <?xml version="1.0" ?><!DOCTYPE PLAY SYSTEM 'play.dtd'><!ELEMENT title (#PCDATA)>\
+            <!ELEMENT books (title,authors)><element />
+            """;
 
         XMLDocument doc;
         doc.Parse( doctype );
@@ -1414,7 +1444,10 @@ int32_t main( int32_t argc, const char** argv )
 
     {
         XMLDocument xml;
-        xml.Parse( c"<Parent><child1 att=''/><!-- With this comment, child2 will not be parsed! --><child2 att=''/></Parent>" );
+        xml.Parse( c"""
+            <Parent><child1 att=''/><!-- With this comment, child2 will not be parsed! -->\
+            <child2 att=''/></Parent>
+            """ );
         XMLTest( c"Comments iteration", false, xml.Error() );
         xml.Print();
 
@@ -1514,7 +1547,11 @@ int32_t main( int32_t argc, const char** argv )
         {
             // Make sure doc1 is deleted before we test doc2
             const char* xml =
-                c"<?xml version ='1.0'?><root>    <child1 foo='bar'/>    <!-- comment thing -->    <child2 val='1'>Text</child2></root>";
+                c"""
+                <?xml version ='1.0'?>\
+                <root>    <child1 foo='bar'/>    <!-- comment thing -->    <child2 val='1'>Text</child2>\
+                </root>
+                """;
             XMLDocument doc;
             doc.Parse(xml);
             XMLTest( c"Parse before deep cloning sub element", false, doc.Error() );
@@ -1539,7 +1576,11 @@ int32_t main( int32_t argc, const char** argv )
         {
             // Make sure doc1 is deleted before we test doc2
             const char* xml =
-                c"<?xml version ='1.0'?><!-- Top level comment. --><root>    <child1 foo='bar'/>    <!-- comment thing -->    <child2 val='1'>Text</child2></root>";
+                c"""
+                <?xml version ='1.0'?><!-- Top level comment. -->\
+                <root>    <child1 foo='bar'/>    <!-- comment thing -->    <child2 val='1'>Text</child2>\
+                </root>
+                """;
             XMLDocument doc;
             doc.Parse(xml);
             XMLTest( c"Parse before deep cloning document", false, doc.Error() );
@@ -1707,7 +1748,10 @@ int32_t main( int32_t argc, const char** argv )
 
     {
         // hex value test
-        const char* xml = c"<point> <IntText>  0x2020</IntText> <UnsignedText>0X2020</UnsignedText> \t\t\t\t\t\t   <Int64Text> 0x1234</Int64Text></point>";
+        const char* xml = c"""
+            <point> <IntText>  0x2020</IntText> <UnsignedText>0X2020</UnsignedText> \t\t\t\t\t\t   <Int64Text> 0x1234</Int64Text>\
+            </point>
+            """;
         XMLDocument doc;
         doc.Parse(xml);
 
@@ -1738,7 +1782,10 @@ int32_t main( int32_t argc, const char** argv )
 
     {
         //API: previousSiblingElement() and NextSiblingElement() test
-        const char* xml = c"<playlist id = 'playlist'><property name = 'track_name'>voice</property><entry out = '946' producer = '2_playlist1' in = '0'/><blank length = '1'/></playlist>";
+        const char* xml = c"""
+            <playlist id = 'playlist'><property name = 'track_name'>voice</property>\
+            <entry out = '946' producer = '2_playlist1' in = '0'/><blank length = '1'/></playlist>
+            """;
         XMLDocument doc;
         doc.Parse( xml );
         XMLElement* ElementPlaylist = doc.FirstChildElement(c"playlist");
@@ -1850,7 +1897,13 @@ int32_t main( int32_t argc, const char** argv )
 
     // ----------- Whitespace ------------
     {
-        const char* xml = c"<element><a> This \nis &apos;  text  &apos; </a><b>  This is &apos; text &apos;  \n</b><c>This  is  &apos;  \n\n text &apos;</c></element>";
+        const char* xml = c"""
+            <element><a> This 
+            is &apos;  text  &apos; </a><b>  This is &apos; text &apos;  
+            </b><c>This  is  &apos;  
+
+             text &apos;</c></element>
+            """;
         XMLDocument doc{ true, Whitespace::COLLAPSE_WHITESPACE };
         doc.Parse( xml );
         XMLTest( c"Parse with whitespace collapsing and &apos", false, doc.Error() );
@@ -2105,10 +2158,22 @@ int32_t main( int32_t argc, const char** argv )
 
     {
         // Insertion with Removal
-        const char* xml = c"<?xml version=\"1.0\" ?><root><one><subtree><elem>element 1</elem>text<!-- comment --></subtree></one><two/></root>";
-        const char* xmlInsideTwo = c"<?xml version=\"1.0\" ?><root><one/><two><subtree><elem>element 1</elem>text<!-- comment --></subtree></two></root>";
-        const char* xmlAfterOne = c"<?xml version=\"1.0\" ?><root><one/><subtree><elem>element 1</elem>text<!-- comment --></subtree><two/></root>";
-        const char* xmlAfterTwo = c"<?xml version=\"1.0\" ?><root><one/><two/><subtree><elem>element 1</elem>text<!-- comment --></subtree></root>";
+        const char* xml = c"""
+            <?xml version="1.0" ?><root><one><subtree><elem>element 1</elem>text<!-- comment -->\
+            </subtree></one><two/></root>
+            """;
+        const char* xmlInsideTwo = c"""
+            <?xml version="1.0" ?><root><one/><two><subtree>\
+            <elem>element 1</elem>text<!-- comment --></subtree></two></root>
+            """;
+        const char* xmlAfterOne = c"""
+            <?xml version="1.0" ?><root><one/><subtree><elem>element 1</elem>text<!-- comment -->\
+            </subtree><two/></root>
+            """;
+        const char* xmlAfterTwo = c"""
+            <?xml version="1.0" ?><root><one/><two/><subtree>\
+            <elem>element 1</elem>text<!-- comment --></subtree></root>
+            """;
 
         XMLDocument doc;
         doc.Parse(xml);
@@ -2422,7 +2487,14 @@ int32_t main( int32_t argc, const char** argv )
     {
         // Crashing reported via email.
         const char* xml =
-            c"<playlist id='playlist1'><property name='track_name'>voice</property><property name='audio_track'>1</property><entry out = '604' producer = '4_playlist1' in = '0' /><blank length = '1' /><entry out = '1625' producer = '3_playlist' in = '0' /><blank length = '2' /><entry out = '946' producer = '2_playlist1' in = '0' /><blank length = '1' /><entry out = '128' producer = '1_playlist1' in = '0' /></playlist>";
+            c"""
+            <playlist id='playlist1'><property name='track_name'>voice</property>\
+            <property name='audio_track'>1</property>\
+            <entry out = '604' producer = '4_playlist1' in = '0' /><blank length = '1' />\
+            <entry out = '1625' producer = '3_playlist' in = '0' /><blank length = '2' />\
+            <entry out = '946' producer = '2_playlist1' in = '0' /><blank length = '1' />\
+            <entry out = '128' producer = '1_playlist1' in = '0' /></playlist>
+            """;
 
         // It's not a good idea to delete elements as you walk the
         // list. I'm not sure this technically should work; but it's
@@ -2490,7 +2562,15 @@ int32_t main( int32_t argc, const char** argv )
         tester.TestStringLines(
             c"LineNumbers-String",
 
-            c"<?xml version=\"1.0\"?>\n<root a='b' \nc='d'> d <blah/>  \nnewline in text \nand second <zxcv/><![CDATA[\n cdata test ]]><!-- comment -->\n<! unknown></root>", // 7 Unknown
+            c"""
+            <?xml version="1.0"?>
+            <root a='b' 
+            c='d'> d <blah/>  
+            newline in text 
+            and second <zxcv/><![CDATA[
+             cdata test ]]><!-- comment -->
+            <! unknown></root>
+            """, // 7 Unknown
 
             c"D01L01E02A02A03T03E03T04E05T05C06U07");
 

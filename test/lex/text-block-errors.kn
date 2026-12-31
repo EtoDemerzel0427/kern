@@ -1,0 +1,67 @@
+// What a text block has to look like: one error each, and the code behind
+// it is read as it should be.
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+import std;
+
+// CHECK: :[[#@LINE+1]]:35: error: the text of a '"""' literal starts on the next line
+constexpr std::string_view A = """text
+    """;
+// CHECK-NEXT: constexpr
+// CHECK: :[[#@LINE+1]]:35: error: the text of a '"""' literal starts on the next line
+constexpr std::string_view B = """text""";
+// CHECK: :[[#@LINE+2]]:9: error: the closing '"""' has to be on a line of its own; the line break in front of it is not part of the text. Quotes in the text are written '\"""'
+constexpr std::string_view C = """
+    text""";
+// CHECK: :[[#@LINE+3]]:3: error: this line is indented less than the closing '"""', whose indentation is taken off every line
+constexpr std::string_view D = """
+    text
+  less
+ still less
+    """;
+// CHECK: :[[#@LINE+2]]:2: error: this line is indented less than the closing '"""'
+constexpr std::string_view E = """
+	a tab
+    """;
+// CHECK: :[[#@LINE+2]]:6: error: this line is not indented with the same spaces and tabs as the closing '"""', whose indentation is taken off every line
+constexpr std::string_view F = """
+   	 four, but not the same
+    """;
+// CHECK: :[[#@LINE+2]]:7: error: a '\' that joins two lines has to be the last character of its line; there are spaces behind it
+constexpr std::string_view G = """
+    a \  
+    b
+    """;
+// CHECK: :[[#@LINE+2]]:7: error: unknown escape sequence '\q'
+constexpr std::string_view H = """
+    a \q
+    """;
+// Found later than the others, see the end.
+constexpr std::string_view I = """
+    \x{100}
+    """;
+constexpr std::string_view J = "one " "two";
+static_assert(A.size() == 1000, """
+    first
+    second \
+    third
+    """);
+
+int32_t main() {
+    const char* p = """
+        text
+        """;
+    return 0;
+}
+// What the parser and the checks after it say.
+// CHECK: :[[#@LINE+10]]:32: error: unterminated '"""' literal
+// CHECK: error: Kern does not join adjacent string literals; write them as one, a long one between '"""' with a '\' at the end of each line
+// CHECK-NEXT: constexpr std::string_view J
+// CHECK: :5: error: escape sequence does not fit in a char
+// CHECK-NEXT: \x{100}
+// CHECK: error: static assertion failed: first
+// CHECK-NEXT: {{^}}second third
+// CHECK: error: cannot initialize a variable of type 'const char*' with a value of type 'std::string_view'
+// CHECK-NEXT: const char* p = """
+// CHECK-NOT: error:
+constexpr std::string_view K = """
+    the rest
