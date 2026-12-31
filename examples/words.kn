@@ -1,0 +1,54 @@
+// Counts the words of a file and prints the most frequent ones:
+//
+//     kernc examples/words.kn -o words && ./words README.md
+import std;
+
+struct Count {
+    std::string word;
+    size_t times;
+};
+
+std::io_result<std::vector<Count>> count_words(std::string_view path) {
+    std::buffered_reader in{try std::file::open(path)};
+    std::unordered_map<std::string, size_t> counts;
+    std::string line;
+    while (try in.read_line(line)) {
+        std::string word;
+        line.push_back(' ');
+        for (char c : line) {
+            if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+                word.push_back(c);
+            } else if (!word.empty()) {
+                counts[word] += 1;
+                word.clear();
+            }
+        }
+    }
+    std::vector<Count> all;
+    for (const auto& [word, times] : counts) {
+        all.push_back(Count{word, times});
+    }
+    std::sort(all, [](const Count& a, const Count& b) {
+        return a.times != b.times ? a.times > b.times : a.word < b.word;
+    });
+    return all;
+}
+
+int32_t main(int32_t argc, const char** argv) {
+    if (argc != 2) {
+        std::println(std::stderr, "usage: words FILE");
+        return 2;
+    }
+    std::instant start = std::instant::now();
+    std::io_result<std::vector<Count>> words = count_words(argv[1]);
+    if (!words) {
+        std::println(std::stderr, "error: {}", words.error());
+        return 1;
+    }
+    for (size_t i = 0; i < std::min(words->size(), size_t(10)); i += 1) {
+        const Count& w = (*words)[i];
+        std::println("{:>6}  {}", w.times, w.word);
+    }
+    std::println("{} different words in {}", words->size(), start.elapsed());
+    return 0;
+}

@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, os: ubuntu-24.04 }
+          - { name: Linux ARM, os: ubuntu-24.04-arm }
+          - { name: macOS ARM, os: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 23 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 23
+          sudo apt-get install -y llvm-23-dev llvm-23-tools ninja-build libzstd-dev zlib1g-dev libxml2-dev libedit-dev libcurl4-openssl-dev
+          echo "LLVM_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+
+      - name: Install LLVM 23 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm ninja
+          echo "LLVM_PREFIX=$(brew --prefix llvm)" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install lit
+          cmake -G Ninja -S . -B build -DKERN_ASSERTIONS=ON -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm"
+          ninja -C build kernc
+
+      # The three ways to run the suite (docs/development.md).
+      - name: Test
+        run: .venv/bin/lit -v build/test
+      - name: Test with -O2
+        if: success() || failure()
+        run: .venv/bin/lit -v --param kernc_flags=-O2 build/test
+      - name: Test with ended objects poisoned
+        if: success() || failure()
+        run: .venv/bin/lit -v --param kernc_flags=-fpoison-ended-objects build/test

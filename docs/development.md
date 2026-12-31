@@ -1,0 +1,98 @@
+# 开发 Kern
+
+怎么编译和测试编译器、每个目录是什么。语言本身见 [spec.md](spec.md)，做过什么见 [history.md](history.md)。
+
+## 构建与测试
+
+```bash
+cmake -G Ninja -S . -B build
+```
+
+默认编出优化过的 `kernc`。改编译器时要用 Debug：它带内部检查（断言和 KIR 的校验），测试也应该用带检查的跑。
+
+```bash
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Debug
+```
+
+想要又快又带检查的，用 `-DKERN_ASSERTIONS=ON`，CI 就是这样编的。
+
+```bash
+ninja -C build check-kern
+```
+
+改了编译器以后，再用这两种方式各跑一遍，也应该全部通过：`-O2`，以及 `-fpoison-ended-objects`（对象结束后把存储填成 0xAA，用来发现结束后还在读的错误）。
+
+```bash
+.venv/bin/lit --param kernc_flags=-O2 build/test
+```
+
+```bash
+.venv/bin/lit --param kernc_flags=-fpoison-ended-objects build/test
+```
+
+核对 LLVM IR 或者缓存文件的命令在测试里写 `%plain_kernc`，它不带这些选项；其余写 `%kernc`。
+
+LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/cmake/llvm`。
+
+## 用法
+
+```bash
+build/bin/kernc hello.kn -o hello    # 编译并链接（链接调用系统的 cc）
+build/bin/kernc -O2 hello.kn -o hello
+build/bin/kernc -c hello.kn          # 只生成 hello.o
+build/bin/kernc myprog -o myprog     # 目录：整个包，根模块是 myprog/*.kn
+build/bin/kernc -g hello.kn -o hello # 带调试信息，可以用 lldb 调试
+```
+
+`import a.b;` 去 `<包根>/a/b/` 找模块。给的是文件时，包根是文件所在的目录，根模块只有这一个文件；给的是目录时，包根就是它。每个模块生成一个目标文件，最后一起链接。`-c` 只能用于单模块的程序。
+
+目标文件缓存在包根下的 `.kern/` 里。一个模块只有在自己的源码变了、或者它用到的别的模块的某个名字变了的时候才重新编译：改函数体、加一个新函数，import 它的模块都不用重编。规则见 [spec.md](spec.md) §2.4。
+
+```bash
+build/bin/kernc myprog -v -o myprog  # -v：打印每个模块是重新编译了还是用了缓存
+build/bin/kernc myprog --no-cache -o myprog
+build/bin/kernc myprog --cache-dir /tmp/kc -o myprog
+build/bin/kernc myprog -j4 -o myprog # 同时编译 4 个模块；默认是处理器的核数
+build/bin/kernc myprog --time-report -o myprog # 打印每个阶段花了多少时间
+build/bin/kernc -O2 -fno-strict-aliasing hello.kn -o hello # 优化时不利用严格别名规则（规范 §11）
+```
+
+用 lldb 调试时，加载 `lib/lldb/kern.py`，`std::vector`、`std::string` 等就显示成里面装的东西（规范 §15 的"调试信息"）：
+
+```
+(lldb) command script import lib/lldb/kern.py
+```
+
+查看每个阶段的输出：
+
+| 选项 | 输出 |
+|---|---|
+| `--dump-tokens` | token 流 |
+| `--dump-ast` | 语法分析后的语法树 |
+| `--dump-typed-ast` | 带类型的树：语义分析的结果，转换、临时对象、选中的函数都是节点 |
+| `--dump-kir` | KIR，Kern 自己的中间表示 |
+| `--verify-kir` | 检查编译器生成的 KIR 是否守规则（带断言的构建默认打开） |
+| `--emit-llvm` | LLVM IR |
+
+## 目录
+
+| 目录 | 内容 |
+|---|---|
+| `docs/` | 语言规范、`cpp-pain-log.md` |
+| `src/basic/` | 各阶段共用的基础设施：报错（`DiagnosticEngine`）、token 种类表 |
+| `src/lex/` | 词法分析器 |
+| `src/ast/` | 语法树节点（`Decl`、`Stmt`、`Expr`、`TypeRepr`）、分配节点的 `ASTContext`、打印语法树的 `ASTDumper`、生成模块接口文本的 `Interface`、对象里每一份基类和最终覆盖函数的 `Subobjects` |
+| `src/parse/` | 语法分析器：手写的递归下降，把 token 数组变成语法树 |
+| `src/sema/` | 语义分析：名字查找、类型检查、隐式转换。只读语法树，把每个函数体变成一棵带类型的树 |
+| `src/hir/` | 带类型的树：程序是什么意思。语义分析做出它，`src/lower/` 只读它。`kernc --dump-typed-ast` 打印它 |
+| `src/kir/` | KIR：Kern 自己的中间表示，每个函数一个控制流图，语言自动做的事（析构、拷贝、转换）都是显式的指令。`kernc --dump-kir` 打印它 |
+| `src/lower/` | 把检查过的函数体翻译成 KIR，一次一个函数，语义分析每检查完一个就调用它 |
+| `src/codegen/` | 把 KIR 直译成 LLVM IR；优化和生成目标文件交给 LLVM |
+| `lib/std/` | 标准库，用 Kern 写的普通模块（`import std;`）。编译器在自己旁边的 `lib/kern/std` 找它，构建目录里那是指向这里的链接；`--std-dir` 可以指到别处 |
+| `src/driver/` | `kernc` 命令行入口；`Compilation` 按 import 加载模块树，判断哪些模块要重新编译 |
+| `test/` | lit 测试，每个测试是一个 `.kn` 文件，用 `// RUN:` 和 `// CHECK:` 写在注释里 |
+
+## 约定
+
+- 编译器本身用 C++20 编写，和 LLVM 一样不用异常和 RTTI（`-fno-exceptions -fno-rtti`）。
+- 每个功能都要配 lit 测试，包括报错信息。
