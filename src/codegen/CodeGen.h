@@ -4,6 +4,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,16 @@ namespace kern {
 namespace kir {
 struct Module;
 }
+
+/// The processor code is made for, and the one it is tuned for (empty:
+/// the same).
+struct TargetCPU {
+  std::string CPU;
+  std::string Tune;
+  /// What this one machine has more or less than others with its processor,
+  /// as LLVM writes it: "+avx2,-avx512f". Only for "native".
+  std::string Features;
+};
 
 /// Translates the KIR of a module into LLVM IR: one Kern module becomes one
 /// LLVM module, and later one object file.
@@ -51,6 +62,7 @@ struct CodeGenOptions {
   /// Optimized code is the same without it.
   bool DebugInfo = false;
   bool Optimized = false;
+  TargetCPU Target;
 };
 
 std::unique_ptr<llvm::Module>
@@ -60,22 +72,23 @@ generateIR(const kir::Module &Mod, llvm::LLVMContext &Context,
 
 //===--- Backend.cpp: everything after the IR exists ------------------------===//
 
-/// The processor code is made for, and the one it is tuned for (empty:
-/// the same).
-struct TargetCPU {
-  llvm::StringRef CPU;
-  llvm::StringRef Tune;
-};
-
 /// clang's defaults for the target: without them LLVM assumes a generic
 /// processor, keeps branches that clang turns into conditional selects,
 /// and schedules for no machine in particular.
 TargetCPU defaultTargetCPU(const llvm::Triple &TT);
 
-/// Creates the description of the machine this compiler runs on. Returns
-/// null and fills Error if LLVM has no backend for it.
-std::unique_ptr<llvm::TargetMachine> createHostTargetMachine(unsigned OptLevel,
-                                                            std::string &Error);
+/// The processor -mcpu names: one LLVM knows, or "native", the one this
+/// compiler runs on; the default for an empty name. Nothing, with Error
+/// filled, if there is none of that name.
+std::optional<TargetCPU> findTargetCPU(llvm::StringRef Name,
+                                       std::string &Error);
+
+/// Creates the description of a machine of the kind this compiler runs on,
+/// with that processor. Returns null and fills Error if LLVM has no backend
+/// for it.
+std::unique_ptr<llvm::TargetMachine>
+createHostTargetMachine(const TargetCPU &Target, unsigned OptLevel,
+                        std::string &Error);
 
 /// Runs LLVM's standard optimization pipeline for -O1 to -O3. With
 /// Bitcode, M is for ThinLTO: it gets the pipeline that comes before the
@@ -93,8 +106,8 @@ void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
 /// Objects gets the object files, temporary files the caller removes.
 /// CacheDir, if not empty, keeps each module's result between builds:
 /// it is used again while the module and what it imported are unchanged.
-bool thinLink(llvm::ArrayRef<std::string> Bitcode, unsigned OptLevel,
-              unsigned Jobs, llvm::StringRef CacheDir,
+bool thinLink(llvm::ArrayRef<std::string> Bitcode, const TargetCPU &Target,
+              unsigned OptLevel, unsigned Jobs, llvm::StringRef CacheDir,
               std::vector<std::string> &Objects, std::string &Error);
 
 /// Writes M as a native object file. Returns false and fills Error on

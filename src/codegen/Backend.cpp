@@ -9,6 +9,7 @@
 #include "llvm/Support/Threading.h"
 #include "llvm/Transforms/IPO/ThinLTOBitcodeWriter.h"
 #include "llvm/IR/Module.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/CodeGen.h"
@@ -18,6 +19,7 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/TargetParser/Triple.h"
 #include <mutex>
 
@@ -29,19 +31,19 @@ kern::TargetCPU kern::defaultTargetCPU(const llvm::Triple &TT) {
   // the platform runs on, so the program runs on every machine of it; the
   // tuning is for current ones. "generic" tunes for the CPU itself.
   if (TT.isOSDarwin() && TT.isAArch64())
-    return {"apple-m1", "apple-m5"};
+    return {"apple-m1", "apple-m5", ""};
   if (TT.isOSDarwin() && TT.getArch() == llvm::Triple::x86_64)
-    return {"penryn", "generic"};
+    return {"penryn", "generic", ""};
   if (TT.getArch() == llvm::Triple::x86_64)
-    return {"x86-64", "generic"};
-  return {"generic", ""};
+    return {"x86-64", "generic", ""};
+  return {"generic", "", ""};
 }
 
-std::unique_ptr<llvm::TargetMachine>
-kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
-  // Only the backend for the host is linked in; cross-compilation would
-  // initialize all targets here instead. Once: every job of a parallel
-  // build creates its own TargetMachine.
+/// Only the backend for the host is linked in; cross-compilation would
+/// initialize all targets here instead.
+static const llvm::Target *findHostTarget(const llvm::Triple &TT,
+                                          std::string &Error) {
+  // Once: every job of a parallel build creates its own TargetMachine.
   static std::once_flag Initialized;
   std::call_once(Initialized, [] {
     llvm::InitializeNativeTarget();
@@ -49,9 +51,43 @@ kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
     // For the inline assembly of CodeGen::emitCpuCounter.
     llvm::InitializeNativeTargetAsmParser();
   });
+  return llvm::TargetRegistry::lookupTarget(TT, Error);
+}
 
+std::optional<kern::TargetCPU> kern::findTargetCPU(llvm::StringRef Name,
+                                                   std::string &Error) {
   llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
-  const llvm::Target *T = llvm::TargetRegistry::lookupTarget(TT, Error);
+  if (Name.empty())
+    return defaultTargetCPU(TT);
+  if (Name == "native") {
+    // The name alone is not enough: a virtual machine can hide a part of
+    // what its processor has.
+    llvm::SubtargetFeatures Features;
+    for (const auto &[Feature, Has] : llvm::sys::getHostCPUFeatures())
+      Features.AddFeature(Feature, Has);
+    return TargetCPU{llvm::sys::getHostCPUName().str(), "",
+                     Features.getString()};
+  }
+  const llvm::Target *T = findHostTarget(TT, Error);
+  if (!T)
+    return std::nullopt;
+  std::unique_ptr<llvm::MCSubtargetInfo> Info(
+      T->createMCSubtargetInfo(TT, "", ""));
+  if (!Info->isCPUStringValid(Name)) {
+    Error = ("there is no processor '" + Name + "' for " + TT.str() +
+             "; -mcpu takes 'native' or a name that clang knows ('clang "
+             "--print-supported-cpus' lists them)")
+                .str();
+    return std::nullopt;
+  }
+  return TargetCPU{Name.str(), "", ""};
+}
+
+std::unique_ptr<llvm::TargetMachine>
+kern::createHostTargetMachine(const TargetCPU &Target, unsigned OptLevel,
+                              std::string &Error) {
+  llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
+  const llvm::Target *T = findHostTarget(TT, Error);
   if (!T)
     return nullptr;
 
@@ -71,7 +107,7 @@ kern::createHostTargetMachine(unsigned OptLevel, std::string &Error) {
   // Position-independent code, which is what linkers expect by default on
   // both macOS and current Linux distributions.
   return std::unique_ptr<llvm::TargetMachine>(
-      T->createTargetMachine(TT, defaultTargetCPU(TT).CPU, "", Options,
+      T->createTargetMachine(TT, Target.CPU, Target.Features, Options,
                              llvm::Reloc::PIC_, std::nullopt, Level));
 }
 
@@ -109,12 +145,14 @@ void kern::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
   MPM.run(M, MAM);
 }
 
-bool kern::thinLink(llvm::ArrayRef<std::string> Bitcode, unsigned OptLevel,
-                    unsigned Jobs, llvm::StringRef CacheDir,
+bool kern::thinLink(llvm::ArrayRef<std::string> Bitcode,
+                    const TargetCPU &Target, unsigned OptLevel, unsigned Jobs,
+                    llvm::StringRef CacheDir,
                     std::vector<std::string> &Objects, std::string &Error) {
   llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
   llvm::lto::Config Conf;
-  Conf.CPU = defaultTargetCPU(TT).CPU.str();
+  Conf.CPU = Target.CPU;
+  Conf.MAttrs = llvm::SubtargetFeatures(Target.Features).getFeatures();
   Conf.DefaultTriple = TT.str();
   Conf.RelocModel = llvm::Reloc::PIC_;
   Conf.OptLevel = OptLevel;

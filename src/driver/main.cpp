@@ -136,6 +136,13 @@ llvm::cl::opt<bool> NoDebugAssert(
     llvm::cl::desc("Leave out the checks of std::debug_assert; those of "
                    "std::assert stay"));
 
+llvm::cl::opt<std::string> CPUName(
+    "mcpu",
+    llvm::cl::desc("Make code for this processor and later ones like it, "
+                   "which may not run on others: a name as clang has it, or "
+                   "'native' for this machine"),
+    llvm::cl::value_desc("name"));
+
 // For testing the compiler: shows reads of an object's storage after its
 // end (CodeGenOptions::PoisonEnded).
 llvm::cl::opt<bool> PoisonEnded(
@@ -301,6 +308,10 @@ int main(int argc, char **argv) {
   }
   if (NoDebugAssert)
     Program.leaveOutDebugAsserts();
+  std::string Error;
+  std::optional<kern::TargetCPU> Target = kern::findTargetCPU(CPUName, Error);
+  if (!Target)
+    return fail(Error);
   // Object files are kept between builds when the result is a linked
   // program. Every other mode needs the syntax tree of every module.
   // --cache-dir asks for the cache even after --no-cache.
@@ -312,11 +323,14 @@ int main(int argc, char **argv) {
             (NoStrictAliasing ? "-no-strict-aliasing" : "") +
             (PoisonEnded ? "-poison-ended" : "") +
             (NoDebugAssert ? "-no-debug-assert" : "") +
-            (NoLTO && OptLevel > 0 ? "-no-lto" : "") + (DebugInfo ? "-g" : ""),
+            (NoLTO && OptLevel > 0 ? "-no-lto" : "") +
+            (DebugInfo ? "-g" : "") +
+            (CPUName.empty() ? "" : "-cpu-" + Target->CPU),
         // A constraint that cannot be computed within the
         // limits does not hold.
         getCompilerID(argv[0]) + "-steps-" + std::to_string(ConstexprSteps) +
-            "-depth-" + std::to_string(ConstexprDepth) + WorkingDir,
+            "-depth-" + std::to_string(ConstexprDepth) + WorkingDir +
+            "-features-" + Target->Features,
         /*Bitcode=*/OptLevel > 0 && !NoLTO);
   if (StdDir.empty()) {
     llvm::SmallString<128> Dir(
@@ -349,8 +363,7 @@ int main(int argc, char **argv) {
     return 0;
 
   // Fails here, once, if LLVM cannot generate code for this machine.
-  std::string Error;
-  if (!kern::createHostTargetMachine(OptLevel, Error))
+  if (!kern::createHostTargetMachine(*Target, OptLevel, Error))
     return fail(Error);
 
   // "kernc main.kn -o main.kn" must not cost anybody their program.
@@ -478,7 +491,7 @@ int main(int argc, char **argv) {
     auto Now = [] { return std::chrono::steady_clock::now(); };
     auto Start = Now();
     std::unique_ptr<llvm::TargetMachine> TM =
-        kern::createHostTargetMachine(OptLevel, J.Error);
+        kern::createHostTargetMachine(*Target, OptLevel, J.Error);
     if (!TM)
       return;
     llvm::LLVMContext LLVMCtx;
@@ -490,7 +503,7 @@ int main(int argc, char **argv) {
                              /*LifetimeMarkers=*/OptLevel > 0 && !PoisonEnded,
                              /*PoisonEnded=*/PoisonEnded,
                              /*DebugInfo=*/DebugInfo,
-                             /*Optimized=*/OptLevel > 0});
+                             /*Optimized=*/OptLevel > 0, *Target});
     // The functions this module defines are in no other module's list.
     J.KIR.Functions.clear();
     {
@@ -629,9 +642,8 @@ int main(int argc, char **argv) {
     auto ThinStart = std::chrono::steady_clock::now();
     std::vector<std::string> Native;
     std::string LTOCache = Program.ltoCacheDir();
-    std::string Error;
-    bool Ok = kern::thinLink(Objects, OptLevel, NumJobs, LTOCache, Native,
-                             Error);
+    bool Ok = kern::thinLink(Objects, *Target, OptLevel, NumJobs, LTOCache,
+                             Native, Error);
     for (std::string &Object : Native)
       Temporaries.push_back(Object);
     ThinLinkTime = std::chrono::steady_clock::now() - ThinStart;

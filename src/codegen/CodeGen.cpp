@@ -2684,7 +2684,6 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
   // optimizer asks each function's subtarget (costs for inlining and
   // vectorizing), and the tuning is only read from the attribute.
   const llvm::Triple &TT = M->getTargetTriple();
-  TargetCPU Target = defaultTargetCPU(TT);
   // Who called whom can be found from outside, by a debugger, a profiler
   // or a crash report, with or without -g, as clang does it. Apple's
   // platforms ask for a frame pointer in every function that calls another;
@@ -2698,11 +2697,13 @@ std::unique_ptr<llvm::Module> CodeGen::run(const kir::Module &Mod) {
   for (llvm::Function &F : *M) {
     if (F.isDeclaration())
       continue;
-    F.addFnAttr("target-cpu", Target.CPU);
+    F.addFnAttr("target-cpu", Opts.Target.CPU);
+    if (!Opts.Target.Features.empty())
+      F.addFnAttr("target-features", Opts.Target.Features);
     F.setUWTableKind(Tables);
     F.addFnAttr("frame-pointer", Frames);
-    if (!Target.Tune.empty())
-      F.addFnAttr("tune-cpu", Target.Tune);
+    if (!Opts.Target.Tune.empty())
+      F.addFnAttr("tune-cpu", Opts.Target.Tune);
   }
 
   // A failure here is a bug in the compiler, never in the user's program.

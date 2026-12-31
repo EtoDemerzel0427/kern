@@ -1,0 +1,28 @@
+// -mcpu names the processor that the code is for, with the standard library
+// (spec §15). Without it the program runs on every machine of the platform.
+// RUN: %kernc -O2 -mcpu=native %s -o %t && %t | FileCheck %s
+// RUN: %kernc -O2 -mcpu=native --emit-llvm %s -o - | FileCheck %s --check-prefix=NATIVE
+// RUN: not %kernc -mcpu=abacus %s -o %t 2>&1 | FileCheck %s --check-prefix=NONE
+//
+// The cache keeps what is for one processor apart from the rest.
+// RUN: rm -rf %t.dir && mkdir -p %t.dir/src && cp %s %t.dir/src/main.kn
+// RUN: %kernc %t.dir/src --cache-dir %t.dir/cache -o %t.dir/a
+// RUN: %kernc %t.dir/src --cache-dir %t.dir/cache -v -mcpu=native -o %t.dir/a 2>&1 | FileCheck %s --check-prefix=OTHER
+// RUN: %kernc %t.dir/src --cache-dir %t.dir/cache -v -mcpu=native -o %t.dir/a 2>&1 | FileCheck %s --check-prefix=SAME
+
+// NATIVE: "target-cpu"="{{[^"]+}}"
+// NATIVE-NOT: "tune-cpu"
+// NONE: error: there is no processor 'abacus' for {{.*}}; -mcpu takes 'native' or a name that clang knows
+// OTHER: compiling   std
+// SAME: up to date  std
+import std;
+
+int32_t main() {
+  std::vector<int32_t> v = std::vector<int32_t>(100, 3);
+  int32_t sum = 0;
+  for (int32_t x : v) {
+    sum += x;
+  }
+  std::println("{}", sum);  // CHECK: 300
+  return 0;
+}

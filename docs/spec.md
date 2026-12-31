@@ -3327,6 +3327,8 @@ if.then.5:
 
 **目标处理器和 clang 不加 `-march`、`-mtune` 时一样**（`kern::defaultTargetCPU`）：arm64 macOS 上为 Apple M1 生成代码（所有 Apple 芯片的 Mac 都能跑），按 `apple-m5` 调度；x86-64 macOS 是 `penryn`，x86-64 Linux 是 `x86-64`，arm64 Linux 是 `generic`。每个函数带 `"target-cpu"` 和 `"tune-cpu"` 属性，和 clang 的一样，因为 LLVM 的优化和代码生成按函数问这两个值。以前 Kern 给的是 `generic`：同一段代码比 clang 编的慢，`std::to_chars` 的最短形式慢了约 4 ns（§4.5）。测试：`test/codegen/ir-target-cpu.kn`、`ir-target-cpu-apple.kn`。
 
+**`-mcpu=<名字>` 换一个处理器**，整个程序连标准库都按它编：可以用它的全部指令，但在更老的机器上可能跑不起来。名字和 clang 的一样（`x86-64-v3`、`znver4`、`apple-m4`），`native` 是编译所用的这台机器。`native` 除了名字还问处理器有哪些特性，因为虚拟机可能藏起一部分。缓存按处理器分开。对 x86-64 最有用：默认的 `x86-64` 是 2003 年的指令集，自动向量化一次只能处理 16 字节。Apple 芯片的 Mac 默认就是 M1，已经有它的向量和点积指令，差别很小。测试：`test/driver/mcpu.kn`。
+
 **跨模块内联：ThinLTO。** 一个模块调用另一个模块的函数，模块分开编译的话只能是一次调用，看不到函数体。-O1 及以上生成可执行文件时，Kern 用 LLVM 的 ThinLTO，和 `clang -flto=thin` 是同一套机制：
 
 - 每个模块不直接生成目标文件，而是做完 ThinLTO"链接前"的那部分优化，写成带摘要的 bitcode（`.kern/O2/geom.bc`）。摘要记着每个函数有多大、调用了谁。
