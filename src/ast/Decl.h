@@ -1111,6 +1111,9 @@ struct Surroundings {
   llvm::ArrayRef<const UsingDecl *> Usings;
   /// The modules of "using namespace geom;" there.
   llvm::ArrayRef<const ModuleDecl *> Namespaces;
+  /// Inside "(..., ...)": which element each pack expanded around the class
+  /// stands for. The code of the class can use the pack in the same way.
+  llvm::ArrayRef<std::pair<const PackDecl *, unsigned>> Expanding;
 };
 
 /// "void f() { struct S { ... }; }": C++'s local class (spec §5.1).

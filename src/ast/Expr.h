@@ -938,6 +938,9 @@ struct NameUse {
   /// "decltype(n)": the body needs its type but not the variable, so it is
   /// not captured ([expr.prim.lambda.capture]/7).
   bool Unevaluated = false;
+  /// The body names all of it, "f(n...)" or "n...[0]": inside an expansion
+  /// around the lambda not only the element that one is at.
+  bool Expanded = false;
 };
 
 /// "[captures](params) mutable -> T { body }" (spec §6): an object of a

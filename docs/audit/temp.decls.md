@@ -8,7 +8,7 @@
 python3 utils/audit.py --kernc "build/bin/kernc --no-cache" --cxx "clang++ -std=c++23" test/audit/temp-decls.kn
 ```
 
-结果：242 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
+结果：246 个例子，Kern 和 clang 23 一致，或者不一致的地方标明了原因。
 
 类别：**同** = 和 C++ 一样；**异** = 有意不同，spec 里写明了；**无** = 还没实现；**不适用** = Kern 没有这个语言特性。
 
@@ -48,7 +48,7 @@ clang 不对的一处：mv-static-in-spec，`template<> static constexpr bool v<
 | [temp.mem]/1～/4 | 成员模板：类、别名、变量、函数；局部类不能有；析构函数不能是 | 同 | mem-template-\*、ma-\*、mv-\*、mc-\* |
 | /5 | 成员函数模板不能是虚函数，也不覆盖基类的虚函数 | 同 | mem-template-virtual、mem-template-not-override |
 | /6～/8 | 转换函数模板 | 同 | mem-template-conversion |
-| [temp.variadic]/1～/8 | 包、展开、长度要一致、哪里能展开 | 同 | var-pack-\*、var-expand-\*、var-base-\*、var-lambda-\*、var-using-pack；属性里没有包展开：var-attribute-pack |
+| [temp.variadic]/1～/8 | 包、展开、长度要一致、哪里能展开 | 同 | var-pack-\*、var-expand-\*、var-base-\*、var-lambda-\*、var-using-pack；属性里没有包展开：var-attribute-pack。lambda 的函数体、参数类型里的包由外面的 `...` 展开（/6）：var-lambda-body、var-lambda-param、var-lambda-both、var-lambda-own-name，这一条审计时漏了，2026-12-30 补上 |
 | /9～/11 | `sizeof...`、折叠表达式、空包 | 同 | var-sizeof-value、var-fold-\* |
 | [temp.friend]/1～/3 | 函数、函数模板、实例、类模板作友元；类里定义 | 同 | fr-\*、fr-instance-\*、mc-friend-\* |
 | /4 | 友元模板的特化也是友元 | 同 | fr-specializations-too、fr-template-all-instances |

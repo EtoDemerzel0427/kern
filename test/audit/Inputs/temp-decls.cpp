@@ -1376,6 +1376,82 @@ int main() { std::println("{}", f(1, 2, 3)); }
 template<typename... T> int32_t f(T... x) { auto g = [...y = x + 1] { return (y + ...); }; return g(); }
 int main() { std::println("{}", f(1, 2, 3)); }
 
+//--- var-lambda-body.cpp
+#include <algorithm>
+#include <array>
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+template<typename... T> int32_t f(T... x) { int32_t n = 0; ([&] { n = n * 10 + x; }(), ...); return n; }
+int main() { std::println("{}", f(1, 2, 3)); }
+
+//--- var-lambda-param.cpp
+#include <algorithm>
+#include <array>
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+template<typename... T> int32_t f(T... x) { int32_t n = 0; ([&n](T y) { n = n * 10 + y; }(x), ...); return n; }
+int main() { std::println("{}", f(1, 2, 3)); }
+
+//--- var-lambda-both.cpp
+#include <algorithm>
+#include <array>
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+template<typename... T> int32_t f(T... x) { int32_t n = 0; ([&] { n += x * (x + ...); }(), ...); return n; }
+int main() { std::println("{}", f(1, 2, 3)); }
+
+//--- var-lambda-own-name.cpp
+#include <algorithm>
+#include <array>
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <print>
+#include <source_location>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+template<typename... T> int32_t f(T... x) { int32_t n = 0; ([](int32_t x) { return x; }(1), ...); return n; }
+int main() { std::println("{}", f(1, 2, 3)); }
+
 //--- var-template-args.cpp
 #include <algorithm>
 #include <array>

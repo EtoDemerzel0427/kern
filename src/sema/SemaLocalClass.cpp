@@ -159,6 +159,7 @@ hir::Stmt *Sema::checkLocalClass(RecordDeclStmt *S) {
   StaticNames Statics;
   llvm::StringSet<> Seen;
   PackSizes Sizes;
+  llvm::SmallVector<std::pair<const PackDecl *, unsigned>, 2> Expanding;
   auto Placeholder = [&](const Decl *D, QualType T) -> Decl * {
     auto *P = Ctx.create<ParamDecl>(nullptr, D->getName(), D->getNameLoc(),
                                     D->getRange());
@@ -197,8 +198,11 @@ hir::Stmt *Sema::checkLocalClass(RecordDeclStmt *S) {
           E = Placeholder(F, F->getType());
         Elements.push_back(E);
       }
-      Outer.push_back(Ctx.create<PackDecl>(Pack->getName(), Pack->getNameLoc(),
-                                           Ctx.copyArray<Decl *>(Elements)));
+      auto *Known = Ctx.create<PackDecl>(Pack->getName(), Pack->getNameLoc(),
+                                         Ctx.copyArray<Decl *>(Elements));
+      Outer.push_back(Known);
+      if (std::optional<unsigned> At = currentIndex(Pack))
+        Expanding.push_back({Known, *At});
     } else {
       Outer.push_back(D);
     }
@@ -241,6 +245,8 @@ hir::Stmt *Sema::checkLocalClass(RecordDeclStmt *S) {
   // The class can name itself, whatever else had the name.
   Outer.insert(Outer.begin(), R);
   Info->Outer = Ctx.copyArray<Decl *>(Outer);
+  Info->Expanding =
+      Ctx.copyArray<std::pair<const PackDecl *, unsigned>>(Expanding);
   Info->StaticLocals = Ctx.copyArray<StaticLocalRef>(Statics.Vars);
   Info->StaticBindings = Ctx.copyArray<const BindingInfo *>(Statics.Bindings);
   declare(R);

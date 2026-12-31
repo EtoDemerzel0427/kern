@@ -356,6 +356,16 @@ private:
   /// The names declared inside the open lambdas that are in scope,
   /// innermost last.
   llvm::SmallVector<llvm::StringRef, 16> LambdaLocals;
+  /// Where an open lambda declares Name, counted from 1 in LambdaLocals; 0
+  /// if none does.
+  size_t localDepth(llvm::StringRef Name) const {
+    for (size_t I = LambdaLocals.size(); I-- > 0;)
+      if (LambdaLocals[I] == Name)
+        return I + 1;
+    return 0;
+  }
+  /// "xs..." inside the open lambdas (NameUse::Expanded).
+  void noteExpanded(llvm::StringRef Name);
   /// A use of a plain name in an expression, or in a capture list.
   void noteNameUse(llvm::StringRef Name, llvm::SMRange Range);
   /// "&name" inside the open lambdas: marks the use of name from outside
@@ -765,7 +775,21 @@ private:
   void rejectTemplateParamName(llvm::StringRef Name, llvm::SMLoc Loc);
   /// The parameter packs of the template being parsed: "typename... Ts"
   /// and the function parameters "Ts... args".
-  llvm::SmallVector<llvm::StringRef, 2> PackNames;
+  struct PackName {
+    llvm::StringRef Name;
+    /// "args" rather than "Ts". It is used only in expressions, and code
+    /// inside can declare a variable of that name, so that not every token
+    /// that spells it is a use.
+    bool IsVariable = false;
+  };
+  llvm::SmallVector<PackName, 2> PackNames;
+  /// What Name is among them, or null.
+  const PackName *findPackName(llvm::StringRef Name) const {
+    for (const PackName &P : llvm::reverse(PackNames))
+      if (P.Name == Name)
+        return &P;
+    return nullptr;
+  }
   /// Every use of one of those names read so far that no "..." has
   /// claimed yet. An expansion takes the ones read since its pattern
   /// began (takePackUses), so that it knows which packs it expands and
@@ -775,11 +799,22 @@ private:
   /// "elems" inside the class and as "t.elems" anywhere. The parser
   /// cannot tell which names those are, so every other name and every
   /// member access is kept as a candidate for semantic analysis.
+  ///
+  /// The body of a lambda is part of the pattern around the lambda, as in
+  /// C++: "([&] { f(xs); }(), ...)". Only what the lambda declares itself
+  /// means nothing out there.
   struct PackUse {
     llvm::StringRef Name;
     Expr *Candidate = nullptr;
+    /// The largest localDepth of the names in it.
+    size_t Depth = 0;
   };
   llvm::SmallVector<PackUse, 8> PackUses;
+  /// The largest localDepth of the names read so far in the operand being
+  /// parsed (parsePostfix).
+  size_t DeepestLocal = 0;
+  /// Takes back the use of a pack just read, "xs" in "xs...[0]".
+  void dropPackUse(llvm::StringRef Name);
   /// The names since Mark; the candidates go to TakenCandidates.
   llvm::ArrayRef<llvm::StringRef> takePackUses(size_t Mark);
   llvm::ArrayRef<Expr *> TakenCandidates;

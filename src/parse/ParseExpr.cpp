@@ -372,6 +372,8 @@ Expr *Parser::parseUnary() {
     break;
   }
 
+  size_t Around = std::exchange(DeepestLocal, 0);
+  llvm::scope_exit Join([&] { DeepestLocal = std::max(DeepestLocal, Around); });
   Expr *Primary = parsePrimary();
   if (!Primary)
     return nullptr;
@@ -547,7 +549,7 @@ Expr *Parser::parsePostfix(Expr *Base) {
       Member->setQualifierType(QualifierType);
       Base = Member;
       // "t.elems" can be a member pack.
-      PackUses.push_back({llvm::StringRef(), Base});
+      PackUses.push_back({llvm::StringRef(), Base, DeepestLocal});
       break;
     }
     case tok::ellipsis: {
@@ -569,6 +571,8 @@ Expr *Parser::parsePostfix(Expr *Base) {
            (Ref && !PackUses.back().Candidate &&
             PackUses.back().Name == Ref->getName())))
         PackUses.pop_back();
+      if (Ref)
+        noteExpanded(Ref->getName());
       llvm::SMLoc Ellipsis = consume().getLocation();
       consume();
       Expr *Index = parseExpression();
@@ -1396,10 +1400,8 @@ Expr *Parser::parsePrimary() {
       // "Ts...[I]{}", "Ts...[I](x)": a value of one element of a pack of
       // types, as in C++26.
       if (cur().is(tok::ellipsis) && peek().is(tok::l_square) &&
-          llvm::is_contained(PackNames, TypeName)) {
-        if (!PackUses.empty() && !PackUses.back().Candidate &&
-            PackUses.back().Name == TypeName)
-          PackUses.pop_back();
+          findPackName(TypeName)) {
+        dropPackUse(TypeName);
         consume();
         consume();
         Expr *Index = parseExpression();
@@ -1507,8 +1509,12 @@ Expr *Parser::parsePrimary() {
     noteNameUse(Name, Ref->getRange());
     // A name that is not a pack of the template can be a member pack of
     // the class.
-    if (!HasTemplateArgs && !llvm::is_contained(PackNames, Name))
-      PackUses.push_back({llvm::StringRef(), Ref});
+    size_t Depth = localDepth(Name);
+    DeepestLocal = std::max(DeepestLocal, Depth);
+    if (const PackName *P = findPackName(Name); !P && !HasTemplateArgs)
+      PackUses.push_back({llvm::StringRef(), Ref, Depth});
+    else if (P && P->IsVariable)
+      PackUses.push_back({Name, nullptr, Depth});
     return Ref;
   }
   case tok::kw_static_cast:
@@ -1713,12 +1719,7 @@ void Parser::noteNameUse(llvm::StringRef Name, llvm::SMRange Range) {
     return;
   // The innermost declaration of the name, if one of the open lambdas
   // declares it: every lambda opened after that uses a name from outside.
-  size_t DeclaredAt = 0;
-  for (size_t I = LambdaLocals.size(); I-- > 0;)
-    if (LambdaLocals[I] == Name) {
-      DeclaredAt = I + 1;
-      break;
-    }
+  size_t DeclaredAt = localDepth(Name);
   for (OpenLambda &L : OpenLambdas) {
     if (L.LocalsBase < DeclaredAt)
       continue;
@@ -1735,13 +1736,19 @@ void Parser::noteNameUse(llvm::StringRef Name, llvm::SMRange Range) {
   }
 }
 
+void Parser::noteExpanded(llvm::StringRef Name) {
+  size_t DeclaredAt = localDepth(Name);
+  for (OpenLambda &L : OpenLambdas) {
+    if (L.LocalsBase < DeclaredAt)
+      continue;
+    for (NameUse &U : L.Uses)
+      if (U.Name == Name)
+        U.Expanded = true;
+  }
+}
+
 void Parser::noteAddressTaken(llvm::StringRef Name) {
-  size_t DeclaredAt = 0;
-  for (size_t I = LambdaLocals.size(); I-- > 0;)
-    if (LambdaLocals[I] == Name) {
-      DeclaredAt = I + 1;
-      break;
-    }
+  size_t DeclaredAt = localDepth(Name);
   for (OpenLambda &L : OpenLambdas) {
     if (L.LocalsBase < DeclaredAt || L.InLocalClass)
       continue;
@@ -1838,7 +1845,7 @@ bool Parser::parseLambdaCapture(
   if (cur().is(tok::ellipsis)) {
     llvm::SMLoc Ellipsis = consume().getLocation();
     PackUses.resize(std::min(Mark, PackUses.size()));
-    if (InitPack.isValid() || !llvm::is_contained(PackNames, Name.getText())) {
+    if (InitPack.isValid() || !findPackName(Name.getText())) {
       error(Ellipsis, InitPack.isValid()
                           ? llvm::Twine("'...' is written once, in front of "
                                         "the name: '...") +
@@ -1850,6 +1857,7 @@ bool Parser::parseLambdaCapture(
     }
     C.IsPack = true;
     noteNameUse(Name.getText(), Name.getRange());
+    noteExpanded(Name.getText());
     C.Range = rangeFrom(Start);
     Captures.push_back(C);
     return true;
@@ -1883,6 +1891,8 @@ bool Parser::parseLambdaCapture(
       return false;
   } else {
     noteNameUse(Name.getText(), Name.getRange());
+    if (const PackName *P = findPackName(Name.getText()); P && P->IsVariable)
+      PackUses.push_back({Name.getText(), nullptr, localDepth(Name.getText())});
   }
   C.Range = rangeFrom(Start);
   Captures.push_back(C);
@@ -1943,7 +1953,7 @@ Expr *Parser::parseLambda() {
     if (C.Init)
       noteLocalName(C.Name);
     if (C.Init && C.IsPack)
-      PackNames.push_back(C.Name);
+      PackNames.push_back({C.Name, /*IsVariable=*/true});
   }
   unsigned Index = NumLambdas++;
   llvm::SaveAndRestore<unsigned> Locals(NumLocals, 0);
@@ -1954,9 +1964,15 @@ Expr *Parser::parseLambda() {
   llvm::scope_exit Restore([&] {
     TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
     InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
-    // What the body names is no candidate for an expansion around the
-    // lambda.
-    PackUses.resize(std::min(OuterPacks, PackUses.size()));
+    // What the lambda declares itself is no pack for an expansion around
+    // it.
+    size_t Inner = OpenLambdas.back().LocalsBase;
+    DeepestLocal = std::min(DeepestLocal, Inner);
+    PackUses.erase(
+        std::remove_if(PackUses.begin() + std::min(OuterPacks, PackUses.size()),
+                       PackUses.end(),
+                       [&](const PackUse &U) { return U.Depth > Inner; }),
+        PackUses.end());
   });
 
   // "[]<typename T>(T x)"

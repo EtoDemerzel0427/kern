@@ -644,6 +644,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
     // names the capture.
     bool Constant = false;
     Decl *Found = lookup(U.Name);
+    // "f(Is, Is...)" inside an expansion of the values Is: the body finds
+    // the pack, and which element it is at (Surroundings::Expanding).
+    if (Found && isa<ConstantDecl>(Found))
+      if (const PackDecl *Pack = findPack(U.Name);
+          Pack && currentElement(Pack) == Found)
+        continue;
     if (auto *C = llvm::dyn_cast_or_null<ConstantDecl>(Found)) {
       // One an enclosing lambda has: the same constant here.
       Constants.push_back(C);
@@ -661,9 +667,10 @@ QualType Sema::checkLambda(LambdaExpr *E) {
       addStatic(V, Statics);
       continue;
     }
-    // A pack the body expands: all of it, as "xs..." would.
+    // A pack the body expands: all of it, as "xs..." would. It may name the
+    // element an expansion around the lambda is at as well.
     if (const PackDecl *Pack = localPack(U.Name);
-        Pack && lookup(U.Name) == Pack) {
+        Pack && (U.Expanded || lookup(U.Name) == Pack)) {
       // "sizeof(xs) + ...": the types of its elements, as "sizeof...(xs)"
       // needs their number; see SizeOnly.
       if (U.Unevaluated)
@@ -804,6 +811,12 @@ QualType Sema::checkLambda(LambdaExpr *E) {
   for (const auto &[Pack, Element] : PackIndices)
     Elements.push_back(Element);
   Info->Elements = Ctx.copyArray<unsigned>(Elements);
+  // For the body, also those around an enclosing lambda. A pack captured
+  // whole is a pack of the closure type there (see below).
+  llvm::SmallVector<std::pair<const PackDecl *, unsigned>, 4> Expanding;
+  if (const ClosureInfo *C = currentClosure())
+    Expanding.append(C->Expanding.begin(), C->Expanding.end());
+  Expanding.append(PackIndices.begin(), PackIndices.end());
   Info->Variable = CurFunction ? nullptr : LambdaVariable;
   if (Owner && !inStaticMember()) {
     llvm::SaveAndRestore<bool> AnyObject(Unevaluated, true);
@@ -926,9 +939,18 @@ QualType Sema::checkLambda(LambdaExpr *E) {
           Elements.push_back(F);
       FieldPacks.push_back(Ctx.create<PackDecl>(
           Name, E->getLoc(), Ctx.copyArray<Decl *>(Elements)));
+      bool Made = llvm::any_of(Wants, [&](const Wanted &W) {
+        return W.Name == Name && W.Init; // "...xs = e": another pack
+      });
+      if (const PackDecl *Pack = Made ? nullptr : localPack(Name))
+        if (std::optional<unsigned> At = currentIndex(Pack);
+            At && *At < Elements.size())
+          Expanding.push_back({FieldPacks.back(), *At});
     }
     R->setFieldPacks(Ctx.copyArray<PackDecl *>(FieldPacks));
   }
+  Info->Expanding =
+      Ctx.copyArray<std::pair<const PackDecl *, unsigned>>(Expanding);
   // What is known of it is all there is.
   R->setKnown(Property::Members);
   R->setKnown(Property::Usings);

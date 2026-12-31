@@ -206,11 +206,31 @@ const PackDecl *Sema::findPack(llvm::StringRef Name) const {
   return nullptr;
 }
 
+std::optional<unsigned> Sema::currentIndex(const PackDecl *Pack) const {
+  for (const auto &[Expanded, Index] : llvm::reverse(PackIndices))
+    if (Expanded == Pack)
+      return Index;
+  // In the code of a lambda or a class declared in a function: an expansion
+  // around that.
+  auto Find = [&](const Surroundings &Around) -> std::optional<unsigned> {
+    for (const auto &[Expanded, Index] : llvm::reverse(Around.Expanding))
+      if (Expanded == Pack)
+        return Index;
+    return std::nullopt;
+  };
+  for (const Scope &S : scopesWithin(CurScope))
+    if (S.Lambda)
+      if (std::optional<unsigned> Index = Find(*S.Lambda))
+        return Index;
+  for (const LocalClassInfo *L : localClassesAround())
+    if (std::optional<unsigned> Index = Find(*L))
+      return Index;
+  return std::nullopt;
+}
+
 Decl *Sema::currentElement(const PackDecl *Pack) const {
-  for (size_t J = PackIndices.size(); J-- > 0;)
-    if (PackIndices[J].first == Pack)
-      return Pack->getElements()[PackIndices[J].second];
-  return nullptr;
+  std::optional<unsigned> Index = currentIndex(Pack);
+  return Index ? Pack->getElements()[*Index] : nullptr;
 }
 
 const PackDecl *Sema::memberPackOf(Expr *Candidate) {
@@ -410,6 +430,11 @@ bool Sema::expandArgs(llvm::ArrayRef<Expr *> &Args) {
 const PackDecl *Sema::sizedPack(const SizeofPackExpr *E) {
   // Not lookup(): inside an expansion of the pack its name is an element.
   const PackDecl *Pack = findPack(E->getName());
+  // In a lambda that captured one element of it.
+  if (const ClosureInfo *C = Pack ? nullptr : currentClosure())
+    for (const auto &[Expanded, Index] : C->Expanding)
+      if (Expanded->getName() == E->getName())
+        Pack = Expanded;
   if (!Pack)
     error(E->getNameLoc(),
           "'" + E->getName() + "' is not a parameter pack; 'sizeof...' says "

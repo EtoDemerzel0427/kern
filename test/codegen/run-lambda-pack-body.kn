@@ -1,0 +1,100 @@
+// The body of a lambda is part of the pattern an expansion around the lambda
+// repeats (spec §6.1). The output is what clang gives for the same code.
+
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+// CHECK: 1 2.5 c 1 2.5 c 1 2.5 c
+// CHECK-NEXT: 1 2.5 c 4 8 1 1 2.5 c true false false
+// CHECK-NEXT: 1 4 2.5 8 c 1 1 2.5 c
+// CHECK-NEXT: 1 3 3 2.5 3 3 c 3 3 103.5 105 201.5 52 104 13 4 8 1
+// CHECK-NEXT: 1 1 4 2.5 1 8 c 1 1 1 5 2.5 9 c 2 1 2 4 1 2 8 1 2 1
+// CHECK-EMPTY:
+// CHECK-EMPTY:
+// CHECK-EMPTY:
+// CHECK-EMPTY:
+// CHECK-EMPTY:
+// CHECK-NEXT: 220
+// CHECK-NEXT: 213
+// CHECK-NEXT: 617
+// CHECK-NEXT: 1212
+
+import std;
+template <typename T>
+void put(T x) { std::print("{} ", x); }
+template <typename... Ts>
+void all(Ts... xs) {
+    // The body, with a default capture of each kind, or an explicit one.
+    ([&] { put(xs); }(), ...);
+    ([=] { put(xs); }(), ...);
+    ([&xs] { put(xs); }(), ...);
+    std::println("");
+    // Only the type: parameter, result, body, variable, template argument.
+    ([](Ts x) { put(x); }(xs), ...);
+    ([&]() -> Ts { return xs; }(), ...);
+    ([] { put(sizeof(Ts)); }(), ...);
+    ([&] { Ts copy = xs; put(copy); }(), ...);
+    ([] { put(std::is_same_v<Ts, int32_t>); }(), ...);
+    std::println("");
+    // Inside another lambda, and through its captures.
+    ([&] { [&] { put(xs); }(); [] { put(sizeof(Ts)); }(); }(), ...);
+    ([&] { auto f = [=] { return [=] { put(xs); }; }; f()(); }(), ...);
+    std::println("");
+    // The element and the whole pack.
+    ([&] { put(xs); put(sizeof...(xs)); put(sizeof...(Ts)); }(), ...);
+    ([&] { put(static_cast<double>(xs) + (static_cast<double>(xs) + ...)); }(), ...);
+    ([&] { put((sizeof(Ts) + ...) * sizeof(Ts)); }(), ...);
+    ([&] { put(sizeof(xs)); }(), ...);
+    std::println("");
+    // Generic lambdas, whose body is checked later.
+    ([&](auto y) { put(xs); put(y); put(sizeof(Ts)); }(1), ...);
+    ([]<typename U>(U y, Ts x) { put(x); put(sizeof(U) + sizeof(Ts)); }(int8_t(1), xs), ...);
+    ([](auto... ys) { (put(ys), ...); put(sizeof(Ts)); }(1, 2), ...);
+    std::println("");
+}
+// A name the lambda declares is not the pack.
+template <typename... Ts>
+int32_t hidden(Ts... xs) {
+    int32_t n = 0;
+    (([&](int32_t xs) { n += xs; }(static_cast<int32_t>(sizeof(Ts)))), ...);
+    ([&] { int32_t xs = 100; n += xs + static_cast<int32_t>(sizeof(Ts)); }(), ...);
+    return n + static_cast<int32_t>(sizeof...(xs));
+}
+// The packs of two lists that do not have the same length.
+template <int32_t... Is>
+struct list {};
+template <int32_t... Is, typename... Ts>
+int32_t values(list<Is...>, Ts... xs) {
+    int32_t n = 0;
+    ([&] { n = n * 10 + Is; }(), ...);
+    ([&] { n += Is * (Is + ...); }(), ...);
+    ([&] { n += static_cast<int32_t>(xs) * (Is + ...); }(), ...);
+    return n;
+}
+// As arguments and initializers.
+template <typename... Fs>
+int32_t callAll(Fs... fs) { return (fs() + ...); }
+template <typename... Ts>
+int32_t args(Ts... xs) {
+    std::array<int32_t, sizeof...(Ts)> a{[&] { return static_cast<int32_t>(xs) * 2; }()...};
+    return callAll([&] { return static_cast<int32_t>(xs) + static_cast<int32_t>(sizeof(Ts)); }...) + a[0] * 100;
+}
+template <typename... Ts>
+struct Bag : Ts... {
+    int32_t total() {
+        int32_t n = 0;
+        ([&] { n = n * 10 + Ts::v; }(), ...);
+        ([this, &n] { n = n * 10 + static_cast<Ts&>(*this).v; }(), ...);
+        return n;
+    }
+};
+struct A { int32_t v = 1; };
+struct B { int32_t v = 2; };
+int32_t main() {
+    all(1, 2.5, 'c');
+    all();
+    std::println("{}", hidden(int8_t(1), 2.0));
+    std::println("{}", values(list<1, 2, 3>{}, 4, 5));
+    std::println("{}", args(3, 2.0));
+    std::println("{}", Bag<A, B>{}.total());
+    return 0;
+}

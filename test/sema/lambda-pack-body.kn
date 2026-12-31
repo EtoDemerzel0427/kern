@@ -1,0 +1,22 @@
+// What stays wrong when a lambda names a pack of the code around it.
+
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+import std;
+
+template <typename... Ts>
+void f(Ts... xs) {
+    // CHECK-DAG: :[[@LINE+1]]:15: error: 'xs' is a local variable of the enclosing code, and the lambda does not capture it
+    ([] { put(xs); }(), ...);
+    // CHECK-DAG: :[[@LINE+1]]:15: error: 'xs' is a parameter pack; it stands for several values and has to be expanded
+    [&] { put(xs); }();
+    // CHECK-DAG: :[[@LINE+1]]:8: error: 'Ts' is a parameter pack; it stands for several types and has to be expanded
+    [](Ts x) {}(1);
+    // The names are the lambda's own.
+    // CHECK-DAG: :[[@LINE+1]]:40: error: '...' follows something that names no parameter pack
+    ([&] { int32_t xs = 1; put(xs); }(), ...);
+    // CHECK-DAG: :[[@LINE+1]]:40: error: '...' follows something that names no parameter pack
+    ([](int32_t xs) { return xs; }(1), ...);
+}
+template <typename T>
+void put(T) {}
+int32_t main() { f(1, 2.5); }

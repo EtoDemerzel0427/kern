@@ -1353,17 +1353,26 @@ llvm::ArrayRef<llvm::StringRef> Parser::takePackUses(size_t Mark) {
     else if (!llvm::is_contained(Names, PackUses[I].Name))
       Names.push_back(PackUses[I].Name);
   }
+  for (llvm::StringRef Name : Names)
+    noteExpanded(Name);
   PackUses.resize(std::min(Mark, PackUses.size()));
   TakenCandidates = Ctx.copyArray<Expr *>(Candidates);
   return Ctx.copyArray<llvm::StringRef>(Names);
 }
 
+void Parser::dropPackUse(llvm::StringRef Name) {
+  if (!PackUses.empty() && !PackUses.back().Candidate &&
+      PackUses.back().Name == Name)
+    PackUses.pop_back();
+}
+
 Token Parser::consume() {
   Token T = cur();
   PrevEnd = T.getEndLocation();
-  if (!PackNames.empty() && T.is(tok::identifier) &&
-      llvm::is_contained(PackNames, T.getText()))
-    PackUses.push_back({T.getText()});
+  // The variables among the packs are noted where an expression names them.
+  if (!PackNames.empty() && T.is(tok::identifier))
+    if (const PackName *P = findPackName(T.getText()); P && !P->IsVariable)
+      PackUses.push_back({T.getText(), nullptr, localDepth(T.getText())});
   if (T.isNot(tok::eof))
     ++Index;
   return T;
@@ -1948,11 +1957,9 @@ TypeRepr *Parser::parseType(bool NeedsTypename) {
   Expr *PackIndex = nullptr;
   if (!BK && !Outer && !HasTemplateArgs && Qualifier.empty() &&
       cur().is(tok::ellipsis) && peek().is(tok::l_square) &&
-      llvm::is_contained(PackNames, Name)) {
+      findPackName(Name)) {
     // Not a use that a "..." further out expands.
-    if (!PackUses.empty() && !PackUses.back().Candidate &&
-        PackUses.back().Name == Name)
-      PackUses.pop_back();
+    dropPackUse(Name);
     consume();
     consume();
     PackIndex = parseExpression();
@@ -2589,7 +2596,7 @@ bool Parser::parseTemplateParams(
       return false;
     }
     if (P.IsPack)
-      PackNames.push_back(P.Name);
+      PackNames.push_back({P.Name});
     if (HasConcept)
       ParamConstraints =
           makeConjunction(ParamConstraints, makeParamConstraint(Asked, P));
@@ -2986,7 +2993,7 @@ Decl *Parser::parseMemberTemplate(AccessSpecifier Access, unsigned Index,
   size_t FirstInvented = InventedParams.size();
   llvm::scope_exit Restore([&] {
     TemplateParams.assign(OuterTypeNames.begin(), OuterTypeNames.end());
-    PackNames.resize(OuterPacks);
+    PackNames.truncate(OuterPacks);
     PackUses.resize(std::min(OuterUses, PackUses.size()));
     InventedParams.resize(std::min(FirstInvented, InventedParams.size()));
   });
@@ -3155,7 +3162,7 @@ void Parser::parseTemplateFriend(
       Requires = makeConjunction(Requires, Clause);
     }
     TemplateParams.assign(Outer.begin(), Outer.end());
-    PackNames.resize(OuterPacks);
+    PackNames.truncate(OuterPacks);
     PackUses.resize(std::min(OuterUses, PackUses.size()));
     if (!Read) {
       skipToStmtEnd();
@@ -6116,7 +6123,9 @@ ParamDecl *Parser::parseParam() {
   llvm::SMLoc NameLoc = cur().getLocation();
   if (cur().is(tok::identifier))
     Name = consume().getText();
-  PackUses.resize(std::min(Mark, PackUses.size()));
+  // "[](Ts x) { ... }" in an expansion of Ts: a use for that expansion.
+  if (IsPack || OpenLambdas.empty())
+    PackUses.resize(std::min(Mark, PackUses.size()));
 
   if (Name.empty() && !Invented.Name.empty() &&
       rejectBinding("a parameter cannot be a structured binding; give it a "
@@ -6160,7 +6169,7 @@ ParamDecl *Parser::parseParam() {
   if (IsPack) {
     P->setPack(Packs);
     if (!Name.empty())
-      PackNames.push_back(Name);
+      PackNames.push_back({Name, /*IsVariable=*/true});
   }
   if (!Name.empty())
     LocalNames.push_back(Name);

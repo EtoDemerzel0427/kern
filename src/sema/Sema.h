@@ -1847,6 +1847,8 @@ private:
   /// The element of Pack that an expansion around the code being checked
   /// makes its name stand for, or null.
   Decl *currentElement(const PackDecl *Pack) const;
+  /// Its number.
+  std::optional<unsigned> currentIndex(const PackDecl *Pack) const;
   /// The index of "pack...[I]", checked against the length of the pack.
   std::optional<unsigned> checkPackIndexValue(Expr *Index, const PackDecl *Pack,
                                               llvm::SMLoc Loc);

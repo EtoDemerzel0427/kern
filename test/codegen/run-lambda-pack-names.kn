@@ -1,0 +1,70 @@
+// In a lambda that is expanded: names that only look like a pack, packs of
+// different lengths, one expansion inside another, a class declared in the
+// body. The output is what clang gives for the same code.
+
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+
+// CHECK: 11 8 9 4 1 2 0 1 4 0 1 1 0 1 2
+// CHECK-NEXT: 1 4 1 1 1 2 2.5 4 2.5 1 2.5 2 1 4 1 1 1 2 2.5 4 2.5 1 2.5 2
+// CHECK-NEXT: 1 24 2.5 28 other 1 double 1
+// CHECK-NEXT: 11 8 9 4 1 2 0 1 4 0 1 1 0 1 2
+// CHECK-NEXT: 3 4 3 1 3 2 4.5 4 4.5 1 4.5 2 3 4 3 1 3 2 4.5 4 4.5 1 4.5 2
+// CHECK-NEXT: 3 24 4.5 28 other 2 double 2
+// CHECK-NEXT: 5 0 x 1 5 x 5 0 1 x 0 1 8 3
+
+import std;
+template <typename T>
+void put(T x) { std::print("{} ", x); }
+struct P { int32_t xs = 7; int32_t Ts2 = 1; };
+// Members and locals that spell a pack's name, and packs of other lengths.
+template <typename... Us, typename... Ts>
+void other(std::tuple<Us...>, Ts... xs) {
+    P p;
+    ([&] { put(p.xs + static_cast<int32_t>(sizeof(Us))); }(), ...);
+    ([&] { auto xs = static_cast<int32_t>(sizeof(Us)); put(xs); }(), ...);
+    ([&] { for (int32_t xs = 0; xs < 2; ++xs) put(xs); put(sizeof(Us)); }(), ...);
+    std::println("");
+    // Every pair.
+    ([&] { auto y = xs; ([&] { put(y); put(sizeof(Us)); }(), ...); }(), ...);
+    ([&] { auto y = xs; ([&](Us u) { put(y); put(sizeof(u)); }(Us(1)), ...); }(), ...);
+    std::println("");
+    // A class declared in the body.
+    ([&] {
+        struct Local {
+            Ts value;
+            size_t count() const { return sizeof...(Ts) * 10 + sizeof(Ts); }
+        };
+        Local l{xs};
+        put(l.value); put(l.count());
+    }(), ...);
+    // Statements that need a type of the element.
+    ([&] {
+        if constexpr (std::is_same_v<Ts, double>) put("double"); else put("other");
+        static int32_t calls = 0;
+        put(++calls);
+    }(), ...);
+    std::println("");
+}
+// A pack that is a member.
+template <typename... Ts>
+struct Many {
+    std::tuple<Ts...> t;
+    template <size_t... Is>
+    void show(std::index_sequence<Is...>) const {
+        ([&] { put(std::get<Is>(t)); put(Is); }(), ...);
+        ([this] { put(std::get<Is>(t)); }(), ...);
+        ([&] { put(std::get<Is>(t)); (put(Is), ...); }(), ...);
+    }
+};
+template <typename... Ts>
+auto make(Ts... xs) {
+    return std::tuple{[=] { return xs + xs; }...};
+}
+int32_t main() {
+    other(std::tuple<int32_t, char, int16_t>{}, 1, 2.5);
+    other(std::tuple<int32_t, char, int16_t>{}, 3, 4.5);
+    Many<int32_t, char>{std::tuple<int32_t, char>{5, 'x'}}.show(std::index_sequence<0, 1>{});
+    auto [a, b] = make(4, 1.5);
+    put(a()); put(b());
+    std::println("");
+}
