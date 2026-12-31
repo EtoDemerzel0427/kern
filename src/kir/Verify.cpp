@@ -100,6 +100,8 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Consteval:
   case Op::IsWithinLifetime:
   case Op::Load:
+  case Op::AtomicLoad:
+  case Op::AtomicUpdate:
   case Op::Neg:
   case Op::Not:
   case Op::PopCount:
@@ -158,6 +160,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Eq:
   case Op::Ne:
   case Op::StaticBegin:
+  case Op::AtomicCompareExchange:
     return {ValueKind::Bool};
   default:
     return {ValueKind::None};
@@ -570,10 +573,21 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     if (I.Flags & SlotResult && !F.getType(I.Ty)->isRecord())
       fail(Id) << "is the storage of a result that is not a class\n";
     return;
+  case Op::AtomicCompareExchange:
+    NeedsObjectType();
+    Use(I.A, ValueKind::Address);
+    Use(I.B, ValueKind::Address);
+    UseTyped(I.C, I.Ty);
+    return;
+  case Op::AtomicFence:
+    return;
+  case Op::AtomicLoad:
   case Op::Load:
     NeedsObjectType();
     Use(I.A, ValueKind::Address);
     return;
+  case Op::AtomicStore:
+  case Op::AtomicUpdate:
   case Op::Store:
     NeedsObjectType();
     UseTyped(I.A, I.Ty);

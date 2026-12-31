@@ -2595,6 +2595,66 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
       kill(It->second);
     return true;
   }
+  // Nothing else runs while compiling, so these are what they are made of.
+  case Op::AtomicFence:
+    return true;
+  case Op::AtomicUpdate:
+  case Op::AtomicCompareExchange: {
+    bool Swaps = I.Opcode == Op::AtomicCompareExchange;
+    Value At{Swaps ? I.A : I.B};
+    auto Read = [&](Value Addr) -> std::optional<RValue> {
+      Cell *C = navigate(R[Addr.Id].P, /*Write=*/false, "reads");
+      if (!C)
+        return std::nullopt;
+      if (!C->Init) {
+        fail("reads " + describe(R[Addr.Id].P) + ", which has no value yet");
+        return std::nullopt;
+      }
+      return C->V;
+    };
+    auto Write = [&](Value Addr, const RValue &New) {
+      Cell *C = navigate(R[Addr.Id].P, /*Write=*/true, "writes");
+      if (C)
+        C->V = New;
+      return C != nullptr;
+    };
+    std::optional<RValue> Was = Read(At);
+    if (!Was)
+      return false;
+    if (Swaps) {
+      std::optional<RValue> Expected = Read({I.B});
+      if (!Expected)
+        return false;
+      bool Same = Was->K == RValue::Int
+                      ? Was->I == Expected->I
+                      : Was->P == Expected->P;
+      Out = RValue::integer(APInt(1, Same));
+      return (!Same || Write(At, R[I.C])) && Write({I.B}, *Was);
+    }
+    Out = *Was;
+    RValue New = R[I.A];
+    switch (kir::updateOf(I.Flags)) {
+    case AtomicUpdate::Exchange:
+      break;
+    case AtomicUpdate::Add:
+      New.I = Was->I + New.I;
+      break;
+    case AtomicUpdate::Sub:
+      New.I = Was->I - New.I;
+      break;
+    case AtomicUpdate::And:
+      New.I = Was->I & New.I;
+      break;
+    case AtomicUpdate::Or:
+      New.I = Was->I | New.I;
+      break;
+    case AtomicUpdate::Xor:
+      New.I = Was->I ^ New.I;
+      break;
+    }
+    return Write(At, New);
+  }
+  case Op::AtomicLoad:
   case Op::Load: {
     Cell *C = navigate(R[I.A].P, /*Write=*/false, "reads");
     if (!C)
@@ -2616,6 +2676,7 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
                   describeType(T));
     return true;
   }
+  case Op::AtomicStore:
   case Op::Store: {
     Cell *C = navigate(R[I.B].P, /*Write=*/true, "writes");
     if (!C)

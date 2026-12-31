@@ -1,0 +1,153 @@
+// <mutex> and <condition_variable>: std::mutex, the classes that hold one
+// locked, and std::condition_variable (spec §11.1). The interface of C++;
+// they are pthread's.
+
+extern "C" int32_t pthread_mutex_lock(void* m);
+extern "C" int32_t pthread_mutex_trylock(void* m);
+extern "C" int32_t pthread_mutex_unlock(void* m);
+extern "C" int32_t pthread_cond_wait(void* c, void* m);
+extern "C" int32_t pthread_cond_signal(void* c);
+extern "C" int32_t pthread_cond_broadcast(void* c);
+
+/// A pthread_mutex_t or a pthread_cond_t, as PTHREAD_MUTEX_INITIALIZER and
+/// PTHREAD_COND_INITIALIZER make them: a signature and zeros on macOS, all
+/// zeros on Linux. Neither is bigger than this. They hold nothing that has
+/// to be given back, so a mutex can be a global variable without code that
+/// runs before or after main.
+struct pthread_object_ {
+    uint64_t signature;
+    std::array<uint64_t, 7> rest;
+
+    constexpr pthread_object_(uint64_t on_macos)
+        : signature{target::os == std::os::macos ? on_macos : 0}, rest{} {}
+};
+
+/// One thread at a time has it locked. A thread that locks it again waits
+/// for itself forever.
+export class mutex {
+    pthread_object_ object_;
+    friend class condition_variable;
+
+  public:
+    constexpr mutex() : object_{0x32AAABA7} {}
+    mutex(const mutex&) = delete;
+    mutex& operator=(const mutex&) = delete;
+
+    void lock() { pthread_mutex_lock(&object_); }
+    /// Locks it if no thread has; whether it did.
+    [[nodiscard]] bool try_lock() { return pthread_mutex_trylock(&object_) == 0; }
+    void unlock() { pthread_mutex_unlock(&object_); }
+};
+
+export struct adopt_lock_t {};
+export struct defer_lock_t {};
+/// "The mutex is locked already", "do not lock it yet".
+export constexpr adopt_lock_t adopt_lock{};
+export constexpr defer_lock_t defer_lock{};
+
+/// Locks a mutex until the end of the scope.
+export template <typename M>
+class [[nodiscard]] lock_guard {
+    M& mutex_;
+
+  public:
+    using mutex_type = M;
+    lock_guard(M& m) : mutex_{m} { m.lock(); }
+    lock_guard(M& m, adopt_lock_t adopt) : mutex_{m} {}
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+    ~lock_guard() { mutex_.unlock(); }
+};
+
+/// The same, but it can be unlocked and locked again before that, and
+/// handed on: what a condition_variable waits with.
+export template <typename M>
+class [[nodiscard]] unique_lock {
+    M* mutex_ = nullptr;
+    bool owns_ = false;
+
+    void check(bool locked, std::source_location where) const {
+        if (mutex_ == nullptr)
+            panic(c"std::unique_lock has no mutex", where);
+        if (owns_ != locked)
+            panic(locked ? c"std::unique_lock: the mutex is not locked"
+                         : c"std::unique_lock: the mutex is locked already", where);
+    }
+
+  public:
+    using mutex_type = M;
+    unique_lock() {}
+    unique_lock(M& m) : mutex_{&m}, owns_{true} { m.lock(); }
+    unique_lock(M& m, defer_lock_t defer) : mutex_{&m} {}
+    unique_lock(M& m, adopt_lock_t adopt) : mutex_{&m}, owns_{true} {}
+    unique_lock(unique_lock&& other) : mutex_{other.mutex_}, owns_{other.owns_} {
+        other.release();
+    }
+    unique_lock& operator=(unique_lock&& other) {
+        if (this != &other) {
+            if (owns_)
+                mutex_->unlock();
+            mutex_ = other.mutex_;
+            owns_ = other.owns_;
+            other.release();
+        }
+        return *this;
+    }
+    ~unique_lock() {
+        if (owns_)
+            mutex_->unlock();
+    }
+
+    void lock(std::source_location where = std::source_location::current()) {
+        check(false, where);
+        mutex_->lock();
+        owns_ = true;
+    }
+    [[nodiscard]] bool try_lock(std::source_location where = std::source_location::current()) {
+        check(false, where);
+        owns_ = mutex_->try_lock();
+        return owns_;
+    }
+    void unlock(std::source_location where = std::source_location::current()) {
+        check(true, where);
+        mutex_->unlock();
+        owns_ = false;
+    }
+    /// Leaves the mutex as it is, for someone else to unlock.
+    M* release() {
+        owns_ = false;
+        return std::exchange(mutex_, nullptr);
+    }
+    bool owns_lock() const { return owns_; }
+    operator bool() const { return owns_; }
+    M* mutex() const { return mutex_; }
+};
+
+/// Where threads wait for something that another thread changes under the
+/// same mutex.
+export class condition_variable {
+    pthread_object_ object_;
+
+  public:
+    constexpr condition_variable() : object_{0x3CB0B1BB} {}
+    condition_variable(const condition_variable&) = delete;
+    condition_variable& operator=(const condition_variable&) = delete;
+
+    /// Unlocks the mutex, waits to be notified and locks it again. It may
+    /// also come back for no reason, so what is waited for has to be
+    /// looked at again, as the one with a condition does.
+    void wait(unique_lock<std::mutex>& lock,
+              std::source_location where = std::source_location::current()) {
+        if (!lock.owns_lock())
+            panic(c"std::condition_variable::wait: the mutex is not locked", where);
+        pthread_cond_wait(&object_, &lock.mutex()->object_);
+    }
+    template <predicate P>
+    void wait(unique_lock<std::mutex>& lock, P done,
+              std::source_location where = std::source_location::current()) {
+        while (!done())
+            wait(lock, where);
+    }
+    void notify_one() { pthread_cond_signal(&object_); }
+    void notify_all() { pthread_cond_broadcast(&object_); }
+};

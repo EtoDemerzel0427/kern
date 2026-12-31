@@ -253,6 +253,21 @@ Usage usageOf(BuiltinFn Fn) {
     return {1, 1, Name + "(x)"};
   case BuiltinFn::MulHigh:
     return {2, 2, Name + "(a, b)"};
+  case BuiltinFn::AtomicLoad:
+    return {2, 2, Name + "(pointer, order)"};
+  case BuiltinFn::AtomicStore:
+  case BuiltinFn::AtomicExchange:
+  case BuiltinFn::AtomicFetchAdd:
+  case BuiltinFn::AtomicFetchSub:
+  case BuiltinFn::AtomicFetchAnd:
+  case BuiltinFn::AtomicFetchOr:
+  case BuiltinFn::AtomicFetchXor:
+    return {3, 3, Name + "(pointer, value, order)"};
+  case BuiltinFn::AtomicCompareExchange:
+    return {6, 6,
+            Name + "(pointer, expected, value, weak, success, failure)"};
+  case BuiltinFn::AtomicFence:
+    return {1, 1, Name + "(order)"};
   }
   llvm_unreachable("unknown builtin");
 }
@@ -329,6 +344,25 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
                           E->getLoc()),
         E);
   }
+
+  // Argument I, a constant: a MemoryOrder that is one of Allowed.
+  using enum MemoryOrder;
+  auto Order = [&](size_t I,
+                   std::initializer_list<MemoryOrder> Allowed) -> hir::Expr * {
+    hir::Expr *V = value(adapt(check(Args[I]), Ctx.getInt32Type()));
+    std::optional<llvm::APSInt> N =
+        S.requireConstant(V, "the order of '" + Name + "'");
+    if (!N)
+      return nullptr;
+    if (llvm::none_of(Allowed, [&](MemoryOrder O) { return *N == int(O); })) {
+      Wrong(I, "'" + Name + "' cannot have this order");
+      return nullptr;
+    }
+    return make<hir::Int>(N->getZExtValue(), Ctx.getInt32Type(), E->getLoc());
+  };
+  if (Fn == BuiltinFn::AtomicFence)
+    return Gives(Ctx.getVoidType(), {},
+                 Order(0, {Acquire, Release, AcqRel, SeqCst}));
 
   hir::Expr *First = adapt(check(Args[0]), {});
   if (!First)
@@ -412,9 +446,59 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
     }
     return Gives(T, T, {First, Second});
   }
+  case BuiltinFn::AtomicLoad:
+  case BuiltinFn::AtomicStore:
+  case BuiltinFn::AtomicExchange:
+  case BuiltinFn::AtomicFetchAdd:
+  case BuiltinFn::AtomicFetchSub:
+  case BuiltinFn::AtomicFetchAnd:
+  case BuiltinFn::AtomicFetchOr:
+  case BuiltinFn::AtomicFetchXor:
+  case BuiltinFn::AtomicCompareExchange: {
+    // What one instruction reads or writes whole.
+    bool Counts = Fn >= BuiltinFn::AtomicFetchAdd &&
+                  Fn <= BuiltinFn::AtomicFetchXor;
+    if (!Pointee || (Pointee.isConst() && Fn != BuiltinFn::AtomicLoad) ||
+        !(Pointee->isInteger() ||
+          (!Counts && (Pointee->isBool() || Pointee->isChar() ||
+                       Pointee->isEnum() || Pointee->isPointer()))))
+      return Wrong(0, "the first argument of '" + Name +
+                          "' has to be a pointer to " +
+                          (Counts ? "an integer" : "an integer, a bool, a "
+                                                   "char, an enum or a "
+                                                   "pointer") +
+                          Not);
+    QualType V = Pointee.withoutConst();
+    auto Value = [&](size_t I, QualType To) {
+      return initialize(check(Args[I]), To, ConversionSite::Argument);
+    };
+    if (Fn == BuiltinFn::AtomicLoad)
+      return Gives(V, V, {First, Order(1, {Relaxed, Acquire, SeqCst})});
+    if (Fn == BuiltinFn::AtomicStore)
+      return Gives(
+          Ctx.getVoidType(), V,
+          {First, Value(1, V), Order(2, {Relaxed, Release, SeqCst})});
+    if (Fn != BuiltinFn::AtomicCompareExchange)
+      return Gives(V, V,
+                   {First, Value(1, V),
+                    Order(2, {Relaxed, Acquire, Release, AcqRel, SeqCst})});
+    hir::Expr *Weak = Value(3, Ctx.getBoolType());
+    std::optional<llvm::APSInt> IsWeak =
+        S.requireConstant(Weak, "whether '" + Name + "' is weak");
+    if (!IsWeak)
+      return {};
+    return Gives(
+        Ctx.getBoolType(), V,
+        {First, Value(1, Ctx.getPointerType(V)), Value(2, V),
+         make<hir::Int>(IsWeak->getZExtValue(), Ctx.getInt32Type(),
+                        E->getLoc()),
+         Order(4, {Relaxed, Acquire, Release, AcqRel, SeqCst}),
+         Order(5, {Relaxed, Acquire, SeqCst})});
+  }
   case BuiltinFn::Allocate:
   case BuiltinFn::SourceLocation:
   case BuiltinFn::BitCast:
+  case BuiltinFn::AtomicFence:
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
   case BuiltinFn::TargetArch: // handled above

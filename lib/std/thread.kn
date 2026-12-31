@@ -1,0 +1,84 @@
+// <thread>: std::thread (spec §11.1). As in C++, except that one that
+// is still running when its object goes is waited for, where C++ stops the
+// program (its later std::jthread waits too), and that it takes only what
+// to run: values for it are captured by a lambda, which shows which are
+// copied and which are shared.
+//
+//     std::thread worker{[&queue] { queue.run(); }};
+
+using thread_start_ = void* (*)(void*);
+extern "C" int32_t pthread_create(void** t, const void* attributes,
+                                  thread_start_ run, void* argument);
+extern "C" int32_t pthread_join(void* t, void** result);
+extern "C" int32_t pthread_detach(void* t);
+extern "C" int64_t sysconf(int32_t name);
+
+/// What a new thread runs: a copy of what the thread was made with, which
+/// it destroys at the end.
+template <typename F>
+void* thread_main_(void* argument) {
+    std::unique_ptr<F> run{static_cast<F*>(argument)};
+    (*run)();
+    return nullptr;
+}
+
+export class thread {
+    /// A pthread_t, a pointer or a number of the same size.
+    void* handle_ = nullptr;
+    bool joinable_ = false;
+
+    void check(const char* what, std::source_location where) const {
+        if (!joinable_)
+            panic(what, where);
+    }
+
+  public:
+    thread() {}
+    template <typename F>
+        requires (!std::same_as<F, thread>) && requires(F& f) { f(); }
+    thread(F f, std::source_location where = std::source_location::current()) {
+        std::unique_ptr<F> run = std::make_unique<F>(std::move(f));
+        if (pthread_create(&handle_, nullptr, thread_main_<F>, run.get()) != 0)
+            panic(c"std::thread: the system has no room for another thread", where);
+        void(run.release());
+        joinable_ = true;
+    }
+    thread(thread&& other)
+        : handle_{other.handle_}, joinable_{std::exchange(other.joinable_, false)} {}
+    /// Waits for the thread it was first.
+    thread& operator=(thread&& other) {
+        if (this != &other) {
+            if (joinable_)
+                join();
+            handle_ = other.handle_;
+            joinable_ = std::exchange(other.joinable_, false);
+        }
+        return *this;
+    }
+    ~thread() {
+        if (joinable_)
+            join();
+    }
+
+    /// Whether there is a thread to join or to let go.
+    bool joinable() const { return joinable_; }
+    /// Waits until the thread ends.
+    void join(std::source_location where = std::source_location::current()) {
+        check(c"std::thread::join: there is no thread", where);
+        if (pthread_join(handle_, nullptr) != 0)
+            panic(c"std::thread::join: a thread cannot wait for itself", where);
+        joinable_ = false;
+    }
+    /// Lets the thread go on by itself; it ends with the program at the
+    /// latest.
+    void detach(std::source_location where = std::source_location::current()) {
+        check(c"std::thread::detach: there is no thread", where);
+        pthread_detach(handle_);
+        joinable_ = false;
+    }
+    /// How many threads can run at the same time; at least 1.
+    static uint32_t hardware_concurrency() {
+        int64_t n = sysconf(target::os == std::os::macos ? 58 : 84); // _SC_NPROCESSORS_ONLN
+        return n < 1 ? uint32_t(1) : uint32_t(n);
+    }
+};

@@ -3055,7 +3055,7 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 比较有 `==`、`<=>`（按地址，两边是同一个类型；C++ 还能比 `unique_ptr<Circle>` 和 `unique_ptr<Shape>`，这里写 `p.get() == q.get()`）和 `== nullptr`；`std::hash<std::unique_ptr<T, D>>` 就是里面那个指针的。`unique_ptr<void, D>` 可以，只是 `*p` 用不了；`unique_ptr<const T>` 可以。
 - **删除器是函数指针时必须给出来**：`std::unique_ptr<File, void (*)(File*)> f{open(), close};`。少写了报错（C++ 一样），不然析构时会调用空指针。
 - 和 C++ 的差别：没有 `unique_ptr<T[]>`（用 `std::vector`），没有 `make_unique_for_overwrite`（对象总有一个初始值，§4.1）。没有 `std::addressof`：`&` 不能重载（§5.6）。
-- `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。`std::shared_ptr` 要等有了原子操作。
+- `std::swap(a, b)` 和 `std::exchange(obj, value)` 在 `lib/std/utility.kn`。还没有 `std::shared_ptr`。
 - 对象生命周期的规则和 C++ 一样：`construct_at` 开始生命周期，`destroy_at` 结束生命周期。在未构造的内存上读取对象是 UB。
 - 编译期执行（§10）时这些规则都会检查，和 clang 一样：`allocate` 得到的内存里没有对象，`construct_at` 之前读写都报错，`int32_t` 也一样（`*p = 3;`）。C++20 在运行时让 `malloc` 来的内存自动有 `int` 这类对象（P0593），常量求值不适用，clang 也报错。`destroy_at` 之后读写、调用成员函数、再次析构都报错，作用域结束时析构一个已经 `destroy_at` 过的变量也是；存储还在，可以再 `construct_at`。对有虚函数的类，`destroy_at` 结束的是整个对象（析构函数是虚的）。没释放的内存报错并指出分配的位置（`test/sema/constexpr-allocate.kn`、`test/codegen/run-constexpr-allocate.kn`）。`deallocate(p, n)` 的 `n` 和分配时不同也报错：C++ 要求 `n` 等于 `allocate` 时给的数（[allocator.members]），库函数的前提不满足时常量求值可以报也可以不报（[expr.const]/5），clang 和 gcc 不报，Kern 报。运行时不检查，和 C++ 一样。
 - 生命期之外的指针和引用（[basic.life]/6、/7），编译期也都报错：经由它读写成员、调用成员函数（上一条），对它做 `dynamic_cast<void*>`，用 `static_cast` 把它转成别的类的指针（基类或派生类），从指向已结束对象的 `void*` 用 `static_cast` 转成 `T*`。后两条 clang 和 gcc 都不报，标准里是未定义行为，Kern 按标准报错。可以做的和 C++ 一样：当作 `void*` 用、取地址、隐式转成不是虚基类的基类指针。从 `void*` 转到还没有对象的存储可以，分配器就是这样用内存的，clang 和 gcc 在 C++26 里也接受。
@@ -3070,6 +3070,34 @@ std::expected<Config, std::string> c = load(path).transform_error(describe).or_e
 - 有这条规则，是为了让优化器知道哪些读写互不相干。例如 `vector<int32_t>` 往元素里写一个 `int32_t` 之后，它的三个指针成员不可能被改掉，不用从内存里重新读。没有这条规则，循环里每写一个元素都要重读一遍。代价是 `*reinterpret_cast<float*>(&i)` 这种写法成了 UB，而且编译器不报错：它查不出一个指针实际指向什么。Rust、Swift、Zig 没有这条规则，它们靠别的信息（Rust 的 `&mut` 独占）得到同样的优化；Kern 的指针和引用同 C++，没有那些信息。
 - `-O1` 及以上，编译器按这条规则给每次读写标上类型（LLVM 的 TBAA）。`-fno-strict-aliasing` 关掉它：这时按别的类型读写不会被优化掉，但语言上仍然是 UB。`-O0` 不做这项优化。
 - 通过 `union`（§4.6）的成员读写，按"可能和任何读写重叠"处理，不标类型。
+
+### 11.1 线程与原子操作
+
+内存模型和 C++ 的一样：两个线程同时访问同一个对象，至少一个是写，又没有用锁或原子操作排出先后，就是数据竞争，是 UB。内存顺序的意思也和 C++ 一样。
+
+**`std::atomic<T>`**（`lib/std/atomic.kn`）：`load`、`store`、`exchange`、`compare_exchange_weak`、`compare_exchange_strong`，整数还有 `fetch_add`、`fetch_sub`、`fetch_and`、`fetch_or`、`fetch_xor`（和放不下时绕回）。另有 `std::atomic_thread_fence`。和 C++ 的差别：
+
+- **每次访问都写成函数调用**。没有 `x = 1`、`x += 1`、`x++`、`int32_t y = x`：它们看起来是普通的读写，其实是最强的原子操作，`x = x + 1` 还是两次分开的操作。要写 `x.store(1)`、`x.fetch_add(1)`、`x.load()`。初值写 `std::atomic<int32_t> x{1};`。
+- **内存顺序写错了编译报错**：`x.load(std::memory_order_release)`、`x.store(1, std::memory_order_acquire)` 在 C++ 里是未定义行为。每个顺序是一个自己类型的常量，所以顺序在编译时总是知道的，不能是运行时的变量。不写就是 `std::memory_order_seq_cst`，和 C++ 一样。没有 `consume`（C++26 也去掉了）。
+- **`T` 只能是整数、`bool`、`char`、枚举和指针**，所以一定不用锁。C++ 的 `atomic<T>` 收任何能按位拷贝的类型，大的悄悄用一张锁表。
+- `compare_exchange` 成功时不写 `expected`，和 C++ 一样：成功之后它可能已经归别的线程了（`while (!head.compare_exchange_weak(n->next, n)) ;`）。
+- 编译期也能用（C++26）：编译期只有一个线程，就是普通的读写。`constinit std::atomic<int32_t> n{0};` 可以。
+- 还没有的：`wait`、`notify_one`，`atomic_ref`，指针的 `fetch_add`，浮点数。
+- 实现：编译器的内建函数 `__builtin_atomic_load` 等，KIR 里是 `atomic.load`、`atomic.store`、`atomic.update`、`atomic.cmpxchg`、`atomic.fence` 五条指令，各对应 LLVM 的一条。`-O2` 下生成的指令和 clang 一样。
+
+**`std::thread`**（`lib/std/thread.kn`）：`join`、`detach`、`joinable`、`hardware_concurrency`，可以移动。和 C++ 的差别：
+
+- **析构时线程还在，就等它结束**。C++ 的 `std::thread` 这时终止程序，C++20 的 `std::jthread` 才等。移动赋值给它也先等原来的结束。
+- **只收一个可以调用的对象**：`std::thread t{[&queue, n] { work(queue, n); }};`。C++ 的 `std::thread t{work, queue, n}` 把参数都拷贝一份，要传引用得写 `std::ref`；捕获列表写明了哪个是拷贝、哪个是引用。
+- 还没有的：`get_id`、`std::this_thread`（`sleep_for` 要等有了时间类型）、停止标志。
+
+**`std::mutex`、`std::lock_guard`、`std::unique_lock`、`std::condition_variable`**（`lib/std/mutex.kn`）和 C++ 一样，底层是 pthread。`mutex` 可以是全局变量，用 `constinit`。
+
+标准库自己声明了用到的 pthread 函数。程序里再用别的参数类型声明同一个 `extern "C"` 函数（例如 `pthread_join`）就报错，因为按名字链接的是同一个函数；要写成和 `lib/std/thread.kn`、`lib/std/mutex.kn` 里一样的类型。
+
+- `std::lock_guard{m};` 忘了起名字，锁当场就放开，给出警告。`unique_lock` 用错（没有锁就等、锁两次）终止程序并说明位置，C++ 是抛异常或 UB。
+- 没有 `scoped_lock`、递归的、限时的和读写锁。`call_once` 用函数里的 `static` 变量（§3.3）。
+- 还没有的：`wait_for`、`wait_until`，同样要等时间类型。
 
 ---
 
@@ -3135,7 +3163,7 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 ## 14. 推迟到以后的功能
 
 - **M7**：lambda
-- **以后**：反射、线程与原子操作、`shared_ptr`、协程（暂不打算做）、LSP
+- **以后**：反射、`shared_ptr`、协程（暂不打算做）、LSP
 
 ---
 

@@ -1358,41 +1358,7 @@ Expr *Parser::parsePrimary() {
   case tok::identifier: {
     // What the library is made with.
     if (peek().is(tok::l_paren)) {
-      llvm::StringRef Text = cur().getText();
-      std::optional<BuiltinFn> Fn;
-      if (Text == "__builtin_popcountg")
-        Fn = BuiltinFn::PopCount;
-      else if (Text == "__builtin_clzg")
-        Fn = BuiltinFn::CountLeadingZeros;
-      else if (Text == "__builtin_ctzg")
-        Fn = BuiltinFn::CountTrailingZeros;
-      else if (Text == "__builtin_bswapg")
-        Fn = BuiltinFn::ByteSwap;
-      else if (Text == "__builtin_mul_high")
-        Fn = BuiltinFn::MulHigh;
-      else if (Text == "__builtin_sqrt")
-        Fn = BuiltinFn::Sqrt;
-      else if (Text == "__builtin_floor")
-        Fn = BuiltinFn::Floor;
-      else if (Text == "__builtin_ceil")
-        Fn = BuiltinFn::Ceil;
-      else if (Text == "__builtin_trunc")
-        Fn = BuiltinFn::Trunc;
-      else if (Text == "__builtin_round")
-        Fn = BuiltinFn::Round;
-      else if (Text == "__builtin_fabs")
-        Fn = BuiltinFn::FAbs;
-      else if (Text == "__builtin_source_location")
-        Fn = BuiltinFn::SourceLocation;
-      else if (Text == "__builtin_argument_text")
-        Fn = BuiltinFn::ArgumentText;
-      else if (Text == "__builtin_target_os")
-        Fn = BuiltinFn::TargetOS;
-      else if (Text == "__builtin_target_arch")
-        Fn = BuiltinFn::TargetArch;
-      else if (Text == "__builtin_to_underlying")
-        Fn = BuiltinFn::ToUnderlying;
-      if (Fn) {
+      if (std::optional<BuiltinFn> Fn = findCompilerFn(cur().getText())) {
         consume();
         consume();
         llvm::SmallVector<Expr *, 1> Args;

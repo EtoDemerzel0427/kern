@@ -84,6 +84,23 @@ static llvm::StringRef insteadOfFunction(llvm::StringRef Name) {
       .Cases({"rand", "srand"},
              "; write 'std::uniform_int_distribution{a, b}(g)', where g is a "
              "'std::mt19937_64'")
+      .Case("jthread", "; a 'std::thread' waits for the thread at its end")
+      .Case("async", "; run it in a 'std::thread' that writes the result to "
+                     "a variable")
+      .Cases({"call_once", "once_flag"},
+             "; a 'static' variable in a function is initialized once, by "
+             "the first thread that gets there")
+      .Case("scoped_lock", "; write a 'std::lock_guard' for each mutex, in "
+                           "the same order everywhere")
+      .Cases({"recursive_mutex", "timed_mutex", "recursive_timed_mutex",
+              "shared_mutex", "shared_lock"},
+             "; there is one kind, 'std::mutex'")
+      .Cases({"atomic_flag", "atomic_bool"}, "; write 'std::atomic<bool>'")
+      .Case("atomic_int", "; write 'std::atomic<int32_t>'")
+      .Cases({"memory_order", "memory_order_consume"},
+             "; the orders are 'std::memory_order_relaxed', "
+             "'memory_order_acquire', 'memory_order_release', "
+             "'memory_order_acq_rel' and 'memory_order_seq_cst'")
       .Cases({"make_move_iterator", "move_iterator", "move_backward"},
              "; 'v | std::views::as_rvalue' gives the elements up to be moved")
       .Cases({"plus", "minus", "multiplies", "divides", "modulus", "negate",

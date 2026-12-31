@@ -79,8 +79,36 @@ const char *getBuiltinName(BuiltinFn Fn) {
     return "__builtin_target_arch";
   case BuiltinFn::ToUnderlying:
     return "__builtin_to_underlying";
+  case BuiltinFn::AtomicLoad:
+    return "__builtin_atomic_load";
+  case BuiltinFn::AtomicStore:
+    return "__builtin_atomic_store";
+  case BuiltinFn::AtomicExchange:
+    return "__builtin_atomic_exchange";
+  case BuiltinFn::AtomicFetchAdd:
+    return "__builtin_atomic_fetch_add";
+  case BuiltinFn::AtomicFetchSub:
+    return "__builtin_atomic_fetch_sub";
+  case BuiltinFn::AtomicFetchAnd:
+    return "__builtin_atomic_fetch_and";
+  case BuiltinFn::AtomicFetchOr:
+    return "__builtin_atomic_fetch_or";
+  case BuiltinFn::AtomicFetchXor:
+    return "__builtin_atomic_fetch_xor";
+  case BuiltinFn::AtomicCompareExchange:
+    return "__builtin_atomic_compare_exchange";
+  case BuiltinFn::AtomicFence:
+    return "__builtin_atomic_fence";
   }
   llvm_unreachable("unknown builtin");
+}
+
+std::optional<BuiltinFn> findCompilerFn(llvm::StringRef Name) {
+  if (Name.starts_with("__builtin_"))
+    for (unsigned I = 0; I <= unsigned(BuiltinFn::AtomicFence); ++I)
+      if (Name == getBuiltinName(BuiltinFn(I)))
+        return BuiltinFn(I);
+  return std::nullopt;
 }
 
 const char *getBuiltinTypeName(BuiltinTypeKind Kind) {

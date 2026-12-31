@@ -2,6 +2,7 @@
 #define KERN_KIR_KIR_H
 
 #include "ast/Decl.h"
+#include "ast/Expr.h"
 #include "ast/Stmt.h"
 #include "ast/Type.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -140,6 +141,21 @@ enum class Op : uint8_t {
   Load,
   /// Stores value A of type Ty at address B.
   Store,
+  /// As Load, Store: of a number, a bool or an address that other threads
+  /// may read and write at the same time. Flags says in which order the
+  /// others see it (atomicFlags).
+  AtomicLoad,
+  AtomicStore,
+  /// Changes the value of type Ty at address B by A in one step, as Flags
+  /// says (AtomicUpdate), and gives what it was.
+  AtomicUpdate,
+  /// If the value of type Ty at address A is the one at address B, value C
+  /// takes its place, in one step; whether it did. Either way what was at A
+  /// is then at B, which only this thread uses. A weak one (Flags) may
+  /// fail though they are the same.
+  AtomicCompareExchange,
+  /// Orders what is read and written before and after it, as Flags says.
+  AtomicFence,
   /// Fills the object of type Ty at address A with zero bytes.
   Zero,
   /// Copies the bytes of the object of type Ty at address B to address A.
@@ -337,6 +353,22 @@ enum : uint8_t {
   SlotConst = 4,
   SlotResult = 8
 };
+/// What an AtomicUpdate does.
+enum class AtomicUpdate : uint8_t { Exchange, Add, Sub, And, Or, Xor };
+/// Inst::Flags of the atomic instructions: the order in the lowest three
+/// bits; above it, of an AtomicUpdate what it does, and of an
+/// AtomicCompareExchange the order if it fails, and whether it is weak.
+constexpr uint8_t atomicFlags(MemoryOrder O, unsigned Above = 0) {
+  return uint8_t(unsigned(O) | Above << 3);
+}
+constexpr MemoryOrder orderOf(uint8_t Flags) { return MemoryOrder(Flags & 7); }
+constexpr AtomicUpdate updateOf(uint8_t Flags) {
+  return AtomicUpdate(Flags >> 3);
+}
+constexpr MemoryOrder failureOrderOf(uint8_t Flags) {
+  return MemoryOrder(Flags >> 3 & 7);
+}
+enum : uint8_t { AtomicWeak = 1 << 6 };
 /// Inst::Flags of a Call: which function runs.
 enum : uint8_t { CallDirect = 0, CallVirtual = 1, CallBaseVariant = 2 };
 /// Inst::Flags of a StaticDone.
@@ -679,6 +711,14 @@ public:
   void end(Value Slot);
   Value load(Value Addr, QualType T);
   void store(Value V, Value Addr, QualType T);
+  Value atomicLoad(Value Addr, QualType T, MemoryOrder O);
+  void atomicStore(Value V, Value Addr, QualType T, MemoryOrder O);
+  Value atomicUpdate(AtomicUpdate How, Value V, Value Addr, QualType T,
+                     MemoryOrder O);
+  Value atomicCompareExchange(Value Addr, Value Expected, Value V, QualType T,
+                              bool Weak, MemoryOrder Success,
+                              MemoryOrder Failure);
+  void atomicFence(MemoryOrder O);
   void zero(Value Addr, QualType T);
   void copy(Value Dest, Value Src, QualType T);
   void bitCast(Value Dest, QualType To, Value Src, QualType From);

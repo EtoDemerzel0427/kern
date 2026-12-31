@@ -263,8 +263,41 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
     pushTemporary(Dest, E->Ty);
     return B.load(Dest, E->Ty);
   }
+  // Sema has worked these out (TypedChecker::builtin).
+  auto Constant = [&](size_t I) { return cast<hir::Int>(E->Args[I])->Value; };
+  auto Order = [&](size_t I) { return MemoryOrder(Constant(I)); };
+  if (E->Fn == BuiltinFn::AtomicFence) {
+    B.atomicFence(Order(0));
+    return {};
+  }
   Value First = value(E->Args[0]);
+  auto Update = [&](kir::AtomicUpdate How) {
+    return B.atomicUpdate(How, value(E->Args[1]), First, T, Order(2));
+  };
   switch (E->Fn) {
+  case BuiltinFn::AtomicLoad:
+    return B.atomicLoad(First, T, Order(1));
+  case BuiltinFn::AtomicStore:
+    B.atomicStore(value(E->Args[1]), First, T, Order(2));
+    return {};
+  case BuiltinFn::AtomicExchange:
+    return Update(kir::AtomicUpdate::Exchange);
+  case BuiltinFn::AtomicFetchAdd:
+    return Update(kir::AtomicUpdate::Add);
+  case BuiltinFn::AtomicFetchSub:
+    return Update(kir::AtomicUpdate::Sub);
+  case BuiltinFn::AtomicFetchAnd:
+    return Update(kir::AtomicUpdate::And);
+  case BuiltinFn::AtomicFetchOr:
+    return Update(kir::AtomicUpdate::Or);
+  case BuiltinFn::AtomicFetchXor:
+    return Update(kir::AtomicUpdate::Xor);
+  case BuiltinFn::AtomicCompareExchange: {
+    Value Expected = value(E->Args[1]);
+    Value New = value(E->Args[2]);
+    return B.atomicCompareExchange(First, Expected, New, T, Constant(3) != 0,
+                                   Order(4), Order(5));
+  }
   case BuiltinFn::Allocate:
     return B.allocate(First, T);
   case BuiltinFn::Deallocate:
@@ -303,6 +336,7 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
     return B.binary(Op::MulHigh, First, value(E->Args[1]), T);
   case BuiltinFn::SourceLocation:
   case BuiltinFn::BitCast:
+  case BuiltinFn::AtomicFence:
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
   case BuiltinFn::TargetArch:

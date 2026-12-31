@@ -1,0 +1,101 @@
+// std::atomic (spec §11.1): the operations and orders, in the program and
+// while compiling, and what they become.
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2
+// RUN: %t2 | FileCheck %s --match-full-lines
+// CHECK:      5 5 7 12 9 | 8 9 1 9
+// CHECK-NEXT: true 3 false 3 7
+// CHECK-NEXT: true false | true 2 | true green
+// CHECK-NEXT: 0 255 -128
+// CHECK-NEXT: 41 42
+// RUN: %plain_kernc --dump-kir %s | FileCheck %s --check-prefix=KIR
+// KIR-DAG: atomic.load int32_t %{{[0-9]+}} acquire
+// KIR-DAG: atomic.store int32_t %{{[0-9]+}}, %{{[0-9]+}} release
+// KIR-DAG: atomic.update add int32_t %{{[0-9]+}}, %{{[0-9]+}} relaxed
+// KIR-DAG: atomic.cmpxchg weak int32_t %{{[0-9]+}}, %{{[0-9]+}}, %{{[0-9]+}} acq_rel acquire
+// KIR-DAG: atomic.fence seq_cst
+// RUN: %kernc -O2 --emit-llvm %s -o - | FileCheck %s --check-prefix=IR
+// IR-DAG: load atomic i32, ptr {{.*}} acquire
+// IR-DAG: store atomic i32 {{.*}} release
+// IR-DAG: atomicrmw add ptr {{.*}} monotonic
+// IR-DAG: cmpxchg weak ptr {{.*}} acq_rel acquire
+// IR-DAG: fence seq_cst
+import std;
+
+enum class Color : uint8_t { red, green };
+
+int32_t read(const std::atomic<int32_t>& x) { return x.load(std::memory_order_acquire); }
+void write(std::atomic<int32_t>& x, int32_t v) { x.store(v, std::memory_order_release); }
+int32_t count(std::atomic<int32_t>& x) { return x.fetch_add(1, std::memory_order_relaxed); }
+bool swap(std::atomic<int32_t>& x, int32_t& e, int32_t v) {
+    return x.compare_exchange_weak(e, v, std::memory_order_acq_rel);
+}
+
+constexpr int32_t worked_out() {
+    std::atomic<int32_t> x{40};
+    x.fetch_add(3);
+    x.fetch_sub(2);
+    int32_t expected = 0;
+    if (x.compare_exchange_strong(expected, 1) || expected != 41)
+        return -1;
+    std::atomic<bool> b{};
+    b.store(true);
+    std::atomic<const int32_t*> p{nullptr};
+    const int32_t* none = nullptr;
+    int32_t here = 1;
+    if (!p.compare_exchange_strong(none, &here) || p.load() != &here || !b.exchange(false))
+        return -2;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return x.load();
+}
+static_assert(worked_out() == 41);
+constinit std::atomic<int32_t> global{41};
+
+int32_t main() {
+    std::atomic<int32_t> x{5};
+    std::print("{} {} ", read(x), x.exchange(7));
+    std::print("{} ", x.load());
+    x.fetch_add(5);
+    std::print("{} ", x.load(std::memory_order_relaxed));
+    write(x, 9);
+    std::print("{} | ", x.load());
+    std::atomic<uint32_t> bits{uint32_t(9)};
+    uint32_t a = bits.fetch_and(uint32_t(8));
+    uint32_t b = bits.fetch_or(uint32_t(1));
+    uint32_t c = bits.fetch_xor(uint32_t(8));
+    std::println("{} {} {} {}", b, c, bits.load(), a);
+
+    x.store(3);
+    int32_t e = 3;
+    bool first = x.compare_exchange_strong(e, 7);
+    std::print("{} {} ", first, e);
+    int32_t wrong = 1;
+    x.store(3);
+    bool second = swap(x, wrong, 8);
+    x.store(7);
+    std::println("{} {} {}", second, wrong, x.load());
+
+    std::atomic<bool> flag{};
+    bool was = !flag.exchange(true);
+    std::array<int32_t, 2> two{1, 2};
+    std::atomic<int32_t*> p{&two[0]};
+    p.store(&two[1]);
+    std::atomic<Color> color{};
+    Color red = Color::red;
+    bool changed = color.compare_exchange_strong(red, Color::green);
+    std::println("{} {} | {} {} | {} {}", was, !flag.load(), p.load() == &two[1], *p.load(),
+                 changed, color.load() == Color::green ? "green" : "red");
+
+    std::atomic<uint8_t> small{uint8_t(255)};
+    small.fetch_add(uint8_t(1));
+    uint8_t zero = small.fetch_sub(uint8_t(1));
+    std::atomic<int8_t> low{int8_t(127)};
+    low.fetch_add(int8_t(1));
+    std::println("{} {} {}", zero, small.load(), low.load());
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    int32_t before = count(global);
+    std::println("{} {}", before, global.load());
+    return 0;
+}

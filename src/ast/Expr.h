@@ -786,11 +786,39 @@ enum class BuiltinFn : uint8_t {
   /// __builtin_to_underlying(e): the number of enum value e, of the type
   /// the enum is stored as.
   ToUnderlying,
+  /// Reads and writes of the scalar at p that other threads may make at
+  /// the same time (spec §11.1). The order is a constant, a MemoryOrder.
+  /// What std::atomic is made with:
+  ///   __builtin_atomic_load(p, order)
+  ///   __builtin_atomic_store(p, value, order)
+  ///   __builtin_atomic_exchange(p, value, order), the value before; and
+  ///   __builtin_atomic_fetch_add and so on, for integers
+  ///   __builtin_atomic_compare_exchange(p, expected, value, weak, success,
+  ///     failure): whether *p was *expected and is now value; what it was
+  ///     is written to *expected in any case
+  ///   __builtin_atomic_fence(order)
+  AtomicLoad,
+  AtomicStore,
+  AtomicExchange,
+  AtomicFetchAdd,
+  AtomicFetchSub,
+  AtomicFetchAnd,
+  AtomicFetchOr,
+  AtomicFetchXor,
+  AtomicCompareExchange,
+  AtomicFence, // the last one (findCompilerFn)
 };
+
+/// How an atomic operation orders the other reads and writes of its thread
+/// for the threads that see it: C++'s, without consume. The numbers are
+/// those of std::memory_order.
+enum class MemoryOrder : uint8_t { Relaxed, Acquire, Release, AcqRel, SeqCst };
 
 /// The name of builtin Fn as it is written: "std::bit_cast",
 /// "__builtin_popcountg".
 const char *getBuiltinName(BuiltinFn Fn);
+/// The builtin whose name begins with "__builtin_" that Name is.
+std::optional<BuiltinFn> findCompilerFn(llvm::StringRef Name);
 
 /// Where "T{a, b}" ends: its '}', which is where C++ says an aggregate
 /// initialization is (std::source_location of the default values it

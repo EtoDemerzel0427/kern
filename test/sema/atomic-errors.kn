@@ -1,0 +1,47 @@
+// What std::atomic, std::mutex and std::thread leave out of C++ (spec
+// §11.1), and what the compiler says instead.
+// RUN: not %kernc %s 2>&1 | FileCheck %s
+import std;
+struct Big { int64_t a = 0; int64_t b = 0; };
+int32_t f(int32_t x) { return x; }
+int32_t main() {
+    std::atomic<int32_t> x{1};
+    // CHECK: [[@LINE+1]]:9: error: cannot pass a value of type 'int32_t' to a parameter of type 'std::atomic<int32_t>'
+    x = 2;
+    // CHECK: [[@LINE+1]]:7: error: operator '+=' cannot be applied to 'std::atomic<int32_t>' and 'int32_t'
+    x += 1;
+    // CHECK: [[@LINE+1]]:17: error: cannot initialize a variable of type 'int32_t' with a value of type 'std::atomic<int32_t>'
+    int32_t y = x;
+    // CHECK: [[@LINE+1]]:33: error: cannot copy an object of type 'std::atomic<int32_t>' because its copy constructor is deleted
+    std::atomic<int32_t> copy = x;
+    // CHECK: [[@LINE+1]]:5: error: the constraint of 'load' is not satisfied: 'std::memory_order_::release' does not satisfy 'order_for_reading_'
+    x.load(std::memory_order_release);
+    // CHECK: [[@LINE+1]]:5: error: the constraint of 'store' is not satisfied: 'std::memory_order_::acquire' does not satisfy 'order_for_writing_'
+    x.store(1, std::memory_order_acquire);
+    int32_t e = 0;
+    // CHECK: [[@LINE+1]]:5: error: the constraint of 'compare_exchange_strong' is not satisfied
+    x.compare_exchange_strong(e, 1, std::memory_order_seq_cst, std::memory_order_release);
+    // CHECK: [[@LINE+1]]:5: error: 'atomic<Big>' cannot be used: the constraint of 'atomic' is not satisfied
+    std::atomic<Big> big{};
+    std::atomic<bool> b{};
+    // CHECK: [[@LINE+1]]:5: error: the constraint of 'fetch_or' is not satisfied
+    b.fetch_or(true);
+    // CHECK: [[@LINE+1]]:5: error: the constraint of 'atomic_thread_fence' is not satisfied
+    std::atomic_thread_fence(std::memory_order_relaxed);
+    std::mutex m;
+    // CHECK: [[@LINE+1]]:20: error: cannot copy an object of type 'std::mutex'
+    std::mutex n = m;
+    // CHECK: [[@LINE+1]]:5: warning: this object of type 'std::lock_guard<std::mutex>' is thrown away
+    std::lock_guard{m};
+    // CHECK: [[@LINE+1]]:17: error: no constructor of 'thread' accepts these arguments
+    std::thread t{f, 1};
+    int32_t order = 1;
+    // CHECK: [[@LINE+1]]:31: error: the order of '__builtin_atomic_load' has to be a constant
+    __builtin_atomic_load(&e, order);
+    // CHECK: [[@LINE+1]]:31: error: '__builtin_atomic_load' cannot have this order
+    __builtin_atomic_load(&e, 2);
+    double real = 0.0;
+    // CHECK: [[@LINE+1]]:27: error: the first argument of '__builtin_atomic_load' has to be a pointer to an integer, a bool, a char, an enum or a pointer, not a 'double*'
+    __builtin_atomic_load(&real, 0);
+    return y;
+}

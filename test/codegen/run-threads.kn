@@ -1,0 +1,122 @@
+// std::thread, std::mutex, std::condition_variable (spec §11.1).
+// RUN: %kernc %s -o %t
+// RUN: %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2
+// RUN: %t2 | FileCheck %s --match-full-lines
+// CHECK:      400000 400000
+// CHECK-NEXT: 1000 499500
+// CHECK-NEXT: published 1000
+// CHECK-NEXT: waited 3
+// CHECK-NEXT: moved 7 false true
+// CHECK-NEXT: locks true false true true
+import std;
+
+constinit std::mutex global_lock;
+constinit int64_t total = 0;
+
+/// Numbers from one thread to another, a few at a time.
+class Queue {
+    std::mutex lock_;
+    std::condition_variable changed_;
+    std::deque<int32_t> items_;
+
+  public:
+    void put(int32_t v) {
+        std::unique_lock lock{lock_};
+        changed_.wait(lock, [this] { return items_.size() < 4; });
+        items_.push_back(v);
+        changed_.notify_all();
+    }
+    int32_t take() {
+        std::unique_lock lock{lock_};
+        while (items_.empty())
+            changed_.wait(lock);
+        int32_t v = items_.front();
+        items_.pop_front();
+        changed_.notify_all();
+        return v;
+    }
+};
+
+/// A stack without a lock: what is pushed is written before the pointer to
+/// it is seen.
+struct Node { int32_t value; Node* next; };
+
+int32_t main() {
+    {
+        std::atomic<int64_t> counter{0};
+        {
+            std::vector<std::thread> threads;
+            for (int32_t t = 0; t < 4; t += 1)
+                threads.push_back(std::thread{[&counter] {
+                    for (int32_t i = 0; i < 100000; i += 1) {
+                        counter.fetch_add(1, std::memory_order_relaxed);
+                        std::lock_guard hold{global_lock};
+                        total += 1;
+                    }
+                }});
+        } // waits for them
+        std::println("{} {}", counter.load(), total);
+    }
+    {
+        Queue q;
+        std::thread producer{[&q] {
+            for (int32_t i = 0; i < 1000; i += 1)
+                q.put(i);
+        }};
+        int32_t n = 0;
+        int64_t sum = 0;
+        while (n < 1000) {
+            sum += int64_t(q.take());
+            n += 1;
+        }
+        std::println("{} {}", n, sum);
+    }
+    {
+        std::vector<Node> nodes = std::vector<Node>(1000, Node{0, nullptr});
+        std::atomic<Node*> head{nullptr};
+        std::thread writer{[&] {
+            for (size_t i = 0; i < nodes.size(); i += 1) {
+                Node* n = &nodes[i];
+                n->value = 1;
+                n->next = head.load(std::memory_order_relaxed);
+                while (!head.compare_exchange_weak(n->next, n, std::memory_order_release))
+                    ;
+            }
+        }};
+        int32_t seen = 0;
+        while (seen < 1000) {
+            seen = 0;
+            for (Node* n = head.load(std::memory_order_acquire); n != nullptr; n = n->next)
+                seen += n->value;
+        }
+        std::println("published {}", seen);
+    }
+    {
+        std::atomic<int32_t> done{0};
+        std::thread a{[&done] { done.fetch_add(1); }};
+        a = std::thread{[&done] { done.fetch_add(2); }};
+        a.join();
+        std::println("waited {}", done.load());
+    }
+    {
+        std::unique_ptr<int32_t> p = std::make_unique<int32_t>(7);
+        std::atomic<int32_t> got{0};
+        std::thread a{[p = std::move(p), &got] { got.store(*p); }};
+        std::thread b = std::move(a);
+        bool first = a.joinable();
+        b.join();
+        std::println("moved {} {} {}", got.load(), first, std::thread::hardware_concurrency() > uint32_t(0));
+    }
+    {
+        std::mutex m;
+        std::unique_lock lock{m};
+        bool other = true;
+        std::thread{[&] { other = m.try_lock(); }}.join();
+        lock.unlock();
+        bool free = m.try_lock();
+        std::unique_lock again{m, std::adopt_lock};
+        std::println("locks {} {} {} {}", !lock.owns_lock(), other, free, again.owns_lock());
+    }
+    return 0;
+}

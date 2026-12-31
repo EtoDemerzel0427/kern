@@ -1,0 +1,150 @@
+// <atomic>: std::atomic<T>, a value that threads read and write without a
+// lock (spec §11.1). The interface of C++, except where C++ hides what
+// happens or lets a mistake through:
+//
+//  - There is no "x = 1", "x += 1" or "y = x": each access is a call,
+//    load, store, fetch_add..., so that it can be seen.
+//  - The memory order is part of the call's type: load(memory_order_release),
+//    undefined in C++, does not compile. There is no consume.
+//  - T is an integer, a bool, a char, an enum or a pointer, so that no
+//    atomic is ever made with a lock.
+
+/// MemoryOrder in the compiler.
+export enum class memory_order_ { relaxed, acquire, release, acq_rel, seq_cst };
+
+/// A memory order as the argument of a function: one type for each.
+export template <memory_order_ O>
+struct memory_order_is_ {};
+
+export constexpr memory_order_is_<memory_order_::relaxed> memory_order_relaxed{};
+export constexpr memory_order_is_<memory_order_::acquire> memory_order_acquire{};
+export constexpr memory_order_is_<memory_order_::release> memory_order_release{};
+export constexpr memory_order_is_<memory_order_::acq_rel> memory_order_acq_rel{};
+export constexpr memory_order_is_<memory_order_::seq_cst> memory_order_seq_cst{};
+
+/// The orders of what only reads, and of what only writes: a read has
+/// nothing to release, a write nothing to acquire.
+template <memory_order_ O>
+concept order_for_reading_ =
+    O != memory_order_::release && O != memory_order_::acq_rel;
+template <memory_order_ O>
+concept order_for_writing_ =
+    O != memory_order_::acquire && O != memory_order_::acq_rel;
+
+constexpr int32_t order_number_(memory_order_ o) { return __builtin_to_underlying(o); }
+
+/// The order of a compare_exchange that finds another value, and so only
+/// reads, if it is not given.
+constexpr memory_order_ order_of_failure_(memory_order_ success) {
+    return success == memory_order_::acq_rel   ? memory_order_::acquire
+           : success == memory_order_::release ? memory_order_::relaxed
+                                               : success;
+}
+
+template <typename T>
+concept atomic_value_ = integral<T> || std::same_as<T, bool> || std::same_as<T, char> ||
+                        std::is_enum_v<T> || is_pointer_v<T>;
+
+export template <typename T>
+    requires atomic_value_<T>
+class atomic {
+    T value_;
+
+  public:
+    using value_type = T;
+    static constexpr bool is_always_lock_free = true;
+
+    constexpr atomic() : value_{} {}
+    constexpr atomic(T value) : value_{value} {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    template <memory_order_ O = memory_order_::seq_cst>
+        requires order_for_reading_<O>
+    constexpr T load(memory_order_is_<O> order = memory_order_is_<O>{}) const {
+        return __builtin_atomic_load(&value_, order_number_(O));
+    }
+    template <memory_order_ O = memory_order_::seq_cst>
+        requires order_for_writing_<O>
+    constexpr void store(T value, memory_order_is_<O> order = memory_order_is_<O>{}) {
+        __builtin_atomic_store(&value_, value, order_number_(O));
+    }
+    /// Stores value; what was there before.
+    template <memory_order_ O = memory_order_::seq_cst>
+    constexpr T exchange(T value, memory_order_is_<O> order = memory_order_is_<O>{}) {
+        return __builtin_atomic_exchange(&value_, value, order_number_(O));
+    }
+
+    /// Stores desired if the value is expected, and says whether it did; if
+    /// not, expected is then what the value was. The weak one may also fail
+    /// for no reason, which costs nothing in a loop that tries again, and
+    /// is faster on some machines.
+    template <memory_order_ S = memory_order_::seq_cst,
+              memory_order_ F = order_of_failure_(S)>
+        requires order_for_reading_<F>
+    constexpr bool compare_exchange_weak(T& expected, T desired,
+                                         memory_order_is_<S> success = memory_order_is_<S>{},
+                                         memory_order_is_<F> failure = memory_order_is_<F>{}) {
+        // Another thread may use expected once this has worked, so it is
+        // not written then.
+        T seen = expected;
+        if (__builtin_atomic_compare_exchange(&value_, &seen, desired, true,
+                                              order_number_(S), order_number_(F)))
+            return true;
+        expected = seen;
+        return false;
+    }
+    template <memory_order_ S = memory_order_::seq_cst,
+              memory_order_ F = order_of_failure_(S)>
+        requires order_for_reading_<F>
+    constexpr bool compare_exchange_strong(T& expected, T desired,
+                                           memory_order_is_<S> success = memory_order_is_<S>{},
+                                           memory_order_is_<F> failure = memory_order_is_<F>{}) {
+        T seen = expected;
+        if (__builtin_atomic_compare_exchange(&value_, &seen, desired, false,
+                                              order_number_(S), order_number_(F)))
+            return true;
+        expected = seen;
+        return false;
+    }
+
+    /// Changes the value in one step; what it was before. A sum that does
+    /// not fit wraps around.
+    template <memory_order_ O = memory_order_::seq_cst>
+    constexpr T fetch_add(T n, memory_order_is_<O> order = memory_order_is_<O>{})
+        requires integral<T>
+    {
+        return __builtin_atomic_fetch_add(&value_, n, order_number_(O));
+    }
+    template <memory_order_ O = memory_order_::seq_cst>
+    constexpr T fetch_sub(T n, memory_order_is_<O> order = memory_order_is_<O>{})
+        requires integral<T>
+    {
+        return __builtin_atomic_fetch_sub(&value_, n, order_number_(O));
+    }
+    template <memory_order_ O = memory_order_::seq_cst>
+    constexpr T fetch_and(T n, memory_order_is_<O> order = memory_order_is_<O>{})
+        requires integral<T>
+    {
+        return __builtin_atomic_fetch_and(&value_, n, order_number_(O));
+    }
+    template <memory_order_ O = memory_order_::seq_cst>
+    constexpr T fetch_or(T n, memory_order_is_<O> order = memory_order_is_<O>{})
+        requires integral<T>
+    {
+        return __builtin_atomic_fetch_or(&value_, n, order_number_(O));
+    }
+    template <memory_order_ O = memory_order_::seq_cst>
+    constexpr T fetch_xor(T n, memory_order_is_<O> order = memory_order_is_<O>{})
+        requires integral<T>
+    {
+        return __builtin_atomic_fetch_xor(&value_, n, order_number_(O));
+    }
+};
+
+/// Orders the accesses before it and after it, for relaxed atomics.
+export template <memory_order_ O>
+    requires (O != memory_order_::relaxed)
+constexpr void atomic_thread_fence(memory_order_is_<O> order) {
+    __builtin_atomic_fence(order_number_(O));
+}

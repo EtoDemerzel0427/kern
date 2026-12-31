@@ -21,10 +21,6 @@
 extern "C" int32_t isatty(int32_t fd);
 using exit_fn_ = void();
 export extern "C" int32_t atexit(exit_fn_* f);
-// pthread_mutex_t is 64 bytes on Darwin, 40 on glibc; 64 hold either.
-extern "C" int32_t pthread_mutex_init(uint64_t* mutex, const uint8_t* attr);
-extern "C" int32_t pthread_mutex_lock(uint64_t* mutex);
-extern "C" int32_t pthread_mutex_unlock(uint64_t* mutex);
 
 /// All of text to fd. A failed write ends it, as in C's stdio: the rest
 /// is lost.
@@ -41,7 +37,7 @@ void write_all_(int32_t fd, const char* text, size_t size) {
 
 /// Standard output's buffer. Made the first time it is used.
 class stdout_stream_ {
-    array<uint64_t, 8> mutex_{};
+    mutex mutex_;
     array<char, 4096> buffer_{};
     size_t used_ = 0;
     /// Each call is written at once: to a terminal, and after the exit.
@@ -54,7 +50,6 @@ class stdout_stream_ {
 
   public:
     stdout_stream_() {
-        pthread_mutex_init(mutex_.data(), nullptr);
         direct_ = isatty(1) != 0;
         stdout_stream_made_ = this;
         atexit([]() { stdout_stream_made_->finish(); });
@@ -62,7 +57,7 @@ class stdout_stream_ {
 
     /// The whole text of one call.
     void put(const char* text, size_t size) {
-        pthread_mutex_lock(mutex_.data());
+        mutex_.lock();
         if (direct_) {
             write_all_(1, text, size);
         } else {
@@ -78,21 +73,21 @@ class stdout_stream_ {
                 used_ += size;
             }
         }
-        pthread_mutex_unlock(mutex_.data());
+        mutex_.unlock();
     }
 
     void flush() {
-        pthread_mutex_lock(mutex_.data());
+        mutex_.lock();
         write_buffer();
-        pthread_mutex_unlock(mutex_.data());
+        mutex_.unlock();
     }
 
     /// At the exit: what is kept goes out, and from now on each call.
     void finish() {
-        pthread_mutex_lock(mutex_.data());
+        mutex_.lock();
         write_buffer();
         direct_ = true;
-        pthread_mutex_unlock(mutex_.data());
+        mutex_.unlock();
     }
 };
 

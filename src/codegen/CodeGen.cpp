@@ -220,6 +220,7 @@ private:
   llvm::Value *emitInst(const kir::Function &F, const kir::Inst &I);
 
   /// AddrInst is the KIR instruction that computed the address.
+  llvm::Value *emitAtomic(const kir::Inst &I, QualType T);
   llvm::Value *emitLoad(llvm::Value *Addr, QualType T, uint32_t AddrInst);
   void emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
                  uint32_t AddrInst);
@@ -456,6 +457,67 @@ void CodeGen::emitStore(llvm::Value *V, llvm::Value *Addr, QualType T,
   llvm::StoreInst *Store = B.CreateStore(V, Addr);
   if (llvm::MDNode *Tag = accessTag(T, AddrInst))
     Store->setMetadata(llvm::LLVMContext::MD_tbaa, Tag);
+}
+
+static llvm::AtomicOrdering orderingOf(MemoryOrder O) {
+  switch (O) {
+  case MemoryOrder::Relaxed:
+    return llvm::AtomicOrdering::Monotonic;
+  case MemoryOrder::Acquire:
+    return llvm::AtomicOrdering::Acquire;
+  case MemoryOrder::Release:
+    return llvm::AtomicOrdering::Release;
+  case MemoryOrder::AcqRel:
+    return llvm::AtomicOrdering::AcquireRelease;
+  case MemoryOrder::SeqCst:
+    return llvm::AtomicOrdering::SequentiallyConsistent;
+  }
+  llvm_unreachable("unknown order");
+}
+
+llvm::Value *CodeGen::emitAtomic(const kir::Inst &I, QualType T) {
+  using kir::AtomicUpdate;
+  llvm::AtomicOrdering Order = orderingOf(kir::orderOf(I.Flags));
+  if (I.Opcode == kir::Op::AtomicFence) {
+    B.CreateFence(Order);
+    return nullptr;
+  }
+  llvm::Type *Ty = memoryType(T);
+  llvm::Align Align = M->getDataLayout().getABITypeAlign(Ty);
+  bool IsBool = T && T->isBool();
+  auto Stored = [&](uint32_t Id) {
+    return IsBool ? B.CreateZExt(Values[Id], B.getInt8Ty()) : Values[Id];
+  };
+  auto Loaded = [&](llvm::Value *V) {
+    return IsBool ? B.CreateTrunc(V, B.getInt1Ty()) : V;
+  };
+  switch (I.Opcode) {
+  case kir::Op::AtomicLoad: {
+    llvm::LoadInst *V = B.CreateAlignedLoad(Ty, Values[I.A], Align);
+    V->setAtomic(Order);
+    return Loaded(V);
+  }
+  case kir::Op::AtomicStore:
+    B.CreateAlignedStore(Stored(I.A), Values[I.B], Align)->setAtomic(Order);
+    return nullptr;
+  case kir::Op::AtomicUpdate: {
+    static const llvm::AtomicRMWInst::BinOp Ops[] = {
+        llvm::AtomicRMWInst::Xchg, llvm::AtomicRMWInst::Add,
+        llvm::AtomicRMWInst::Sub,  llvm::AtomicRMWInst::And,
+        llvm::AtomicRMWInst::Or,   llvm::AtomicRMWInst::Xor};
+    return Loaded(B.CreateAtomicRMW(Ops[unsigned(kir::updateOf(I.Flags))],
+                                    Values[I.B], Stored(I.A), Align, Order));
+  }
+  default: {
+    llvm::Value *Expected = B.CreateLoad(Ty, Values[I.B]);
+    llvm::AtomicCmpXchgInst *X = B.CreateAtomicCmpXchg(
+        Values[I.A], Expected, Stored(I.C), Align, Order,
+        orderingOf(kir::failureOrderOf(I.Flags)));
+    X->setWeak(I.Flags & kir::AtomicWeak);
+    B.CreateStore(B.CreateExtractValue(X, 0), Values[I.B]);
+    return B.CreateExtractValue(X, 1);
+  }
+  }
 }
 
 llvm::MDNode *CodeGen::byteNode() {
@@ -1427,6 +1489,12 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
       return llvm::ConstantPointerNull::get(B.getPtrTy());
     return getFunction(F.getCallee(I.A));
 
+  case Op::AtomicLoad:
+  case Op::AtomicStore:
+  case Op::AtomicUpdate:
+  case Op::AtomicCompareExchange:
+  case Op::AtomicFence:
+    return emitAtomic(I, T);
   case Op::Load:
     return emitLoad(A, T, I.A);
   case Op::Store:

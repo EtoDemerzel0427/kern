@@ -24,7 +24,7 @@
 - 语言：`consteval` 函数。
 - 库：`std::to_chars`，整数和浮点数转成字符串，`format` 要用。
 
-不在这个里程碑里的：`from_chars`、`deque`、`list`、ranges 的 views（2026-12-30 做了，模块 `std.views`，spec §4.5）、`chrono`、线程和原子操作、随机数（2026-12-30 做了）、数学函数（2026-12-30 做了，spec §4.2）。
+不在这个里程碑里的：`from_chars`、`deque`、`list`、ranges 的 views（2026-12-30 做了，模块 `std.views`，spec §4.5）、`chrono`、线程和原子操作（2026-12-31 做了，spec §11.1）、随机数（2026-12-30 做了）、数学函数（2026-12-30 做了，spec §4.2）。
 
 ## 已经定下的设计
 
@@ -218,7 +218,8 @@ Kern 原来定了不提供 `consteval` 函数（spec §10）。现在加上，�
 
 - `std::tie`、`std::forward_as_tuple`：审标准库时加上了（2026-12-26，`docs/audit/lib.utility.md`）。
 - 树形的有序容器：频繁插入又要按顺序遍历的程序，`flat_map` 和 `unordered_map` 都不合适。
-- 范围里排除的那些：`list`、`chrono`、线程和原子操作。
+- 范围里排除的那些：`list`、`chrono`。
+- 线程和原子操作里还没有的：和时间有关的（`sleep_for`、`wait_for`，要先有 `chrono`）、`std::atomic` 的 `wait`、`atomic_ref`、`this_thread::get_id`、`shared_ptr`。
 
 下一步是 `docs/refactor-plan.md` 的 B 部分，然后审计。
 

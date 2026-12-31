@@ -33,6 +33,16 @@ const char *kir::getName(Op O) {
   case Op::End:         return "end";
   case Op::Load:        return "load";
   case Op::Store:       return "store";
+  case Op::AtomicLoad:
+    return "atomic.load";
+  case Op::AtomicStore:
+    return "atomic.store";
+  case Op::AtomicUpdate:
+    return "atomic.update";
+  case Op::AtomicCompareExchange:
+    return "atomic.cmpxchg";
+  case Op::AtomicFence:
+    return "atomic.fence";
   case Op::Zero:        return "zero";
   case Op::Copy:        return "copy";
   case Op::BitCast:     return "bit_cast";
@@ -390,6 +400,34 @@ void Builder::store(Value V, Value Addr, QualType T) {
   append({Op::Store, 0, internType(T), V.Id, Addr.Id, 0});
 }
 
+Value Builder::atomicLoad(Value Addr, QualType T, MemoryOrder O) {
+  return append({Op::AtomicLoad, atomicFlags(O), internType(T), Addr.Id});
+}
+
+void Builder::atomicStore(Value V, Value Addr, QualType T, MemoryOrder O) {
+  append({Op::AtomicStore, atomicFlags(O), internType(T), V.Id, Addr.Id});
+}
+
+Value Builder::atomicUpdate(AtomicUpdate How, Value V, Value Addr, QualType T,
+                            MemoryOrder O) {
+  return append({Op::AtomicUpdate, atomicFlags(O, unsigned(How)),
+                 internType(T), V.Id, Addr.Id});
+}
+
+Value Builder::atomicCompareExchange(Value Addr, Value Expected, Value V,
+                                     QualType T, bool Weak,
+                                     MemoryOrder Success,
+                                     MemoryOrder Failure) {
+  uint8_t Flags =
+      atomicFlags(Success, unsigned(Failure)) | (Weak ? AtomicWeak : 0);
+  return append({Op::AtomicCompareExchange, Flags, internType(T), Addr.Id,
+                 Expected.Id, V.Id});
+}
+
+void Builder::atomicFence(MemoryOrder O) {
+  append({Op::AtomicFence, atomicFlags(O)});
+}
+
 void Builder::zero(Value Addr, QualType T) {
   append({Op::Zero, 0, internType(T), Addr.Id, 0, 0});
 }
@@ -643,6 +681,8 @@ void Function::print(llvm::raw_ostream &OS) const {
       const Inst &I = Insts[Id];
       OS << "  ";
       bool HasValue = !isTerminator(I.Opcode) && I.Opcode != Op::Store &&
+                      I.Opcode != Op::AtomicStore &&
+                      I.Opcode != Op::AtomicFence &&
                       I.Opcode != Op::Zero && I.Opcode != Op::Copy &&
                       I.Opcode != Op::BitCast &&
                       I.Opcode != Op::Deallocate && I.Opcode != Op::End &&
@@ -734,6 +774,29 @@ void Function::print(llvm::raw_ostream &OS) const {
         if (I.Flags & SlotResult)
           OS << " result";
         break;
+      case Op::AtomicLoad:
+      case Op::AtomicStore:
+      case Op::AtomicUpdate:
+      case Op::AtomicCompareExchange:
+      case Op::AtomicFence: {
+        static const char *const Orders[] = {"relaxed", "acquire", "release",
+                                             "acq_rel", "seq_cst"};
+        static const char *const Updates[] = {"xchg", "add", "sub",
+                                              "and",  "or",  "xor"};
+        if (I.Opcode == Op::AtomicUpdate)
+          OS << ' ' << Updates[unsigned(updateOf(I.Flags))];
+        if (I.Opcode == Op::AtomicCompareExchange && I.Flags & AtomicWeak)
+          OS << " weak";
+        if (I.Opcode != Op::AtomicFence)
+          OS << ' ' << TypeName(I.Ty);
+        for (uint32_t Id : {I.A, I.B, I.C})
+          if (Id != 0)
+            OS << (Id == I.A ? " %" : ", %") << Id;
+        OS << ' ' << Orders[unsigned(orderOf(I.Flags))];
+        if (I.Opcode == Op::AtomicCompareExchange)
+          OS << ' ' << Orders[unsigned(failureOrderOf(I.Flags))];
+        break;
+      }
       case Op::Load:
       case Op::Zero:
       case Op::Alive:
