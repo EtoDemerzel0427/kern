@@ -1569,10 +1569,12 @@ bool Sema::resolveMember(MemberExpr *E, const RecordDecl *R,
     return false;
   // The storage of std::array: naming it gives only the first element,
   // which is how the library itself gets at the elements.
-  if (F->isArray() && (!CurModule || CurModule->getNamespace() != "std")) {
+  if (F->isArray() && !maySeeElements(CurModule)) {
     error(E->getNameLoc(),
           "'" + E->getName() + "' is the storage of '" +
-              toString(R->getType()) + "'; use 'data()', '[]' or a range-for",
+              toString(R->getType()) +
+              (F->isLanes() ? "'; use '[]' and 'set', or 'to_array()'"
+                            : "'; use 'data()', '[]' or a range-for"),
           E->getRange());
     return false;
   }

@@ -1,0 +1,42 @@
+// vec and mask in the interface of a module: as members, constants, parameters
+// and results, in a class from a file that did not change.
+// RUN: rm -rf %t && mkdir -p %t/src/geo && split-file %s %t/files
+// RUN: cp %t/files/main.kn %t/src/main.kn && cp %t/files/geo.kn %t/src/geo/geo.kn
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s
+// RUN: echo "// changed" >> %t/src/main.kn
+// RUN: %plain_kernc %t/src --cache-dir %t/cache -v -o %t/a 2>&1 | FileCheck %s --check-prefix=SAME
+// RUN: %t/a | FileCheck %s
+// RUN: %plain_kernc -O2 %t/src --cache-dir %t/cache -o %t/a && %t/a | FileCheck %s
+// SAME: up to date  geo
+// CHECK:      2.5 7 7 3
+// CHECK-NEXT: 3 15
+// CHECK-NEXT: 6
+
+//--- geo.kn
+export import std.simd;
+import std;
+export using point = std::simd::vec<float, 4>;
+export struct box { point low; point high; int32_t id = 7; };
+export constexpr point origin = {0.0f, 1.0f, 2.0f, 3.0f};
+export constexpr std::simd::mask<float, 4> odd = origin.less(point(1.5f));
+export point middle(box b) { return (b.low + b.high) * 0.5f; }
+export box grow(box b, point by) { b.high += by; return b; }
+export template <size_t N> std::simd::vec<double, N> twice(std::simd::vec<double, N> v) { return v + v; }
+export std::simd::vec<int32_t, 16> wide(std::simd::vec<int32_t, 16> v, int32_t k) { return v * k; }
+
+//--- main.kn
+import std;
+import geo;
+int32_t main() {
+    std::vector<geo::point> ps;
+    for (int32_t i = 0; i < 5; ++i) { ps.push_back(geo::point(float(i)) + geo::origin); }
+    geo::box b = geo::grow(geo::box{geo::origin, ps[2]}, ps[3]);
+    geo::point m = geo::middle(b);
+    auto w = geo::wide(std::simd::vec<int32_t, 16>(3), 5);
+    std::println("{} {} {} {}", m[0], m[3], b.id, geo::odd.bits());
+    std::println("{} {}", geo::twice(std::simd::vec<double, 2>(1.5))[1], w[15]);
+    std::optional<geo::point> o = ps[1];
+    auto f = [o](geo::point p) { return *o + p; };
+    std::println("{}", f(m)[1]);
+    return 0;
+}

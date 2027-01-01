@@ -1,0 +1,202 @@
+// std::simd: functions of vec. The forms for one number, std::min and the
+// like, give the same answers.
+
+import std;
+
+/// a where m says yes, b elsewhere.
+export template <lane T, size_t N>
+constexpr vec<T, N> select(mask<T, N> m, vec<T, N> a, vec<T, N> b) {
+    __builtin_lanes(lane_op::select, N, &a.lanes_, &m.lanes_, &a.lanes_, &b.lanes_);
+    return a;
+}
+
+//===--- One number from each lane, or two -----------------------------===//
+
+/// The smaller one, as std::min picks it: a if the two are equal or one is
+/// a NaN.
+export template <lane T, size_t N>
+constexpr vec<T, N> min(vec<T, N> a, vec<T, N> b) { return select(b.less(a), b, a); }
+export template <lane T, size_t N>
+constexpr vec<T, N> max(vec<T, N> a, vec<T, N> b) { return select(a.less(b), b, a); }
+
+/// Each lane kept from low to high; low is not above high.
+export template <lane T, size_t N>
+constexpr vec<T, N> clamp(vec<T, N> x, vec<T, N> low, vec<T, N> high) {
+    return min(max(x, low), high);
+}
+export template <lane T, size_t N>
+constexpr vec<T, N> clamp(vec<T, N> x, T low, T high) {
+    return clamp(x, vec<T, N>(low), vec<T, N>(high));
+}
+
+/// x without its sign. The lowest integer gives itself, as in std::abs.
+export template <lane T, size_t N>
+    requires std::signed_integral<T> || std::floating_point<T>
+constexpr vec<T, N> abs(vec<T, N> x) {
+    if constexpr (std::floating_point<T>) {
+        __builtin_lanes(lane_op::fabs, N, &x.lanes_, &x.lanes_);
+        return x;
+    } else {
+        return select(x.less(vec<T, N>{}), -x, x);
+    }
+}
+
+export template <std::floating_point T, size_t N>
+constexpr vec<T, N> sqrt(vec<T, N> x) {
+    __builtin_lanes(lane_op::sqrt, N, &x.lanes_, &x.lanes_);
+    return x;
+}
+export template <std::floating_point T, size_t N>
+constexpr vec<T, N> floor(vec<T, N> x) {
+    __builtin_lanes(lane_op::floor, N, &x.lanes_, &x.lanes_);
+    return x;
+}
+export template <std::floating_point T, size_t N>
+constexpr vec<T, N> ceil(vec<T, N> x) {
+    __builtin_lanes(lane_op::ceil, N, &x.lanes_, &x.lanes_);
+    return x;
+}
+export template <std::floating_point T, size_t N>
+constexpr vec<T, N> trunc(vec<T, N> x) {
+    __builtin_lanes(lane_op::trunc, N, &x.lanes_, &x.lanes_);
+    return x;
+}
+/// A half goes away from zero, as in std::round.
+export template <std::floating_point T, size_t N>
+constexpr vec<T, N> round(vec<T, N> x) {
+    __builtin_lanes(lane_op::round, N, &x.lanes_, &x.lanes_);
+    return x;
+}
+
+/// The high half of each product, taken at twice the width.
+export template <std::integral T, size_t N>
+    requires (sizeof(T) <= 4)
+constexpr vec<T, N> mul_high(vec<T, N> a, vec<T, N> b) {
+    __builtin_lanes(lane_op::mul_high, N, &a.lanes_, &a.lanes_, &b.lanes_);
+    return a;
+}
+
+/// Lane i of sums plus a[4i] * b[4i] + ... + a[4i + 3] * b[4i + 3], exact
+/// but for the wrap of the sum. One instruction on a processor that has
+/// it: every arm64 Mac; x86-64 with -mcpu=alderlake, znver4 and later.
+export template <size_t N, typename A, typename B, size_t M>
+    requires (M == 4 * N) && (std::same_as<A, int8_t> || std::same_as<A, uint8_t>) &&
+             (std::same_as<B, int8_t> || std::same_as<B, uint8_t>)
+constexpr vec<int32_t, N> dot_add(vec<int32_t, N> sums, vec<A, M> a, vec<B, M> b) {
+    __builtin_lanes(lane_op::dot_add, N, &sums.lanes_, &a.lanes_, &b.lanes_);
+    return sums;
+}
+
+//===--- Another order -------------------------------------------------===//
+
+/// The lanes of v that Is name: permute<3, 2, 1, 0>(v) is v backwards.
+/// There are as many in the result as there are numbers in Is.
+export template <size_t... Is, lane T, size_t N>
+constexpr vec<T, sizeof...(Is)> permute(vec<T, N> v) {
+    static_assert(((Is < N) && ...), "a lane that the operand does not have");
+    vec<T, sizeof...(Is)> r;
+    __builtin_lanes(lane_op::permute, sizeof...(Is), &r.lanes_, &v.lanes_, N, Is...);
+    return r;
+}
+
+/// The first half of the lanes, and the second.
+export template <lane T, size_t N>
+constexpr vec<T, N / 2> low(vec<T, N> v) {
+    vec<T, N / 2> r;
+    __builtin_lanes(lane_op::copy, N / 2, &r.lanes_, &v.lanes_);
+    return r;
+}
+export template <lane T, size_t N>
+constexpr vec<T, N / 2> high(vec<T, N> v) {
+    vec<T, N / 2> r;
+    __builtin_lanes(lane_op::copy, N / 2, &r.lanes_, &v.lanes_ + N / 2);
+    return r;
+}
+/// The lanes of a, then those of b.
+export template <lane T, size_t N>
+constexpr vec<T, 2 * N> concat(vec<T, N> a, vec<T, N> b) {
+    vec<T, 2 * N> r;
+    __builtin_lanes(lane_op::copy, N, &r.lanes_, &a.lanes_);
+    __builtin_lanes(lane_op::copy, N, &r.lanes_ + N, &b.lanes_);
+    return r;
+}
+
+template <lane T, size_t N, size_t... Is>
+constexpr vec<T, 2 * N> interleave_as(vec<T, 2 * N> both, std::index_sequence<Is...>) {
+    return permute<(Is / 2 + (Is % 2) * N)...>(both);
+}
+/// a[0], b[0], a[1], b[1] and so on.
+export template <lane T, size_t N>
+constexpr vec<T, 2 * N> interleave(vec<T, N> a, vec<T, N> b) {
+    return interleave_as<T, N>(concat(a, b), std::make_index_sequence<2 * N>{});
+}
+
+//===--- Another type --------------------------------------------------===//
+
+/// U(x) for each lane: an integer that does not fit loses its high bits, a
+/// floating-point number that does not fit gives the nearest integer.
+export template <lane U, lane T, size_t N>
+constexpr vec<U, N> convert(vec<T, N> v) {
+    vec<U, N> r;
+    __builtin_lanes(lane_op::convert, N, &r.lanes_, &v.lanes_);
+    return r;
+}
+
+/// As convert, but an integer that does not fit gives the lowest or the
+/// highest U.
+export template <std::integral U, std::integral T, size_t N>
+constexpr vec<U, N> convert_saturating(vec<T, N> v) {
+    using to = std::numeric_limits<U>;
+    using from = std::numeric_limits<T>;
+    // Where U ends before T does, the end as a T.
+    if constexpr (sizeof(U) < sizeof(T) ||
+                  (sizeof(U) == sizeof(T) && std::signed_integral<U>)) {
+        v = min(v, vec<T, N>(uint64_t(to::max()) < uint64_t(from::max()) ? T(to::max())
+                                                                        : from::max()));
+    }
+    if constexpr (std::signed_integral<T>) {
+        if constexpr (!std::signed_integral<U>) {
+            v = max(v, vec<T, N>{});
+        } else if constexpr (sizeof(U) < sizeof(T)) {
+            v = max(v, vec<T, N>(T(to::min())));
+        }
+    }
+    return convert<U>(v);
+}
+
+//===--- One number from all lanes -------------------------------------===//
+
+/// The sum. That of integers wraps. Floating-point numbers are added half
+/// to half, so 4 of them as (a + c) + (b + d): the same on every machine.
+export template <lane T, size_t N>
+constexpr T reduce_add(vec<T, N> v) {
+    if constexpr (std::integral<T>) {
+        return __builtin_lanes(lane_op::sum, N, &v.lanes_);
+    } else if constexpr (N == 2) {
+        return v[0] + v[1];
+    } else {
+        return reduce_add(low(v) + high(v));
+    }
+}
+/// The smallest lane. With a NaN among floating-point numbers, which one
+/// it is depends on where the NaN is, as with std::min.
+export template <lane T, size_t N>
+constexpr T reduce_min(vec<T, N> v) {
+    if constexpr (std::integral<T>) {
+        return __builtin_lanes(lane_op::min, N, &v.lanes_);
+    } else if constexpr (N == 2) {
+        return v[1] < v[0] ? v[1] : v[0];
+    } else {
+        return reduce_min(min(low(v), high(v)));
+    }
+}
+export template <lane T, size_t N>
+constexpr T reduce_max(vec<T, N> v) {
+    if constexpr (std::integral<T>) {
+        return __builtin_lanes(lane_op::max, N, &v.lanes_);
+    } else if constexpr (N == 2) {
+        return v[0] < v[1] ? v[1] : v[0];
+    } else {
+        return reduce_max(max(low(v), high(v)));
+    }
+}

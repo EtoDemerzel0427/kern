@@ -549,6 +549,10 @@ Value Lowerer::Impl::madeFlag(QualType T) {
 
 void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T,
                                     llvm::SMLoc FromList) {
+  if (T->isArray() && !isAggregate(getBaseElementType(T))) {
+    B.zero(Dest, T);
+    return;
+  }
   if (T->isArray()) {
     forEachElementOf(Dest, T, /*Reverse=*/false, [&](Value A) {
       emitDefaultInit(A, T->getElementType(), FromList);

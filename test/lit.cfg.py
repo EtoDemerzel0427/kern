@@ -69,6 +69,8 @@ config.environment["PATH"] = os.pathsep.join(
 # code for the machine it runs on.
 if platform.system() == "Darwin" and platform.machine() == "arm64":
     config.available_features.add("apple-arm64")
+if platform.machine() in ("x86_64", "AMD64"):
+    config.available_features.add("x86-64")
 
 # Tests of the debug information run lldb. The first lldb that starts a
 # program on a Mac may ask for a password (DevToolsSecurity -enable).

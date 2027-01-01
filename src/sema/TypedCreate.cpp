@@ -165,8 +165,10 @@ hir::Expr *TypedChecker::createValue(QualType T, llvm::ArrayRef<Expr *> Args,
     standalone(Args);
     return fail("another number of values");
   }
-  if (Args.empty())
-    return make<hir::Simple>(hir::Kind::Zero, T, E->getLoc());
+  if (Args.empty()) // "lanes_{}": each element as if made without a value
+    return make<hir::Simple>(T->isArray() ? hir::Kind::Default
+                                          : hir::Kind::Zero,
+                             T, E->getLoc());
   Operand O = settle(check(Args[0]), getRepresentation(T));
   if (!O)
     return nullptr;

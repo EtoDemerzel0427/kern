@@ -1,0 +1,7 @@
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+int32_t main() {
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: the SIMD types are in a module of their own; add 'import std.simd;' at the top of the file
+    std::simd::vec<float, 4> v;
+    return 0;
+}

@@ -215,6 +215,9 @@ std::string kern::notImported(llvm::StringRef Path) {
   if (Path == "std::views" || Path == "std::ranges::views")
     return "the views are in a module of their own; add 'import std.views;' "
            "at the top of the file and write 'std::views::filter'";
+  if (Path == "std::simd")
+    return "the SIMD types are in a module of their own; add "
+           "'import std.simd;' at the top of the file";
   if (Path == "std::ranges")
     return "there is no 'std::ranges': the algorithms that take a whole "
            "container are in 'std' itself, 'std::sort(v)'";

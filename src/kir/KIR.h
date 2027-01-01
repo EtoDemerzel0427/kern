@@ -254,6 +254,10 @@ enum class Op : uint8_t {
   Ne,
   /// Value A, of type B, converted to type Ty.
   Convert,
+  /// One operation on several numbers that lie next to each other: which
+  /// one is in Flags (LaneOp), the rest in Function::getLanes. Those that
+  /// give one number have its type Ty; for the others Ty is void.
+  Lanes,
   /// The value that came with the edge that was taken into this block.
   /// The B pairs (value, block) start at operand A.
   Phi,
@@ -448,6 +452,20 @@ struct Inst {
   uint32_t A = 0, B = 0, C = 0;
 };
 
+/// The operands of an Op::Lanes, as LaneOp describes them.
+struct LaneOperands {
+  LaneOp How;
+  unsigned Lanes;
+  /// Indices of types: of the numbers worked on, and of those written.
+  uint32_t From, To;
+  /// Addresses, and for Splat, Shl and Shr a number at the end.
+  llvm::ArrayRef<uint32_t> Values;
+  /// For Permute: how many numbers the operand has, then which one goes to
+  /// each place. For DotAdd: 1 if the second operand is signed; From is the
+  /// type of the first.
+  llvm::ArrayRef<uint32_t> Indices;
+};
+
 struct BlockData {
   const char *Name;
   std::vector<uint32_t> Insts;
@@ -577,6 +595,11 @@ public:
   /// the value and block of each edge into a phi.
   llvm::ArrayRef<uint32_t> getOperands(uint32_t First, uint32_t Count) const {
     return llvm::ArrayRef<uint32_t>(Operands).slice(First, Count);
+  }
+  LaneOperands getLanes(const Inst &I) const {
+    llvm::ArrayRef<uint32_t> All = getOperands(I.B, I.C);
+    return {LaneOp(I.Flags),  All[0], All[1], All[2], All.slice(3, I.A),
+            All.drop_front(3 + I.A)};
   }
   /// The blocks control can reach, each after the blocks that every path
   /// to it goes through. Blocks left over from code behind a return are
@@ -752,6 +775,11 @@ public:
   Value binary(Op O, Value L, Value R, QualType T);
   Value shift(Op O, Value L, Value R, QualType LT, QualType RT);
   Value convert(Value V, QualType From, QualType To);
+  /// From and To are the types of the numbers (LaneOperands); Result is
+  /// void unless the operation gives one number.
+  Value lanes(LaneOp How, unsigned Lanes, QualType From, QualType To,
+              llvm::ArrayRef<Value> Values, llvm::ArrayRef<uint32_t> Indices,
+              QualType Result);
   Value phi(QualType T, llvm::ArrayRef<std::pair<Value, Block>> Edges);
   /// How is CallDirect, CallVirtual or CallBaseVariant.
   Value call(const FunctionDecl *Callee, llvm::ArrayRef<Value> Args,

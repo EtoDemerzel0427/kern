@@ -1,0 +1,31 @@
+// REQUIRES: x86-64
+// RUN: %plain_kernc -O2 --emit-llvm %s -o - | FileCheck %s
+// RUN: %plain_kernc -O2 -mcpu=alderlake --emit-llvm %s -o - | FileCheck %s --check-prefix=VNNI
+// RUN: %plain_kernc -O2 -mcpu=znver4 --emit-llvm %s -o - | FileCheck %s --check-prefix=EVEX
+//
+// As ir-simd-apple.kn, for x86-64. Its first processors have no dot product;
+// alderlake has vpdpbusd on up to 32 bytes, znver4 on 64.
+import std;
+import std.simd;
+using std::simd::vec;
+
+// CHECK-LABEL: define {{.*}}<4 x float> @_K6scaled{{.*}}(<4 x float> {{.*}}, <4 x float> {{.*}}, float
+// CHECK: fmul <4 x float>
+// CHECK-NEXT: fadd <4 x float>
+// CHECK-NEXT: ret <4 x float>
+export vec<float, 4> scaled(vec<float, 4> x, vec<float, 4> y, float k) { return x + y * k; }
+
+// CHECK-LABEL: define {{.*}}@_K3dot
+// CHECK-NOT: vpdpbusd
+// CHECK: ret
+// VNNI-LABEL: define {{.*}}@_K3dot
+// VNNI-COUNT-2: call <8 x i32> @llvm.x86.avx512.vpdpbusd.256
+// VNNI: ret
+// EVEX-LABEL: define {{.*}}@_K3dot
+// EVEX: call <16 x i32> @llvm.x86.avx512.vpdpbusd.512
+// EVEX: ret
+export void dot(vec<int32_t, 16>& sums, const vec<uint8_t, 64>& a, const vec<int8_t, 64>& b) {
+    sums = std::simd::dot_add(sums, a, b);
+}
+
+int32_t main() { return 0; }

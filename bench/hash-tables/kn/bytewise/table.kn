@@ -1,4 +1,4 @@
-// The table of std::unordered_set as it was before it looked at eight
+// The table of std::unordered_set as it was before it looked at several
 // control bytes at a time: the same layout, hash, load and growth, but a
 // lookup walks the control bytes one by one. For telling what the group
 // matching changes and nothing else.

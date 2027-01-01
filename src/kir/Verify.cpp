@@ -127,6 +127,7 @@ ValueKind Verifier::kindOf(uint32_t Id) const {
   case Op::Xor:
   case Op::Or:
   case Op::Convert:
+  case Op::Lanes:
   case Op::Phi:
     return kindOfType(I.Ty);
   case Op::Call:
@@ -582,6 +583,23 @@ void Verifier::checkInst(uint32_t Id, Block B, uint32_t Pos) {
     return;
   case Op::AtomicFence:
     return;
+  case Op::Lanes: {
+    LaneOperands L = F.getLanes(I);
+    bool HasNumber = L.How == LaneOp::Splat || L.How == LaneOp::Shl ||
+                     L.How == LaneOp::Shr;
+    for (size_t V = 0; V != L.Values.size(); ++V) {
+      if (!HasNumber || V + 1 != L.Values.size())
+        Use(L.Values[V], ValueKind::Address);
+      else if (L.How == LaneOp::Splat)
+        UseTyped(L.Values[V], L.To);
+      else
+        Use(L.Values[V], ValueKind::Integer);
+    }
+    for (uint32_t Index : L.Indices.drop_front(!L.Indices.empty()))
+      if (Index >= L.Indices[0])
+        fail(Id) << "takes number " << Index << " of " << L.Indices[0] << '\n';
+    return;
+  }
   case Op::CpuCounter:
     NeedsObjectType();
     return;

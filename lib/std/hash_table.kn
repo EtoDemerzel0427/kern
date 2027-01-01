@@ -7,14 +7,16 @@
 // capacity is a power of two, at least 8, and the table is at most 7/8
 // full.
 //
-// A lookup looks at eight control bytes at a time, read as one 64-bit
-// word, and finds the places among them whose seven bits agree with a few
-// operations on the word (the portable version of absl's Group, without
-// SSE2 or NEON). Only there is a key compared. A group with an empty
-// place in it ends the lookup: nothing was ever put further on. The next
-// group is 8, 16, 24, ... places further, so every group is reached.
-// The first seven control bytes are copied behind the last one, so the
-// eight bytes from any place can be read in one go.
+// A lookup compares sixteen control bytes at a time with the seven bits it
+// looks for, as absl does with SSE2. Only where they agree is a key
+// compared. A group with an empty place in it ends the lookup: nothing was
+// ever put further on. The next group is 16, 32, 48, ... places further, so
+// every group is reached. Finding a free place, and whether there are empty
+// ones near by, looks at eight bytes as one 64-bit word instead: nearly
+// always the first has one, and the answer does not have to come back from a
+// vector register, which takes longer than the comparison.
+// The control bytes go on for another sixteen behind the last one, as copies
+// of those from the first on, so a group can be read from any place.
 //
 // Policy says what an entry is: Policy::key_type, Policy::entry_type,
 // Policy::key(entry), Policy::relocate(to, from), which makes an entry at
@@ -102,22 +104,43 @@ private:
     uint64_t full_ = 0;
 };
 
+/// Sixteen numbers or answers that one instruction works on.
+struct table_lanes {
+    uint8_t lanes_[16];
+    table_lanes() : lanes_{} {}
+};
+struct table_answers {
+    int8_t lanes_[16];
+    table_answers() : lanes_{} {}
+};
+
+/// Sixteen control bytes. The masks have bit i set for each place i that
+/// answers the question.
+struct table_group {
+    table_lanes bytes;
+
+    table_group(const uint8_t* p) {
+        __builtin_lanes(lane_op_::copy, 16, &bytes.lanes_, p);
+    }
+    /// The places whose byte is mark.
+    uint64_t match(uint8_t mark) const {
+        table_lanes marks;
+        table_answers same;
+        __builtin_lanes(lane_op_::splat, 16, &marks.lanes_, mark);
+        __builtin_lanes(lane_op_::equal, 16, &same.lanes_, &bytes.lanes_, &marks.lanes_);
+        return __builtin_lanes(lane_op_::bits, 16, &same.lanes_);
+    }
+    uint64_t empty() const { return match(0x80); }
+};
+
 /// Eight control bytes, the first in the lowest byte. The masks have bit
 /// 8 * i + 7 set for each place i that answers the question.
-struct table_group {
+struct table_word {
     uint64_t word;
 
-    static constexpr uint64_t lsbs = 0x0101010101010101;
     static constexpr uint64_t msbs = 0x8080808080808080;
 
-    /// The places whose byte is mark, a full one. A place right after one
-    /// that matches can match falsely when its byte differs from mark
-    /// only in the lowest bit (absl's note); the key comparison sorts it
-    /// out.
-    uint64_t match(uint8_t mark) const {
-        uint64_t x = word ^ (lsbs * uint64_t(mark));
-        return (x - lsbs) & ~x & msbs;
-    }
+    table_word(const uint8_t* p) : word{0} { memcpy(&word, p, 8); }
     /// The empty places: 0x80 is the only byte with bit 7 set and bit 1
     /// clear (deleted is 0xfe).
     uint64_t empty() const { return word & ~(word << 6) & msbs; }
@@ -132,9 +155,6 @@ struct table_blocks {
     E* entries;
     size_t capacity;
 };
-
-/// Which place of a group the lowest bit of mask is.
-size_t lowest_place(uint64_t mask) { return size_t(countr_zero(mask)) >> 3; }
 
 /// A Q can be looked for among Ks without making a K of it: H says it
 /// hashes different types alike, with a member type is_transparent
@@ -161,12 +181,12 @@ public:
             return;
         }
         if (other.size_ * 4 >= other.capacity_) {
-            state_ = std::allocate<uint8_t>(other.capacity_ + 8);
+            state_ = std::allocate<uint8_t>(other.capacity_ + 16);
             entries_ = std::allocate<E>(other.capacity_);
             capacity_ = other.capacity_;
             size_ = other.size_;
             deleted_ = other.deleted_;
-            memcpy(state_, other.state_, capacity_ + 8);
+            memcpy(state_, other.state_, capacity_ + 16);
             for (size_t i = 0; i < capacity_; i += 1) {
                 if (state_[i] < 0x80) {
                     std::construct_at(entries_ + i, other.entries_[i]);
@@ -236,10 +256,10 @@ public:
         size_t at = h & mask;
         size_t step = 0;
         while (true) {
-            table_group g = group(at);
+            table_group g{state_ + at};
             uint64_t candidates = g.match(mark);
             while (candidates != 0) {
-                size_t i = (at + lowest_place(candidates)) & mask;
+                size_t i = (at + size_t(countr_zero(candidates))) & mask;
                 if (Policy::key(entries_[i]) == key) {
                     return i;
                 }
@@ -248,7 +268,7 @@ public:
             if (g.empty() != 0) {
                 return capacity_;
             }
-            step += 8;
+            step += 16;
             at = (at + step) & mask;
         }
     }
@@ -279,19 +299,15 @@ public:
         }
         return claim(h);
     }
-    /// Destroys the entry at i. The place becomes empty again if no
-    /// lookup can have walked past it: the group of eight a lookup would
-    /// have seen it in had an empty place either way. Otherwise it is
-    /// marked deleted, until the next rebuild.
+    /// Destroys the entry at i. The place becomes empty again if no lookup
+    /// can have walked past it, since each group it would have seen it in
+    /// has an empty place: here, if there is one among the next eight and
+    /// one among the eight before. Otherwise it is marked deleted, until the
+    /// next rebuild.
     void vacate(size_t i) {
         std::destroy_at(entries_ + i);
-        size_t mask = capacity_ - 1;
-        uint64_t after = group(i).empty();
-        uint64_t before = group((i - 8) & mask).empty();
-        // How many places from i on, and right before i, are not empty:
-        // fewer than eight together, and no group was ever all full.
-        bool never_full = after != 0 && before != 0 &&
-                          size_t(countr_zero(after) >> 3) + size_t(countl_zero(before) >> 3) < 8;
+        bool never_full = table_word{state_ + i}.empty() != 0 &&
+                          table_word{state_ + ((i - 8) & (capacity_ - 1))}.empty() != 0;
         if (never_full) {
             set_state(i, 0x80);
         } else {
@@ -331,7 +347,7 @@ public:
                 std::destroy_at(entries_ + i);
             }
         }
-        for (size_t i = 0; i < capacity_ + 8; i += 1) {
+        for (size_t i = 0; i < capacity_ + 16; i += 1) {
             state_[i] = 0x80;
         }
         size_ = 0;
@@ -364,17 +380,12 @@ public:
     }
 
 private:
-    /// The eight control bytes from place i on.
-    table_group group(size_t i) const {
-        table_group g{0};
-        memcpy(&g.word, state_ + i, 8);
-        return g;
-    }
-    /// Sets the control byte of place i, and its copy behind the end.
+    /// Sets the control byte of place i, and its copies behind the end: one
+    /// for the first sixteen, two in a table of eight.
     void set_state(size_t i, uint8_t value) {
         state_[i] = value;
-        if (i < 7) {
-            state_[capacity_ + i] = value;
+        for (size_t copy = i + capacity_; copy < capacity_ + 16; copy += capacity_) {
+            state_[copy] = value;
         }
     }
     /// A free place for a key with hash h, now marked as holding it. There
@@ -383,13 +394,19 @@ private:
         size_t mask = capacity_ - 1;
         size_t at = h & mask;
         size_t step = 0;
-        uint64_t open = group(at).open();
+        uint64_t open = table_word{state_ + at}.open();
         while (open == 0) {
-            step += 8;
+            // The second half of the group, then the next group.
+            open = table_word{state_ + at + 8}.open();
+            if (open != 0) {
+                at += 8;
+                break;
+            }
+            step += 16;
             at = (at + step) & mask;
-            open = group(at).open();
+            open = table_word{state_ + at}.open();
         }
-        size_t i = (at + lowest_place(open)) & mask;
+        size_t i = (at + (size_t(countr_zero(open)) >> 3)) & mask;
         if (state_[i] == 0xfe) {
             deleted_ -= 1;
         }
@@ -408,14 +425,12 @@ private:
     /// Makes this an empty table of room places; the answer is what it was.
     table_blocks<E> start_over(size_t room) {
         table_blocks<E> old{state_, entries_, capacity_};
-        // Seven copies of the first bytes, and one more so that the
-        // group read at the last place stays in the block.
-        state_ = std::allocate<uint8_t>(room + 8);
+        state_ = std::allocate<uint8_t>(room + 16);
         entries_ = std::allocate<E>(room);
         capacity_ = room;
         size_ = 0;
         deleted_ = 0;
-        for (size_t i = 0; i < room + 8; i += 1) {
+        for (size_t i = 0; i < room + 16; i += 1) {
             state_[i] = 0x80;
         }
         return old;
@@ -429,14 +444,14 @@ private:
             }
         }
         if (old.capacity != 0) {
-            std::deallocate(old.state, old.capacity + 8);
+            std::deallocate(old.state, old.capacity + 16);
             std::deallocate(old.entries, old.capacity);
         }
     }
     void release() {
         if (capacity_ != 0) {
             clear();
-            std::deallocate(state_, capacity_ + 8);
+            std::deallocate(state_, capacity_ + 16);
             std::deallocate(entries_, capacity_);
         }
     }

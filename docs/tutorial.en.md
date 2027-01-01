@@ -466,6 +466,7 @@ The compiler cannot tell whether your declaration is right, so check it against 
 | `std::map`, `std::set` | `std::flat_map`, `std::flat_set`, or `std::unordered_map` if the order does not matter |
 | `std::cout << x << "\n"` | `std::println("{}", x)` |
 | `throw`, `catch` | return a `std::expected`, and pass errors on with `try` |
+| SIMD intrinsics such as `_mm_add_ps`, `vaddq_f32` | `import std.simd;`, and `+` on a `std::simd::vec<float, 4>` |
 | `new T(...)` | `std::make_unique<T>(...)` |
 | `#define N 10` | `constexpr int32_t N = 10;` |
 | `#ifdef __APPLE__` | `if constexpr (std::target::os == std::os::macos)` |

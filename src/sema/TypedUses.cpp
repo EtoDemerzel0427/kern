@@ -95,7 +95,10 @@ void Sema::UseFinder::visit(hir::Expr *&E) {
     return;
   }
   case hir::Kind::Default:
-    return S.markDefaultInitUsed(E->Ty->getRecordDecl(), E->Loc);
+    // The elements of "lanes_" are numbers, which nothing has to make.
+    return E->Ty->isRecord()
+               ? S.markDefaultInitUsed(E->Ty->getRecordDecl(), E->Loc)
+               : void();
   case hir::Kind::Try:
     return attempt(*cast<hir::Try>(E)->Calls);
   case hir::Kind::Builtin: {

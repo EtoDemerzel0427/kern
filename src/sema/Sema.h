@@ -599,6 +599,11 @@ private:
   /// What to write for a member of a class of std that C++'s has and
   /// Kern's does not, for the end of an error; empty mostly.
   static std::string insteadOfMember(const RecordDecl *R, llvm::StringRef Name);
+  /// Whether M may declare and name a member with a number of elements
+  /// (FieldDecl::isArray): the modules of std::array and std::simd.
+  static bool maySeeElements(const ModuleDecl *M) {
+    return M && (M->getNamespace() == "std" || M->getNamespace() == "std::simd");
+  }
   /// For F, chosen for a call that names it in Naming: the class and the
   /// access its name has there. A using-declaration on the way gives its
   /// own (spec §5.7); otherwise F's class and F's access.

@@ -9,6 +9,7 @@
 #include "kir/KIR.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/Analysis/VectorUtils.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Intrinsics.h"
@@ -16,6 +17,9 @@
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/IR/IntrinsicsAArch64.h"
+#include "llvm/IR/IntrinsicsX86.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -31,7 +35,7 @@ public:
           const CodeGenOptions &Opts)
       : Context(Context),
         M(std::make_unique<llvm::Module>(ModuleName, Context)), SM(SM),
-        B(Context), Opts(Opts) {
+        B(Context), Opts(Opts), TM(TM) {
     // The data layout tells LLVM the size and alignment of every type on
     // this target; without it pointer arithmetic could not be lowered.
     M->setDataLayout(TM.createDataLayout());
@@ -296,6 +300,13 @@ private:
   llvm::MDNode *accessTag(QualType T, uint32_t AddrInst);
   llvm::Value *emitDivRem(bool IsDiv, llvm::Value *L, llvm::Value *R,
                           QualType T);
+  /// Op::Neg to Op::Ne: on A, and Bv if there are two operands, numbers of
+  /// type T or vectors of them.
+  llvm::Value *compute(Op O, llvm::Value *A, llvm::Value *Bv, QualType T);
+  llvm::Value *emitLanes(const kir::Inst &I, const kir::Function &F);
+  /// Acc plus the products of each four numbers of X and Y, vectors of i8.
+  llvm::Value *emitDotAdd(llvm::Value *Acc, llvm::Value *X, bool XSigned,
+                          llvm::Value *Y, bool YSigned);
   llvm::Value *emitShift(bool IsLeft, llvm::Value *L, llvm::Value *R,
                          QualType LT);
   llvm::Value *emitComparison(Op O, llvm::Value *L, llvm::Value *R,
@@ -316,6 +327,7 @@ private:
   llvm::DenseMap<const RecordDecl *, LoweredRecord> BaseTypes;
   llvm::DenseMap<const RecordDecl *, LoweredRecord> CompleteTypes;
   CodeGenOptions Opts;
+  const llvm::TargetMachine &TM;
   llvm::MDNode *ByteNode = nullptr;
   llvm::StringMap<llvm::MDNode *> ScalarNodes;
   llvm::DenseMap<const RecordDecl *, llvm::MDNode *> RecordNodes;
@@ -1205,6 +1217,18 @@ bool CodeGen::inRegisters(QualType T, Pieces &Bytes) {
     return false;
   if (isEmptyClass(T))
     return true; // nothing to pass
+  // std::simd::vec: whole, as one vector. In pieces it would stay in
+  // pieces after inlining, and be put together at each use. LLVM takes as
+  // many registers as the machine needs.
+  if (const FieldDecl *F = T->getRecordDecl()->getArrayStorage();
+      F && F->isLanes()) {
+    QualType Array = F->getType();
+    Bytes.push_back({llvm::FixedVectorType::get(
+                         memoryType(Array->getElementType()),
+                         unsigned(Array->getArraySize())),
+                     0});
+    return true;
+  }
   // Without the bytes at the end that another object may use.
   uint64_t Size = getBaseLayout(T->getRecordDecl()).Size;
   if (Size > 4 * Register)
@@ -1710,7 +1734,6 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   QualType T = F.getType(I.Ty);
   llvm::Value *A = Values[I.A];
   llvm::Value *Bv = Values[I.B];
-  bool IsFloat = T && T->isFloating();
 
   switch (I.Opcode) {
   case Op::Param:
@@ -1869,78 +1892,40 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
     return B.CreateExactSDiv(Bytes, B.getInt64(Size));
   }
 
-  // Integer negation, add, sub and mul wrap on overflow (spec §4.2), so
-  // they carry no "nsw" flag.
   case Op::Neg:
-    return IsFloat ? B.CreateFNeg(A) : B.CreateNeg(A);
   case Op::Not:
-    return B.CreateNot(A);
-  // Zero is not poison for the counts: the answer is the width.
   case Op::PopCount:
   case Op::CountLeadingZeros:
-  case Op::CountTrailingZeros: {
-    llvm::Value *N =
-        I.Opcode == Op::PopCount
-            ? B.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, A)
-            : B.CreateBinaryIntrinsic(I.Opcode == Op::CountLeadingZeros
-                                          ? llvm::Intrinsic::ctlz
-                                          : llvm::Intrinsic::cttz,
-                                      A, B.getFalse());
-    return B.CreateZExtOrTrunc(N, valueType(T));
-  }
-  case Op::ByteSwap: // one byte is its own reverse
-    return A->getType()->getIntegerBitWidth() == 8
-               ? A
-               : B.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, A);
+  case Op::CountTrailingZeros:
+  case Op::ByteSwap:
   case Op::Sqrt:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, A);
   case Op::Floor:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::floor, A);
   case Op::Ceil:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::ceil, A);
   case Op::Trunc:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::trunc, A);
   case Op::Round:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::round, A);
   case Op::FAbs:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, A);
   case Op::Add:
-    return IsFloat ? B.CreateFAdd(A, Bv) : B.CreateAdd(A, Bv);
   case Op::Sub:
-    return IsFloat ? B.CreateFSub(A, Bv) : B.CreateSub(A, Bv);
   case Op::Mul:
-    return IsFloat ? B.CreateFMul(A, Bv) : B.CreateMul(A, Bv);
-  case Op::MulHigh: {
-    // One multiplication at twice the width; a single umulh on arm64, one
-    // mul on x86-64.
-    auto *Ty = llvm::cast<llvm::IntegerType>(A->getType());
-    auto *Wide = llvm::IntegerType::get(Context, 2 * Ty->getBitWidth());
-    llvm::Value *P = B.CreateMul(B.CreateZExt(A, Wide), B.CreateZExt(Bv, Wide));
-    return B.CreateTrunc(B.CreateLShr(P, Ty->getBitWidth()), Ty);
-  }
+  case Op::MulHigh:
   case Op::Div:
-    return IsFloat ? B.CreateFDiv(A, Bv) : emitDivRem(/*IsDiv=*/true, A, Bv, T);
   case Op::Rem:
-    return emitDivRem(/*IsDiv=*/false, A, Bv, T);
   case Op::Shl:
-    return emitShift(/*IsLeft=*/true, A, Bv, T);
   case Op::Shr:
-    return emitShift(/*IsLeft=*/false, A, Bv, T);
   case Op::And:
-    return B.CreateAnd(A, Bv);
   case Op::Xor:
-    return B.CreateXor(A, Bv);
   case Op::Or:
-    return B.CreateOr(A, Bv);
   case Op::Lt:
   case Op::Gt:
   case Op::Le:
   case Op::Ge:
   case Op::Eq:
   case Op::Ne:
-    return emitComparison(I.Opcode, A, Bv, T);
+    return compute(I.Opcode, A, Bv, T);
   case Op::Convert:
     return emitConversion(A, F.getType(I.B), T);
+  case Op::Lanes:
+    return emitLanes(I, F);
 
   case Op::Call: {
     // std's way to keep a branch a branch: an empty piece of assembly in
@@ -2562,11 +2547,283 @@ llvm::Value *CodeGen::emitDivRem(bool IsDiv, llvm::Value *L, llvm::Value *R,
 // Shifting by the bit width or more is undefined in LLVM and in C++; in
 // Kern it traps (spec §4.2). A negative amount is caught by the same
 // unsigned comparison.
+llvm::Value *CodeGen::compute(Op O, llvm::Value *A, llvm::Value *Bv,
+                              QualType T) {
+  const bool IsFloat = T && T->isFloating();
+  switch (O) {
+  // Integer negation, add, sub and mul wrap on overflow (spec §4.2), so
+  // they carry no "nsw" flag.
+  case Op::Neg:
+    return IsFloat ? B.CreateFNeg(A) : B.CreateNeg(A);
+  case Op::Not:
+    return B.CreateNot(A);
+  // Zero is not poison for the counts: the answer is the width.
+  case Op::PopCount:
+  case Op::CountLeadingZeros:
+  case Op::CountTrailingZeros: {
+    llvm::Value *N =
+        O == Op::PopCount
+            ? B.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, A)
+            : B.CreateBinaryIntrinsic(O == Op::CountLeadingZeros
+                                          ? llvm::Intrinsic::ctlz
+                                          : llvm::Intrinsic::cttz,
+                                      A, B.getFalse());
+    return B.CreateZExtOrTrunc(N, valueType(T));
+  }
+  case Op::ByteSwap: // one byte is its own reverse
+    return A->getType()->getIntegerBitWidth() == 8
+               ? A
+               : B.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, A);
+  case Op::Sqrt:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, A);
+  case Op::Floor:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::floor, A);
+  case Op::Ceil:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::ceil, A);
+  case Op::Trunc:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::trunc, A);
+  case Op::Round:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::round, A);
+  case Op::FAbs:
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, A);
+  case Op::Add:
+    return IsFloat ? B.CreateFAdd(A, Bv) : B.CreateAdd(A, Bv);
+  case Op::Sub:
+    return IsFloat ? B.CreateFSub(A, Bv) : B.CreateSub(A, Bv);
+  case Op::Mul:
+    return IsFloat ? B.CreateFMul(A, Bv) : B.CreateMul(A, Bv);
+  case Op::MulHigh: {
+    // One multiplication at twice the width; a single umulh on arm64, one
+    // mul on x86-64.
+    llvm::Type *Ty = A->getType();
+    unsigned Width = Ty->getScalarSizeInBits();
+    llvm::Type *Wide = Ty->getWithNewBitWidth(2 * Width);
+    llvm::Value *P = B.CreateMul(B.CreateIntCast(A, Wide, isSigned(T)),
+                                 B.CreateIntCast(Bv, Wide, isSigned(T)));
+    return B.CreateTrunc(B.CreateLShr(P, Width), Ty);
+  }
+  case Op::Div:
+    return IsFloat ? B.CreateFDiv(A, Bv) : emitDivRem(/*IsDiv=*/true, A, Bv, T);
+  case Op::Rem:
+    return emitDivRem(/*IsDiv=*/false, A, Bv, T);
+  case Op::Shl:
+    return emitShift(/*IsLeft=*/true, A, Bv, T);
+  case Op::Shr:
+    return emitShift(/*IsLeft=*/false, A, Bv, T);
+  case Op::And:
+    return B.CreateAnd(A, Bv);
+  case Op::Xor:
+    return B.CreateXor(A, Bv);
+  case Op::Or:
+    return B.CreateOr(A, Bv);
+  case Op::Lt:
+  case Op::Gt:
+  case Op::Le:
+  case Op::Ge:
+  case Op::Eq:
+  case Op::Ne:
+    return emitComparison(O, A, Bv, T);
+  default:
+    llvm_unreachable("not a computation");
+  }
+}
+
+llvm::Value *CodeGen::emitLanes(const kir::Inst &I, const kir::Function &F) {
+  const kir::LaneOperands L = F.getLanes(I);
+  const QualType From = F.getType(L.From), To = F.getType(L.To);
+  auto Operand = [&](size_t K) { return Values[L.Values[K]]; };
+  auto VectorOf = [&](llvm::Type *Elem, unsigned N) {
+    return llvm::FixedVectorType::get(Elem, N);
+  };
+  // The numbers are aligned as one of them is, not as a vector.
+  auto Access = [&](auto *V, QualType T, uint32_t Addr) {
+    if (llvm::MDNode *Tag = accessTag(T, Addr))
+      V->setMetadata(llvm::LLVMContext::MD_tbaa, Tag);
+    return V;
+  };
+  auto Read = [&](size_t K, llvm::Type *Elem, unsigned N) -> llvm::LoadInst * {
+    return B.CreateAlignedLoad(VectorOf(Elem, N), Operand(K),
+                               M->getDataLayout().getABITypeAlign(Elem));
+  };
+  auto ReadFrom = [&](size_t K, unsigned N) -> llvm::Value * {
+    return Access(Read(K, valueType(From), N), From, L.Values[K]);
+  };
+  auto Write = [&](llvm::Value *V) -> llvm::Value * {
+    llvm::Align Align =
+        M->getDataLayout().getABITypeAlign(V->getType()->getScalarType());
+    Access(B.CreateAlignedStore(V, Operand(0), Align), To, L.Values[0]);
+    return nullptr;
+  };
+  // A mask says yes where it is negative: the machines look at that bit.
+  auto IsYes = [&](llvm::Value *Mask) {
+    return B.CreateICmpSLT(Mask, llvm::Constant::getNullValue(Mask->getType()));
+  };
+  auto One = [&](Op O) { return Write(compute(O, ReadFrom(1, L.Lanes), nullptr, From)); };
+  auto Two = [&](Op O) {
+    llvm::Value *A = ReadFrom(1, L.Lanes);
+    return compute(O, A, ReadFrom(2, L.Lanes), From);
+  };
+  auto Mask = [&](Op O) {
+    return Write(B.CreateSExt(Two(O), VectorOf(valueType(To), L.Lanes)));
+  };
+  auto Shift = [&](Op O) {
+    return Write(compute(O, ReadFrom(1, L.Lanes), Operand(2), From));
+  };
+  switch (L.How) {
+  case LaneOp::Splat:
+    return Write(B.CreateVectorSplat(L.Lanes, Operand(1)));
+  case LaneOp::Copy:      return Write(ReadFrom(1, L.Lanes));
+  case LaneOp::Neg:       return One(Op::Neg);
+  case LaneOp::Not:       return One(Op::Not);
+  case LaneOp::Sqrt:      return One(Op::Sqrt);
+  case LaneOp::Floor:     return One(Op::Floor);
+  case LaneOp::Ceil:      return One(Op::Ceil);
+  case LaneOp::Trunc:     return One(Op::Trunc);
+  case LaneOp::Round:     return One(Op::Round);
+  case LaneOp::FAbs:      return One(Op::FAbs);
+  case LaneOp::Add:       return Write(Two(Op::Add));
+  case LaneOp::Sub:       return Write(Two(Op::Sub));
+  case LaneOp::Mul:       return Write(Two(Op::Mul));
+  case LaneOp::Div:       return Write(Two(Op::Div));
+  case LaneOp::And:       return Write(Two(Op::And));
+  case LaneOp::Or:        return Write(Two(Op::Or));
+  case LaneOp::Xor:       return Write(Two(Op::Xor));
+  case LaneOp::MulHigh:   return Write(Two(Op::MulHigh));
+  case LaneOp::Shl:       return Shift(Op::Shl);
+  case LaneOp::Shr:       return Shift(Op::Shr);
+  case LaneOp::Equal:     return Mask(Op::Eq);
+  case LaneOp::Less:      return Mask(Op::Lt);
+  case LaneOp::LessEqual: return Mask(Op::Le);
+  case LaneOp::Select: {
+    // The mask is of integers as wide as the numbers.
+    llvm::Type *Elem = B.getIntNTy(valueType(To)->getScalarSizeInBits());
+    llvm::Value *Yes = IsYes(Read(1, Elem, L.Lanes));
+    auto Numbers = [&](size_t K) {
+      return Access(Read(K, valueType(To), L.Lanes), To, L.Values[K]);
+    };
+    llvm::Value *A = Numbers(2);
+    return Write(B.CreateSelect(Yes, A, Numbers(3)));
+  }
+  case LaneOp::Convert:
+    return Write(emitConversion(ReadFrom(1, L.Lanes), From, To));
+  case LaneOp::Permute: {
+    llvm::SmallVector<int, 64> Indices(L.Indices.drop_front());
+    return Write(
+        B.CreateShuffleVector(ReadFrom(1, L.Indices[0]), Indices));
+  }
+  case LaneOp::DotAdd: {
+    llvm::Value *Acc =
+        Access(Read(0, valueType(To), L.Lanes), To, L.Values[0]);
+    llvm::Value *X = Read(1, B.getInt8Ty(), 4 * L.Lanes);
+    llvm::Value *Y = Read(2, B.getInt8Ty(), 4 * L.Lanes);
+    return Write(emitDotAdd(Acc, X, isSigned(From), Y, L.Indices[0] != 0));
+  }
+  case LaneOp::Sum:
+    return B.CreateAddReduce(ReadFrom(0, L.Lanes));
+  case LaneOp::Min:
+    return B.CreateIntMinReduce(ReadFrom(0, L.Lanes), isSigned(From));
+  case LaneOp::Max:
+    return B.CreateIntMaxReduce(ReadFrom(0, L.Lanes), isSigned(From));
+  case LaneOp::AllOf:
+    return B.CreateAndReduce(ReadFrom(0, L.Lanes));
+  case LaneOp::AnyOf:
+    return B.CreateOrReduce(ReadFrom(0, L.Lanes));
+  case LaneOp::Bits:
+    return B.CreateZExt(B.CreateBitCast(IsYes(ReadFrom(0, L.Lanes)),
+                                        B.getIntNTy(L.Lanes)),
+                        B.getInt64Ty());
+  }
+  llvm_unreachable("unknown lane operation");
+}
+
+// The instruction for it, where the processor has one, on as many lanes as it
+// takes. Not llvm.vector.partial.reduce.add, which those are also made from:
+// it only promises the sum of all lanes, and mixes them up when it has to be
+// split.
+llvm::Value *CodeGen::emitDotAdd(llvm::Value *Acc, llvm::Value *X,
+                                 bool XSigned, llvm::Value *Y, bool YSigned) {
+  using namespace llvm::Intrinsic;
+  const unsigned N =
+      llvm::cast<llvm::FixedVectorType>(Acc->getType())->getNumElements();
+  const llvm::MCSubtargetInfo &CPU = TM.getMCSubtargetInfo();
+  const llvm::Triple &TT = TM.getTargetTriple();
+  const bool IsX86 = TT.getArch() == llvm::Triple::x86_64;
+  const bool HasArm = TT.isAArch64() && CPU.checkFeatures("+dotprod");
+  const bool HasEvex =
+      IsX86 && CPU.checkFeatures("+avx512vnni,+avx512vl");
+  const bool HasX86 =
+      HasEvex || (IsX86 && CPU.checkFeatures("+avxvnni"));
+  const unsigned Most = HasArm ? 4 : HasEvex ? 16 : HasX86 ? 8 : 16;
+  if (N > Most) {
+    llvm::Value *Half[2];
+    for (unsigned H : {0, 1}) {
+      auto Part = [&](llvm::Value *V, unsigned Size) {
+        return B.CreateShuffleVector(
+            V, llvm::createSequentialMask(H * Size / 2, Size / 2, 0));
+      };
+      Half[H] = emitDotAdd(Part(Acc, N), Part(X, 4 * N), XSigned,
+                           Part(Y, 4 * N), YSigned);
+    }
+    return B.CreateShuffleVector(Half[0], Half[1],
+                                 llvm::createSequentialMask(0, N, 0));
+  }
+
+  // The mixed instructions take the unsigned numbers first.
+  if (XSigned && !YSigned) {
+    std::swap(X, Y);
+    std::swap(XSigned, YSigned);
+  }
+  llvm::Value *Zero = llvm::Constant::getNullValue(Acc->getType());
+  llvm::Value *High = llvm::ConstantInt::get(X->getType(), 0x80);
+  auto Use = [&](ID Which, llvm::Value *To, llvm::Value *A, llvm::Value *C) {
+    llvm::SmallVector<llvm::Type *, 2> Overloads;
+    if (HasArm)
+      Overloads = {Acc->getType(), X->getType()};
+    llvm::Function *Dot =
+        getOrInsertDeclaration(M.get(), Which, Overloads);
+    llvm::FunctionType *Ty = Dot->getFunctionType();
+    return B.CreateCall(Dot, {To, B.CreateBitCast(A, Ty->getParamType(1)),
+                              B.CreateBitCast(C, Ty->getParamType(2))});
+  };
+  if (HasArm) {
+    if (XSigned == YSigned)
+      return Use(XSigned ? aarch64_neon_sdot : aarch64_neon_udot, Acc, X, Y);
+    if (CPU.checkFeatures("+i8mm"))
+      return Use(aarch64_neon_usdot, Acc, X, Y);
+    // x = (x - 128) + 128, and x - 128 is signed: the same bits but for the
+    // highest. As a signed number High is -128.
+    return B.CreateSub(Use(aarch64_neon_sdot, Acc, B.CreateXor(X, High), Y),
+                       Use(aarch64_neon_sdot, Zero, High, Y));
+  }
+  if (HasX86 && N >= 4 && YSigned) {
+    ID Which = N == 4   ? x86_avx512_vpdpbusd_128
+               : N == 8 ? x86_avx512_vpdpbusd_256
+                        : x86_avx512_vpdpbusd_512;
+    if (!XSigned)
+      return Use(Which, Acc, X, Y);
+    // The other way around: x = (x + 128) - 128, and x + 128 is unsigned.
+    return B.CreateSub(Use(Which, Acc, B.CreateXor(X, High), Y),
+                       Use(Which, Zero, High, Y));
+  }
+
+  // The products, then neighbours added twice.
+  llvm::Type *Wide = llvm::FixedVectorType::get(B.getInt32Ty(), 4 * N);
+  llvm::Value *Sums = B.CreateMul(B.CreateIntCast(X, Wide, XSigned),
+                                  B.CreateIntCast(Y, Wide, YSigned));
+  for (unsigned Size : {2 * N, N})
+    Sums = B.CreateAdd(
+        B.CreateShuffleVector(Sums, llvm::createStrideMask(0, 2, Size)),
+        B.CreateShuffleVector(Sums, llvm::createStrideMask(1, 2, Size)));
+  return B.CreateAdd(Acc, Sums);
+}
+
 llvm::Value *CodeGen::emitShift(bool IsLeft, llvm::Value *L, llvm::Value *R,
                                 QualType LT) {
-  unsigned Width = L->getType()->getIntegerBitWidth();
+  unsigned Width = L->getType()->getScalarSizeInBits();
   emitTrapIf(B.CreateICmpUGE(R, llvm::ConstantInt::get(R->getType(), Width)));
-  R = B.CreateZExtOrTrunc(R, L->getType());
+  R = B.CreateZExtOrTrunc(R, L->getType()->getScalarType());
+  if (auto *V = llvm::dyn_cast<llvm::FixedVectorType>(L->getType()))
+    R = B.CreateVectorSplat(V->getNumElements(), R);
   if (IsLeft)
     return B.CreateShl(L, R);
   // Right shift copies the sign bit for signed types.
@@ -2607,6 +2864,8 @@ llvm::Value *CodeGen::emitComparison(Op O, llvm::Value *L, llvm::Value *R,
 llvm::Value *CodeGen::emitConversion(llvm::Value *V, QualType From,
                                      QualType To) {
   llvm::Type *DestTy = valueType(To);
+  if (auto *Vector = llvm::dyn_cast<llvm::FixedVectorType>(V->getType()))
+    DestTy = llvm::FixedVectorType::get(DestTy, Vector->getNumElements());
 
   bool FromPtr = From->isPointer() || From->isNullPtr();
   if (FromPtr && To->isPointer())

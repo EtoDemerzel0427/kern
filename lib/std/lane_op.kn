@@ -1,0 +1,38 @@
+/// What __builtin_lanes does, by the numbers of the compiler's LaneOp.
+/// For std.simd, which is a module of its own, and the hash table. Not for
+/// programs.
+export struct lane_op_ {
+    static constexpr int32_t splat = 0;
+    static constexpr int32_t copy = 1;
+    static constexpr int32_t neg = 2;
+    static constexpr int32_t bit_not = 3;
+    static constexpr int32_t sqrt = 4;
+    static constexpr int32_t floor = 5;
+    static constexpr int32_t ceil = 6;
+    static constexpr int32_t trunc = 7;
+    static constexpr int32_t round = 8;
+    static constexpr int32_t fabs = 9;
+    static constexpr int32_t add = 10;
+    static constexpr int32_t sub = 11;
+    static constexpr int32_t mul = 12;
+    static constexpr int32_t div = 13;
+    static constexpr int32_t bit_and = 14;
+    static constexpr int32_t bit_or = 15;
+    static constexpr int32_t bit_xor = 16;
+    static constexpr int32_t mul_high = 17;
+    static constexpr int32_t shl = 18;
+    static constexpr int32_t shr = 19;
+    static constexpr int32_t equal = 20;
+    static constexpr int32_t less = 21;
+    static constexpr int32_t less_equal = 22;
+    static constexpr int32_t select = 23;
+    static constexpr int32_t convert = 24;
+    static constexpr int32_t permute = 25;
+    static constexpr int32_t dot_add = 26;
+    static constexpr int32_t sum = 27;
+    static constexpr int32_t min = 28;
+    static constexpr int32_t max = 29;
+    static constexpr int32_t all_of = 30;
+    static constexpr int32_t any_of = 31;
+    static constexpr int32_t bits = 32;
+};

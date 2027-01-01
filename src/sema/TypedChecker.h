@@ -169,6 +169,8 @@ private:
   Operand castValue(CastExpr *E, const Operand &O, QualType To);
   Operand castReference(CastExpr *E, QualType To);
   Operand builtin(BuiltinCallExpr *E);
+  /// __builtin_lanes, with its packs expanded.
+  Operand lanes(BuiltinCallExpr *E, llvm::ArrayRef<Expr *> Args);
   Operand packIndex(PackIndexExpr *E);
   /// "(args + ... + 0)" and "(f(args), ...)"
   Operand fold(FoldExpr *E);

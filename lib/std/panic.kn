@@ -96,6 +96,12 @@ constexpr void write_place(source_location where) {
     fail(text.data(), n, where);
 }
 
+/// The same for std::simd, which is a module of its own. Not for programs.
+export [[noreturn]] constexpr void fail_index_(const char* container, size_t index,
+                                               size_t size, source_location where) {
+    fail_index(container, index, size, where);
+}
+
 // "std::bit_ceil: the power of 2 at or above 200 does not fit in the type"
 [[noreturn]] constexpr void fail_bit_ceil(size_t value, source_location where) {
     message text{};

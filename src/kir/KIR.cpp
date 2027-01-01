@@ -81,6 +81,7 @@ const char *kir::getName(Op O) {
   case Op::Sub:         return "sub";
   case Op::Mul:         return "mul";
   case Op::MulHigh:     return "mul.high";
+  case Op::Lanes:       return "lanes";
   case Op::Div:         return "div";
   case Op::Rem:         return "rem";
   case Op::Shl:         return "shl";
@@ -424,6 +425,20 @@ Value Builder::atomicCompareExchange(Value Addr, Value Expected, Value V,
       atomicFlags(Success, unsigned(Failure)) | (Weak ? AtomicWeak : 0);
   return append({Op::AtomicCompareExchange, Flags, internType(T), Addr.Id,
                  Expected.Id, V.Id});
+}
+
+Value Builder::lanes(LaneOp How, unsigned Lanes, QualType From, QualType To,
+                     llvm::ArrayRef<Value> Values,
+                     llvm::ArrayRef<uint32_t> Indices, QualType Result) {
+  uint32_t FromType = internType(From), ToType = internType(To);
+  uint32_t First = F->Operands.size();
+  F->Operands.insert(F->Operands.end(), {Lanes, FromType, ToType});
+  for (Value V : Values)
+    F->Operands.push_back(V.Id);
+  F->Operands.insert(F->Operands.end(), Indices.begin(), Indices.end());
+  return append({Op::Lanes, uint8_t(How), internType(Result),
+                 uint32_t(Values.size()), First,
+                 uint32_t(F->Operands.size() - First)});
 }
 
 void Builder::atomicFence(MemoryOrder O) {
@@ -881,6 +896,18 @@ void Function::print(llvm::raw_ostream &OS) const {
         OS << ' ' << TypeName(I.Ty) << " %" << I.A << ", " << TypeName(I.C)
            << " %" << I.B;
         break;
+      case Op::Lanes: {
+        LaneOperands L = getLanes(I);
+        OS << ' ' << getName(L.How) << ' ' << L.Lanes << " x "
+           << TypeName(L.From);
+        if (L.To != L.From)
+          OS << " to " << TypeName(L.To);
+        for (size_t V = 0; V != L.Values.size(); ++V)
+          OS << (V ? ", %" : " %") << L.Values[V];
+        for (size_t V = 0; V != L.Indices.size(); ++V)
+          OS << (V == 0 ? " of " : V == 1 ? ": " : ", ") << L.Indices[V];
+        break;
+      }
       case Op::Phi: {
         OS << ' ' << TypeName(I.Ty);
         llvm::ArrayRef<uint32_t> Edges = getOperands(I.A, I.B * 2);

@@ -105,13 +105,27 @@ const char *getBuiltinName(BuiltinFn Fn) {
     return "__builtin_atomic_compare_exchange";
   case BuiltinFn::AtomicFence:
     return "__builtin_atomic_fence";
+  case BuiltinFn::TargetVectorBytes:
+    return "__builtin_target_vector_bytes";
+  case BuiltinFn::Lanes:
+    return "__builtin_lanes";
   }
   llvm_unreachable("unknown builtin");
 }
 
+const char *getName(LaneOp O) {
+  static const char *const Names[NumLaneOps] = {
+      "splat", "copy",   "neg",     "not",     "sqrt", "floor", "ceil",
+      "trunc", "round",  "fabs",    "add",     "sub",  "mul",   "div",
+      "and",   "or",     "xor",     "mulhigh", "shl",  "shr",   "eq",
+      "lt",    "le",     "select",  "convert", "permute", "dotadd", "sum",
+      "min",   "max",    "allof",   "anyof",   "bits"};
+  return Names[unsigned(O)];
+}
+
 std::optional<BuiltinFn> findCompilerFn(llvm::StringRef Name) {
   if (Name.starts_with("__builtin_"))
-    for (unsigned I = 0; I <= unsigned(BuiltinFn::AtomicFence); ++I)
+    for (unsigned I = 0; I <= unsigned(BuiltinFn::Lanes); ++I)
       if (Name == getBuiltinName(BuiltinFn(I)))
         return BuiltinFn(I);
   return std::nullopt;

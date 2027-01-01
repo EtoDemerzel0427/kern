@@ -1954,8 +1954,7 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
   if (!Ty)
     R->setInvalid();
   if (F->isArray()) {
-    const ModuleDecl *M = R->getModule();
-    if (!M || M->getNamespace() != "std") {
+    if (!maySeeElements(R->getModule())) {
       error(F->getNameLoc(),
             "C arrays are not part of Kern; use 'std::array<T, N>'");
       R->setInvalid();

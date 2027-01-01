@@ -83,6 +83,10 @@ TargetCPU defaultTargetCPU(const llvm::Triple &TT);
 std::optional<TargetCPU> findTargetCPU(llvm::StringRef Name,
                                        std::string &Error);
 
+/// How many bytes one vector instruction of the machine works on, as far as
+/// using them pays off: 16, 32 or 64.
+unsigned vectorBytes(llvm::TargetMachine &TM);
+
 /// Creates the description of a machine of the kind this compiler runs on,
 /// with that processor. Returns null and fills Error if LLVM has no backend
 /// for it.

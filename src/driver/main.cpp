@@ -312,6 +312,12 @@ int main(int argc, char **argv) {
   std::optional<kern::TargetCPU> Target = kern::findTargetCPU(CPUName, Error);
   if (!Target)
     return fail(Error);
+  // Fails here, once, if LLVM cannot generate code for this machine.
+  if (std::unique_ptr<llvm::TargetMachine> TM =
+          kern::createHostTargetMachine(*Target, OptLevel, Error))
+    Ctx.VectorBytes = kern::vectorBytes(*TM);
+  else
+    return fail(Error);
   // Object files are kept between builds when the result is a linked
   // program. Every other mode needs the syntax tree of every module.
   // --cache-dir asks for the cache even after --no-cache.
@@ -361,10 +367,6 @@ int main(int argc, char **argv) {
     return 1;
   if (DumpAST || DumpTypedAST)
     return 0;
-
-  // Fails here, once, if LLVM cannot generate code for this machine.
-  if (!kern::createHostTargetMachine(*Target, OptLevel, Error))
-    return fail(Error);
 
   // "kernc main.kn -o main.kn" must not cost anybody their program.
   if (!DumpKIR && !OutputFile.empty()) {

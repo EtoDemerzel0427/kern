@@ -942,7 +942,10 @@ public:
   /// §4.5). Once resolved, the member's type is the array type "T[N]".
   /// Naming the member gives the first element. The compiler creates,
   /// copies and destroys the elements one at a time, as it does members.
+  /// Called "lanes_", the elements are numbers that one instruction works
+  /// on together (std::simd::vec): a call passes them in vector registers.
   bool isArray() const { return Bound; }
+  bool isLanes() const { return Bound && getName() == "lanes_"; }
   Expr *getBound() const { return Bound; }
   void setBound(Expr *E) { Bound = E; }
 

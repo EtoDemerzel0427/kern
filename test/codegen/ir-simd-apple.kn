@@ -1,0 +1,38 @@
+// REQUIRES: apple-arm64
+// RUN: %plain_kernc -O2 --emit-llvm %s -o - | FileCheck %s
+// RUN: %plain_kernc -O2 -mcpu=apple-m2 --emit-llvm %s -o - | FileCheck %s --check-prefix=M2
+//
+// std::simd (spec §4.5, §15): a vec is passed as one vector, each operation
+// is one operation of LLVM's on it, and dot_add is the processor's own
+// instruction, which the optimizer does not find by itself. usdot came with
+// the M2; before that it is two sdot.
+import std;
+import std.simd;
+using std::simd::vec;
+
+// CHECK-LABEL: define {{.*}}<4 x float> @_K6scaled{{.*}}(<4 x float> {{.*}}, <4 x float> {{.*}}, float
+// CHECK: fmul <4 x float>
+// CHECK-NEXT: fadd <4 x float>
+// CHECK-NEXT: ret <4 x float>
+export vec<float, 4> scaled(vec<float, 4> x, vec<float, 4> y, float k) { return x + y * k; }
+
+// CHECK-LABEL: define {{.*}}@_K5found
+// CHECK: icmp eq <16 x i8>
+// CHECK-NEXT: bitcast <16 x i1> {{.*}} to i16
+// CHECK-NEXT: zext i16
+// CHECK-NEXT: ret i64
+export uint64_t found(const uint8_t* control, uint8_t mark) {
+    return vec<uint8_t, 16>::load_unchecked(control).equal(vec<uint8_t, 16>(mark)).bits();
+}
+
+// CHECK-LABEL: define {{.*}}@_K3dot
+// CHECK-COUNT-2: call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8
+// CHECK: ret
+// M2-LABEL: define {{.*}}@_K3dot
+// M2: call <4 x i32> @llvm.aarch64.neon.usdot.v4i32.v16i8
+// M2-NEXT: ret
+export vec<int32_t, 4> dot(vec<int32_t, 4> sums, vec<uint8_t, 16> a, vec<int8_t, 16> b) {
+    return std::simd::dot_add(sums, a, b);
+}
+
+int32_t main() { return 0; }

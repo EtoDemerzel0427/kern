@@ -1,0 +1,42 @@
+// What std::simd does not let through (spec §4.5).
+// RUN: not %kernc %s 2>&1 | FileCheck %s --implicit-check-not=error:
+import std;
+import std.simd;
+namespace simd = std::simd;
+using V = simd::vec<int32_t, 4>;
+
+int32_t main() {
+    V a = {1, 2, 3, 4};
+    V b = {5, 6, 7, 8};
+    // The storage is the library's.
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: 'lanes_' is the storage of 'std::simd::vec<int32_t, 4>'; use '[]' and 'set', or 'to_array()'
+    auto x = a.lanes_;
+    // No machine divides integers by lanes.
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: 'operator/' cannot be called: its constraint is not satisfied
+    auto c = a / b;
+    // No number becomes one of another type, and none becomes a vec by itself.
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: no 'operator+' accepts these operands
+    auto d = a + 1.5;
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: no 'operator+' accepts these operands
+    auto k = a + simd::vec<int32_t, 8>();
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: cannot initialize a variable of type 'std::simd::vec<int32_t, 4>' with a value of type 'int32_t'
+    V h = 3;
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: cannot initialize a variable of type 'std::simd::vec<float, 4>'
+    simd::vec<float, 4> j = a;
+    // A mask is not a condition: any() or all() is.
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: a condition must have type 'bool', not 'std::simd::mask<int32_t, 4>'
+    if (a.less(b)) {
+        return 1;
+    }
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: operator '<' cannot be applied
+    bool e = a < b;
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: the constraint of 'sqrt' is not satisfied
+    auto i = simd::sqrt(a);
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: cannot assign to a temporary value
+    a[0] = 3;
+    // CHECK: error: static assertion failed: the number of lanes is a power of 2 from 2 to 64
+    simd::vec<int32_t, 3> three;
+    // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: 'vec<bool, 4>' cannot be used: the constraint of 'vec' is not satisfied
+    simd::vec<bool, 4> flags;
+    return 0;
+}

@@ -276,6 +276,22 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
     return B.cpuCounter(kir::CpuCounter::OrderedTicks, E->Ty);
   if (E->Fn == BuiltinFn::CpuTicksFrequency)
     return B.cpuCounter(kir::CpuCounter::Frequency, E->Ty);
+  if (E->Fn == BuiltinFn::Lanes) {
+    LaneOp How = LaneOp(Constant(0));
+    bool Writes = How < LaneOp::Sum;
+    // The addresses and numbers it works on, then the indices.
+    size_t End = How == LaneOp::Permute ? 4 : E->Args.size();
+    llvm::SmallVector<Value, 4> Operands;
+    for (size_t I = 2; I != End; ++I)
+      Operands.push_back(value(E->Args[I]));
+    llvm::SmallVector<uint32_t, 17> Indices;
+    for (size_t I = End; I != E->Args.size(); ++I)
+      Indices.push_back(Constant(I));
+    if (How == LaneOp::DotAdd)
+      Indices.push_back(E->Args[4]->Ty->getPointee()->isSignedInteger());
+    QualType To = Writes ? E->Args[2]->Ty->getPointee().withoutConst() : T;
+    return B.lanes(How, Constant(1), T, To, Operands, Indices, E->Ty);
+  }
   Value First = value(E->Args[0]);
   auto Update = [&](kir::AtomicUpdate How) {
     return B.atomicUpdate(How, value(E->Args[1]), First, T, Order(2));
@@ -346,6 +362,8 @@ Value Lowerer::Impl::builtin(const hir::Builtin *E) {
   case BuiltinFn::ArgumentText:
   case BuiltinFn::TargetOS:
   case BuiltinFn::TargetArch:
+  case BuiltinFn::TargetVectorBytes:
+  case BuiltinFn::Lanes:
   case BuiltinFn::CpuTicks:
   case BuiltinFn::CpuTicksOrdered:
   case BuiltinFn::CpuTicksFrequency:

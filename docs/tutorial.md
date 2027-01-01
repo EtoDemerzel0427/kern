@@ -466,6 +466,7 @@ LOGSTAT_TOP is 5
 | `std::map`、`std::set` | `std::flat_map`、`std::flat_set`；不需要顺序就用 `std::unordered_map` |
 | `std::cout << x << "\n"` | `std::println("{}", x)` |
 | `throw`、`catch` | 返回 `std::expected`，用 `try` 往上交 |
+| `_mm_add_ps`、`vaddq_f32` 这类 SIMD 函数 | `import std.simd;`，`std::simd::vec<float, 4>` 直接用 `+` |
 | `new T(...)` | `std::make_unique<T>(...)` |
 | `#define N 10` | `constexpr int32_t N = 10;` |
 | `#ifdef __APPLE__` | `if constexpr (std::target::os == std::os::macos)` |

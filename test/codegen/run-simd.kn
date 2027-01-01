@@ -1,0 +1,233 @@
+// Each operation of std::simd gives in every lane what the operation on one
+// number gives, in the program and while compiling.
+// RUN: %kernc %s -o %t && %t | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 %s -o %t2 && %t2 | FileCheck %s --match-full-lines
+// RUN: %kernc -O2 -mcpu=native %s -o %t3 && %t3 | FileCheck %s --match-full-lines
+// CHECK:      lanes: true
+// CHECK-NEXT: conversions: true
+// CHECK-NEXT: dot products: true
+// CHECK-NEXT: memory: 3 5 7 9 11 1
+import std;
+import std.simd;
+
+namespace simd = std::simd;
+
+/// Numbers that make the operations wrap, saturate and compare oddly.
+template <typename T, size_t N>
+constexpr simd::vec<T, N> numbers(uint64_t seed) {
+    simd::vec<T, N> v;
+    for (size_t i = 0; i < N; ++i) {
+        seed = seed * 6364136223846793005 + 1442695040888963407;
+        uint64_t x = seed >> 29;
+        if constexpr (std::integral<T>) {
+            T ends = (x & 8) != 0 ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
+            v.set(i, x % 5 == 0 ? ends : x % 5 == 1 ? T(x >> 8) % T(7) : T(x >> 8));
+        } else {
+            v.set(i, x % 9 == 0 ? T(0) : T(int64_t(x % 20000) - 10000) / T(8));
+        }
+    }
+    return v;
+}
+
+template <typename T, size_t N>
+constexpr bool check() {
+    using V = simd::vec<T, N>;
+    using M = simd::mask<T, N>;
+    bool ok = true;
+    for (uint64_t round = 1; round < 4; ++round) {
+        V a = numbers<T, N>(round);
+        V b = numbers<T, N>(round * 77 + 5);
+        M less = a.less(b);
+        M same = a.equal(b);
+        V sum = a + b;
+        V difference = a - b;
+        V product = a * b;
+        V smaller = simd::min(a, b);
+        V larger = simd::max(a, b);
+        V chosen = simd::select(less | same, b, a);
+        V opposite = -a;
+        V shifted = T(3) * a + T(1);
+        T smallest = a[0];
+        T largest = a[0];
+        uint64_t bits = 0;
+        for (size_t i = 0; i < N; ++i) {
+            ok = ok && sum[i] == T(a[i] + b[i]) && difference[i] == T(a[i] - b[i]);
+            ok = ok && product[i] == T(a[i] * b[i]) && opposite[i] == T(-a[i]);
+            ok = ok && less[i] == (a[i] < b[i]) && same[i] == (a[i] == b[i]);
+            ok = ok && a.less_equal(b)[i] == (a[i] <= b[i]) && a.greater(b)[i] == (a[i] > b[i]);
+            ok = ok && a.greater_equal(b)[i] == (a[i] >= b[i]);
+            ok = ok && smaller[i] == std::min(a[i], b[i]) && larger[i] == std::max(a[i], b[i]);
+            ok = ok && chosen[i] == (a[i] <= b[i] ? b[i] : a[i]);
+            ok = ok && shifted[i] == T(T(T(3) * a[i]) + T(1));
+            ok = ok && (!less)[i] != less[i] && (less ^ same)[i] == (a[i] <= b[i]);
+            smallest = std::min(smallest, a[i]);
+            largest = std::max(largest, a[i]);
+            bits |= uint64_t(a[i] < b[i]) << uint64_t(i);
+        }
+        ok = ok && less.bits() == bits && less.any() == (bits != 0) && less.none() == (bits == 0);
+        ok = ok && less.count() == size_t(std::popcount(bits)) && (less | !less).all();
+        ok = ok && less.all() == (size_t(std::popcount(bits)) == N);
+        ok = ok && simd::reduce_min(a) == smallest && simd::reduce_max(a) == largest;
+        ok = ok && a == a && (a == b) == same.all() && V(a.to_array()) == a;
+        if constexpr (std::integral<T>) {
+            T total = 0;
+            V both = a & b;
+            V either = a | b;
+            V one = a ^ b;
+            for (size_t i = 0; i < N; ++i) {
+                total = T(total + a[i]);
+                ok = ok && both[i] == T(a[i] & b[i]) && either[i] == T(a[i] | b[i]);
+                ok = ok && one[i] == T(a[i] ^ b[i]) && (~a)[i] == T(~a[i]);
+                for (int32_t n = 0; n < int32_t(8 * sizeof(T)); n += 3) {
+                    ok = ok && (a << n)[i] == T(a[i] << n) && (a >> n)[i] == T(a[i] >> n);
+                }
+            }
+            ok = ok && simd::reduce_add(a) == total;
+            if constexpr (sizeof(T) <= 4) {
+                V high = simd::mul_high(a, b);
+                for (size_t i = 0; i < N; ++i) {
+                    int64_t wide = int64_t(a[i]) * int64_t(b[i]);
+                    ok = ok && high[i] == T(wide >> int32_t(8 * sizeof(T)));
+                }
+            }
+        } else {
+            V quotient = a / (b + T(2000));
+            V root = simd::sqrt(simd::abs(a));
+            for (size_t i = 0; i < N; ++i) {
+                ok = ok && quotient[i] == a[i] / (b[i] + T(2000));
+                ok = ok && root[i] == std::sqrt(std::abs(a[i]));
+                ok = ok && simd::floor(a)[i] == std::floor(a[i]);
+                ok = ok && simd::ceil(a)[i] == std::ceil(a[i]);
+                ok = ok && simd::trunc(a)[i] == std::trunc(a[i]);
+                ok = ok && simd::round(a)[i] == std::round(a[i]);
+            }
+        }
+        if constexpr (std::signed_integral<T>) {
+            for (size_t i = 0; i < N; ++i) {
+                ok = ok && simd::abs(a)[i] == std::abs(a[i]);
+            }
+        }
+        // Halves, and the lanes of two in turn.
+        if constexpr (N >= 4) {
+            ok = ok && simd::concat(simd::low(a), simd::high(a)) == a;
+            auto mixed = simd::interleave(simd::low(a), simd::high(a));
+            for (size_t i = 0; i < N / 2; ++i) {
+                ok = ok && mixed[2 * i] == a[i] && mixed[2 * i + 1] == a[N / 2 + i];
+            }
+            auto turned = simd::permute<3, 2, 1, 0>(a);
+            ok = ok && turned[0] == a[3] && turned[1] == a[2] && turned[3] == a[0];
+        }
+    }
+    return ok;
+}
+
+template <typename T>
+constexpr bool check_lanes() {
+    bool ok = check<T, 2>() && check<T, 4>() && check<T, 8>();
+    if constexpr (sizeof(T) <= 4) {
+        ok = ok && check<T, 16>();
+    }
+    if constexpr (sizeof(T) == 1) {
+        ok = ok && check<T, 64>();
+    }
+    return ok;
+}
+
+/// x as a U: the nearest there is.
+template <typename U, typename T>
+constexpr U nearest(T x) {
+    if (x < T(0)) {
+        if constexpr (!std::signed_integral<U>) {
+            return 0;
+        } else {
+            return int64_t(x) < int64_t(std::numeric_limits<U>::min())
+                       ? std::numeric_limits<U>::min() : U(x);
+        }
+    }
+    return uint64_t(x) > uint64_t(std::numeric_limits<U>::max())
+               ? std::numeric_limits<U>::max() : U(x);
+}
+
+template <typename T, typename U>
+constexpr bool check_convert() {
+    auto a = numbers<T, 8>(99);
+    auto b = simd::convert<U>(a);
+    bool ok = true;
+    for (size_t i = 0; i < 8; ++i) {
+        ok = ok && b[i] == U(a[i]);
+    }
+    if constexpr (std::integral<T> && std::integral<U>) {
+        auto c = simd::convert_saturating<U>(a);
+        for (size_t i = 0; i < 8; ++i) {
+            ok = ok && c[i] == nearest<U>(a[i]);
+        }
+    }
+    return ok;
+}
+template <typename T, typename... Us>
+constexpr bool check_from() { return (check_convert<T, Us>() && ...); }
+template <typename... Ts>
+constexpr bool check_conversions() { return (check_from<Ts, Ts...>() && ...); }
+
+template <typename A, typename B, size_t N>
+constexpr bool check_dot() {
+    bool ok = true;
+    for (uint64_t round = 1; round < 6; ++round) {
+        auto a = numbers<A, 4 * N>(round);
+        auto b = numbers<B, 4 * N>(round + 50);
+        auto sums = numbers<int32_t, N>(round);
+        auto r = simd::dot_add(sums, a, b);
+        for (size_t i = 0; i < N; ++i) {
+            int32_t x = sums[i];
+            for (size_t j = 4 * i; j < 4 * i + 4; ++j) {
+                x += int32_t(a[j]) * int32_t(b[j]);
+            }
+            ok = ok && r[i] == x;
+        }
+    }
+    return ok;
+}
+template <typename A, typename B>
+constexpr bool check_dots() {
+    return check_dot<A, B, 2>() && check_dot<A, B, 4>() && check_dot<A, B, 8>() &&
+           check_dot<A, B, 16>();
+}
+constexpr bool all_dots() {
+    return check_dots<uint8_t, int8_t>() && check_dots<int8_t, uint8_t>() &&
+           check_dots<int8_t, int8_t>() && check_dots<uint8_t, uint8_t>();
+}
+
+// While compiling.
+static_assert(check<int8_t, 8>() && check<uint16_t, 4>() && check<int32_t, 4>());
+static_assert(check<uint64_t, 2>() && check<float, 4>() && check<double, 2>());
+static_assert(check_convert<int32_t, uint8_t>() && check_convert<float, int16_t>());
+static_assert(check_dot<uint8_t, int8_t, 4>() && check_dot<int8_t, int8_t, 4>());
+
+// y[i] += k * x[i]
+void axpy(float k, std::span<const float> x, std::span<float> y) {
+    using V = simd::vec<float, simd::native_lanes<float>>;
+    size_t i = 0;
+    for (; i < x.size(); i += V::size()) {
+        V sum = V::load_partial(y, i) + k * V::load_partial(x, i);
+        sum.store_partial(y, i);
+    }
+}
+
+int32_t main() {
+    std::println("lanes: {}", check_lanes<int8_t>() && check_lanes<uint8_t>() &&
+                 check_lanes<int16_t>() && check_lanes<uint16_t>() && check_lanes<int32_t>() &&
+                 check_lanes<uint32_t>() && check_lanes<int64_t>() && check_lanes<uint64_t>() &&
+                 check_lanes<float>() && check_lanes<double>());
+    std::println("conversions: {}", check_conversions<int8_t, uint8_t, int16_t, uint16_t, int32_t,
+                 uint32_t, int64_t, uint64_t, float, double>());
+    std::println("dot products: {}", all_dots());
+    std::vector<float> x = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+    std::vector<float> y = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    axpy(2.0f, x, y);
+    std::print("memory:");
+    for (float f : y) {
+        std::print(" {}", f);
+    }
+    std::println("");
+    return 0;
+}

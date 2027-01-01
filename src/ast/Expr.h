@@ -813,8 +813,68 @@ enum class BuiltinFn : uint8_t {
   AtomicFetchOr,
   AtomicFetchXor,
   AtomicCompareExchange,
-  AtomicFence, // the last one (findCompilerFn)
+  AtomicFence,
+  /// __builtin_target_vector_bytes(): how many bytes one vector
+  /// instruction of the processor works on, a size_t.
+  TargetVectorBytes,
+  /// __builtin_lanes(op, n, pointers...): op, a LaneOp, done to n numbers
+  /// at once. What std::simd is made with; the forms are at LaneOp.
+  Lanes, // the last one (findCompilerFn)
 };
+
+/// What __builtin_lanes does. The numbers are those of lane_op in
+/// lib/std/simd. Each works on n numbers of one type T that lie one after
+/// the other in memory, aligned as a T: everything is read before anything
+/// is written, so "to" may be one of the operands. "m" is a mask: integers
+/// with the sign and the width of T, 0 for no and -1 for yes.
+enum class LaneOp : uint8_t {
+  Splat, // (to, x): n times x
+  Copy,  // (to, a)
+  // (to, a), and the same as the operation on one number.
+  Neg,
+  Not,
+  Sqrt,
+  Floor,
+  Ceil,
+  Trunc,
+  Round,
+  FAbs,
+  // (to, a, b), also the same; the division is of floating-point numbers.
+  Add,
+  Sub,
+  Mul,
+  Div,
+  And,
+  Or,
+  Xor,
+  MulHigh, // of signed integers too
+  // (to, a, count), one int32_t for all; stops the program as the shift of
+  // one number does.
+  Shl,
+  Shr,
+  // (m, a, b)
+  Equal,
+  Less,
+  LessEqual,
+  Select,  // (to, m, a, b): a where m says yes
+  Convert, // (to, a), to numbers of another type: U(x) for each
+  /// (to, a, size, indices...): a has size numbers, the indices, n of them,
+  /// say which goes where. All are constants.
+  Permute,
+  /// (to, a, b): to each of the n numbers the products of the next four
+  /// of a and b are added, 8-bit integers. Wraps as int32_t does.
+  DotAdd,
+  // (a), the one number that n integers give together.
+  Sum,
+  Min,
+  Max,
+  AllOf, // and
+  AnyOf, // or
+  Bits,  // (m): a uint64_t with bit i set where m says yes
+};
+constexpr unsigned NumLaneOps = unsigned(LaneOp::Bits) + 1;
+/// "add", as KIR prints it.
+const char *getName(LaneOp O);
 
 /// How an atomic operation orders the other reads and writes of its thread
 /// for the threads that see it: C++'s, without consume. The numbers are

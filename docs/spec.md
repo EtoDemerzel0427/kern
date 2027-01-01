@@ -1019,8 +1019,9 @@ std::string s = std::format("{0}-{0}-{1:+}", "a", 3); // "a-a-+3"
   - 指针按地址算，`const char*` 也是，要按内容用 `std::string_view`。`pair`、`tuple`、`vector` 没有 `hash`，和 C++ 一样：用它们做键时自己写特化，说清楚怎么合起来。
   - `hash` 的结果每次运行都一样，没有随机种子：键由外部输入决定时，可以被人构造出大量冲突。C++ 的标准库也是这样，Rust 的 `HashMap` 默认用带随机种子的 SipHash。
 - **`unordered_map` 和 `unordered_set` 是开放寻址的表，不是 C++ 的"每个元素一个节点、桶里挂链表"。** 元素（`unordered_map` 是 `std::pair<const K, V>`，`unordered_set` 是键本身）连续放在一块内存里，另有一块内存给每个位置一个控制字节：空（`0x80`）、已删除（`0xfe`），或者这个位置上的键的 hash 的高 7 位。最多装到 7/8 满，再多就把容量翻倍。这是 `absl::flat_hash_map` 和 Rust `HashMap`（hashbrown）的做法。
-  - **一次看 8 个控制字节**：查找从 hash 的低位指定的位置开始，把从那里起的 8 个控制字节当成一个 64 位整数读进来，用几条整数运算同时找出其中"7 位和要找的键相同"的位置（`(x - 0x01…01) & ~x & 0x80…80`，`x` 是这 8 个字节和 7 位广播后的异或），只在这些位置比较键；这 8 个里有"空"就说明键不在。否则跳到下一组，跳的距离是 8、16、24……（按组的二次探测，容量是 2 的幂时每一组都会走到）。为了从任何位置起都能一次读 8 个字节，前 7 个控制字节在表尾再存一份。这是 absl 不用 SIMD 指令的那套实现（`GroupPortableImpl`）；absl 在 x86 上用 SSE2 一次看 16 个，Kern 还没有向量类型，两边的组宽不同。按位运算的匹配会把紧跟在一个真匹配后面、只差最低一位的字节也报成匹配（absl 注释里写着），多比较一次键，不会出错。
-  - **删除**：删掉的位置如果附近的空位说明"任何一次查找都没有因为一整组都满而越过它"，就直接变回"空"，否则标成"已删除"，等下次重建清掉。判断和 absl 一样：从这个位置往后数到第一个空位，加上往前数到第一个空位，不到 8 个。
+  - **查找一次看 16 个控制字节**：从 hash 的低位指定的位置开始，用一条向量指令把从那里起的 16 个控制字节和要找的 7 位比较，只在相同的位置比较键；这 16 个里有"空"就说明键不在。否则跳到下一组，跳的距离是 16、32、48……（按组的二次探测，容量是 2 的幂时每一组都会走到）。为了从任何位置起都能一次读 16 个字节，开头的控制字节在表尾再存 16 个。absl 在 x86 上用 SSE2 也是一次看 16 个，在 ARM 上看 8 个。
+  - **找空位和删除仍然一次看 8 个**，当成一个 64 位整数算。第一个 8 字节里几乎总有空位，而比较结果从向量寄存器搬到整数寄存器比比较本身还久：全用向量时插入慢 10% 到 32%。
+  - **删除**：删掉的位置如果往后 8 个、往前 8 个里都有空位，就没有一次查找会因为一整组都满而越过它，直接变回"空"；否则标成"已删除"，等下次重建清掉。
   - **为什么不照 C++ 做**：C++ 标准保证指向元素的引用在元素被删之前一直有效，还规定了桶的接口，这两条把实现钉死在节点上，代价是每次插入一次分配、每次查找多追一次指针。Kern 不给这个保证。
   - **代价**：表扩容之后，之前拿到的引用、指针、迭代器都失效（插入可能引起扩容），和 `vector` 一样；C++ 里 `auto& v = m[a]; m[b] = 1; v = 2;` 是对的，Kern 里是错的，而且编译器查不出来。没有 `bucket_count`、`load_factor`、`max_load_factor`、`extract`、`merge`。删除可能留下"已删除"标记（见上），要等下一次重建才清掉；删得多、插得少时表不会自己缩小。
   - 两块内存分开分配，没有合成一块，这是可以再做的优化，不影响接口。
@@ -1344,6 +1345,47 @@ auto words = line | views::split(' ') | std::to<std::vector<std::string>>();
 - 没有的：`lazy_split`（用 `split`）、`common`（不需要，末尾可以是另一个类型）、`counted`（用 `span`）、`istream`、`adjacent_transform`、把成员指针当函数（写 lambda）。写了会说明用什么代替。`zip` 的结果不能排序：它的元素是现做的一组引用。
 - 速度：`-O2` 下和 libc++ 一样或更快，`transform`、`zip`、`enumerate`、`iota`、`stride` 都能向量化。`filter` 后面接别的视图时不行，比手写的 `if` 慢约 8 倍（100 万个元素 2.8 ms 对 0.36 ms），libc++ 和 libstdc++ 也是这样：迭代器的 `++` 里有一个循环，LLVM 不会把它拆成一个 `if`。
 - 编译时间：导入 `std.views` 本身几乎不多花（`std` 约 0.6 s，不用缓存时），花在用到的视图的实例化上：一个有约 40 条管道的小程序是 1.0 s。
+
+#### SIMD（模块 `std.simd`）
+
+```cpp
+import std.simd;                            // 同时带来 std
+using floats = std::simd::vec<float, 4>;    // 4 个 float，用一条指令一起算
+
+// y[i] += k * x[i]
+void axpy(float k, std::span<const float> x, std::span<float> y) {
+    for (size_t i = 0; i < y.size(); i += 4) {
+        floats sum = floats::load_partial(y, i) + k * floats::load_partial(x, i);
+        sum.store_partial(y, i);
+    }
+}
+```
+
+普通循环由 LLVM 自动变成 SIMD，多数时候够用，先写循环。这个模块给自动做不到的地方用。设计的经过和实验在 [simd-plan.md](simd-plan.md)。
+
+- **`vec<T, N>`**：N 个 T。T 是整数、`float` 或 `double`，N 是 2 到 64 之间的 2 的幂。`vec<T, N>(x)` 每个都是 x；`vec<T, N> v = {a, b, c, d};` 一个一个给，个数不是 N 时程序停止，在编译期算的就是编译错误。`v[i]` 读一个，`v.set(i, x)` 改一个，都检查。
+- **N 必须写**。要跟着机器走时写 `std::simd::native_lanes<T>`，即一个向量寄存器装得下的个数，由 `-mcpu` 决定。N 可以比寄存器大，编译器拆成几条指令；但 LLVM 会高估取出其中一段的代价，热循环可能因此不展开、把中间结果留在内存里。Stockfish 里同一个循环，64 字节的 `vec` 是 2.24 s，`native_lanes` 的是 1.86 s。**热循环用 `native_lanes`。**
+- **读写**：`V::load(span, i)`、`v.store(span, i)` 越界时程序停止；`load_partial` 在不够 N 个时补零，`store_partial` 只写装得下的；`load_unchecked(p)`、`store_unchecked(p)` 用指针，不检查。不要求对齐。
+- **运算和一个数时相同**（§4.2）：两边同类型，整数回绕，乘加不融合，所以结果和机器无关。`+ - *`、浮点的 `/`、`& | ^ ~`、`<< >>`（移动的位数是一个 `int32_t`，超出范围时程序停止），一边可以是一个 `T`。没有整数除法，因为 NEON、SSE 和 AVX 都没有这种指令。
+- **比较**：`a.equal(b)`、`less`、`less_equal`、`greater`、`greater_equal` 得到 `mask<T, N>`，每个位置是真或假，有 `any`、`all`、`none`、`count`、`bits`（第 i 位是第 i 个）、`[]`、`set`、`! & | ^`。`mask` 不能当条件，要写 `any()` 或 `all()`。`a == b` 比较整个值，得到 `bool`（§5.6）；没有 `<`。
+- **函数**：`select(m, a, b)`、`min`、`max`、`clamp`、`abs`、`sqrt`、`floor`、`ceil`、`trunc`、`round`；`reduce_add`、`reduce_min`、`reduce_max`；`convert<U>`（同 `U(x)`）、`convert_saturating<U>`（放不下时取最大或最小值）；`permute<3, 2, 1, 0>(v)`、`low`、`high`、`concat`、`interleave`；`mul_high`（乘积的高一半）；`dot_add(sums, a, b)`，每个 `int32_t` 加上四对 8 位数的积。换成同样大小的另一种 `vec` 而不动字节，用 `std::bit_cast`。
+- **浮点数的 `reduce_add` 规定了顺序**：前一半加后一半，再对半加，4 个就是 `(a + c) + (b + d)`。浮点加法换了顺序结果会变，规定了才能每台机器一样。
+- **`dot_add` 用 CPU 的点积指令**：arm64 是 `sdot`、`udot`，M2 起有 `usdot`；x86-64 是 `vpdpbusd`，要 `-mcpu=alderlake`、`znver4` 或更新的。没有的用乘和加，结果一样。
+- **编译期也能用**，结果和运行时一样。
+- **和 C++26 `std::simd` 的差别**：
+
+  | C++26 | Kern | 为什么 |
+  |---|---|---|
+  | `vec<T>` 的个数随机器 | 必须写出来 | 换机器不会改变程序的意思 |
+  | `v == w` 是一排结果 | 是 `bool`，逐个比用 `equal` | `==` 都返回 `bool`（§5.6） |
+  | `unchecked_load` 越界是 UB | `load` 检查，不检查的是 `load_unchecked` | 和容器的 `[]`、`unchecked` 一致 |
+  | 整数可以除 | 不能 | 没有这种指令，写出来看不出它慢 |
+  | 浮点 `reduce` 的顺序不规定 | 规定 | 每台机器结果一样 |
+  | 标量在值不变时隐式变成向量 | 只在算术里可以混写 | 没有隐式转换 |
+  | 没有点积、取高位乘、饱和转换 | 有 | 移植 Stockfish 要用 |
+
+- 代价：-O0 下每个运算符是一次函数调用，这时用它没有意义。x86-64 默认只按最早的指令集编，向量是 16 字节。没有 gather/scatter，也没有长度可变的向量（SVE）；不能在运行时按 CPU 选代码。
+- 测试：`test/codegen/run-simd.kn`（每种运算和逐个算的结果比，运行时和编译期）、`run-simd-checks.kn`、`ir-simd-apple.kn`、`ir-simd-x86.kn`、`test/modules/simd.kn`、`test/sema/simd-errors.kn`。
 
 #### 文件和标准输入
 
@@ -3323,7 +3365,9 @@ if.then.5:
 
 **校验。** `src/kir/Verify.cpp` 检查一个函数是否守 KIR 的规则：每个基本块恰好以一条跳转、分支或返回结束；一条指令用到的值在到达它的每条路径上都已经算出来；操作数的种类和指令要求的一致；调用传的值和被调函数的签名对得上。违反规则一定是编译器自己的错，不是被编译程序的错。带断言的构建（测试用的就是）默认每个函数都校验，发布构建用 `--verify-kir` 打开。
 
-后端（`src/codegen/`）只做直译，不再知道任何语言规则，约 1950 行，大部分是 Itanium ABI 的虚函数表、VTT 和 thunk：这些属于目标平台的约定，放在后端是对的。
+**SIMD。** `std.simd` 的 `vec` 和 `mask` 是普通的类模板，唯一的成员写成 `T lanes_[N];`，和 `std::array` 的 `elems_` 一样只有标准库能写。所有运算都经过一个内建函数 `__builtin_lanes(做什么, N, 指针...)`，在 KIR 里是一条 `Lanes` 指令。后端把它翻译成 LLVM 的向量运算；解释器对每个位置执行一次标量指令，所以编译期的结果和标量一定相同。`dot_add` 要按 CPU 的特性自己选指令：LLVM 认不出写成循环的点积，它通用的 `partial.reduce.add` 也不能用，因为那只保证总和，拆开时各个位置会混在一起。
+
+后端（`src/codegen/`）只做直译，不再知道任何语言规则，约 4000 行，其中不少是 Itanium ABI 的虚函数表、VTT 和 thunk：这些属于目标平台的约定，放在后端是对的。
 
 **目标处理器和 clang 不加 `-march`、`-mtune` 时一样**（`kern::defaultTargetCPU`）：arm64 macOS 上为 Apple M1 生成代码（所有 Apple 芯片的 Mac 都能跑），按 `apple-m5` 调度；x86-64 macOS 是 `penryn`，x86-64 Linux 是 `x86-64`，arm64 Linux 是 `generic`。每个函数带 `"target-cpu"` 和 `"tune-cpu"` 属性，和 clang 的一样，因为 LLVM 的优化和代码生成按函数问这两个值。以前 Kern 给的是 `generic`：同一段代码比 clang 编的慢，`std::to_chars` 的最短形式慢了约 4 ns（§4.5）。测试：`test/codegen/ir-target-cpu.kn`、`ir-target-cpu-apple.kn`。
 
@@ -3504,6 +3548,7 @@ Declare w : int64_t
 
 - **能按位拷贝（`std::is_trivially_copyable_v`）、不超过 16 字节的类，传参和返回都放在一两个寄存器里**，每个寄存器 8 字节；`std::string_view`、`std::span`、`std::optional<int32_t>` 都是。指针仍按指针传，不变成整数，优化器还知道它指向哪里。
 - 成员是 1 到 4 个同一种浮点数的（`struct Vec3 { float x, y, z; }`），放在浮点寄存器里，和 C++ 在 arm64 上一样。
+- `std::simd` 的 `vec` 和 `mask` 作为一个 LLVM 向量传，多大都一样。拆成两半的话，内联以后还会留下拼接的指令。
 - 空类（没有捕获的 lambda、`std::less<>`）什么都不传。
 - 其余的类，实参是指向调用方所做拷贝的指针，返回值写进调用方提供的内存（隐藏的第一个参数）。
 

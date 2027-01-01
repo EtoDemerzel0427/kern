@@ -2,7 +2,7 @@
 """Kern's std::unordered_set and unordered_map against libc++ and libstdc++
 (spec §4.5).
 
-Kern's table is open addressing and compares eight control bytes at a
+Kern's table is open addressing and compares sixteen control bytes at a
 time; bytewise::set (kn/bytewise/) is the same table walking the bytes
 one by one, so that the two Kern columns differ in that alone. C++'s
 tables are chained nodes.
@@ -31,7 +31,7 @@ def run(exe, table, job, n, reps):
 print("key comparisons per lookup (found, not found)")
 for n, load in ((458752, "7/16"), (917504, "7/8")):
     print(f"  {n} keys, Kern's table {load} full")
-    for label, exe, table in (("Kern, 8 bytes at a time", kn, 0), ("Kern, byte by byte", kn, 1),
+    for label, exe, table in (("Kern, 16 bytes at a time", kn, 0), ("Kern, byte by byte", kn, 1),
                               ("libc++", libcxx, 0), ("libstdc++", libstdcxx, 0)):
         hit, miss = run(exe, table, 9, n, 1)
         print(f"    {label:24} {hit}  {miss}")

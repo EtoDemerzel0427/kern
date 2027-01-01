@@ -1,0 +1,346 @@
+// std::simd: several numbers in one value, worked on by one instruction.
+//
+//     import std.simd;
+//     using floats = std::simd::vec<float, 4>;
+//     floats sum = floats::load(y, i) + k * floats::load(x, i);
+//
+// LLVM turns most loops into such instructions by itself. This is for the
+// ones where it does not. The operations mean what they mean for one number
+// (spec §4.2), so the answers are the same on every machine: integers wrap,
+// nothing is promoted, a multiplication and an addition are not fused.
+//
+// How it differs from C++26's <simd> is in spec §4.5; in short: the number
+// of lanes is always written, "==" compares whole values and gives a bool
+// while "a.equal(b)" gives a mask, load and store check, and there is no
+// division of integers, which no machine has.
+//
+// The numbers are the one member, "T lanes_[N]", which only the standard
+// library can write: a call passes them in vector registers. All the work is
+// done by __builtin_lanes.
+
+export import std;
+
+using lane_op = std::lane_op_;
+
+/// What a lane can be.
+export template <typename T>
+concept lane = std::integral<T> || std::floating_point<T>;
+
+/// How many lanes there can be: a power of 2 from 2 to 64.
+constexpr bool is_lane_count(size_t n) {
+    return n >= 2 && n <= 64 && std::has_single_bit(n);
+}
+
+/// How many Ts one instruction of the processor works on. It depends on
+/// the machine the program is compiled for (-mcpu).
+export template <typename T>
+constexpr size_t native_lanes = __builtin_target_vector_bytes() / sizeof(T);
+
+/// The integer as wide as a T that a mask for Ts is made of: 0 or -1.
+template <size_t Size>
+struct mask_lane;
+template <>
+struct mask_lane<1> { using type = int8_t; };
+template <>
+struct mask_lane<2> { using type = int16_t; };
+template <>
+struct mask_lane<4> { using type = int32_t; };
+template <>
+struct mask_lane<8> { using type = int64_t; };
+
+/// Yes or no for each lane of a vec<T, N>: what comparing two gives.
+export template <lane T, size_t N>
+class mask {
+    static_assert(is_lane_count(N), "the number of lanes is a power of 2 from 2 to 64");
+
+  public:
+    typename mask_lane<sizeof(T)>::type lanes_[N];
+
+    /// No everywhere.
+    constexpr mask() : lanes_{} {}
+    /// The same everywhere.
+    constexpr mask(bool yes) : lanes_{} {
+        __builtin_lanes(lane_op::splat, N, &lanes_,
+                        typename mask_lane<sizeof(T)>::type(yes ? -1 : 0));
+    }
+
+    static constexpr size_t size() { return N; }
+
+    constexpr bool operator[](size_t i,
+            std::source_location at = std::source_location::current()) const {
+        if (i >= N) {
+            std::fail_index_(c"std::simd::mask", i, N, at);
+        }
+        return (&lanes_)[i] != 0;
+    }
+    constexpr void set(size_t i, bool yes,
+            std::source_location at = std::source_location::current()) {
+        if (i >= N) {
+            std::fail_index_(c"std::simd::mask", i, N, at);
+        }
+        (&lanes_)[i] = typename mask_lane<sizeof(T)>::type(yes ? -1 : 0);
+    }
+
+    constexpr bool any() const { return __builtin_lanes(lane_op::any_of, N, &lanes_) != 0; }
+    constexpr bool all() const { return __builtin_lanes(lane_op::all_of, N, &lanes_) != 0; }
+    constexpr bool none() const { return !any(); }
+    /// How many lanes say yes.
+    constexpr size_t count() const { return size_t(std::popcount(bits())); }
+    /// Bit i is lane i.
+    constexpr uint64_t bits() const { return __builtin_lanes(lane_op::bits, N, &lanes_); }
+
+    constexpr mask operator!() const {
+        mask r;
+        __builtin_lanes(lane_op::bit_not, N, &r.lanes_, &lanes_);
+        return r;
+    }
+    friend constexpr mask operator&(mask a, mask b) {
+        __builtin_lanes(lane_op::bit_and, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr mask operator|(mask a, mask b) {
+        __builtin_lanes(lane_op::bit_or, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr mask operator^(mask a, mask b) {
+        __builtin_lanes(lane_op::bit_xor, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    constexpr mask& operator&=(mask b) { return *this = *this & b; }
+    constexpr mask& operator|=(mask b) { return *this = *this | b; }
+    constexpr mask& operator^=(mask b) { return *this = *this ^ b; }
+    /// Whether the two say the same everywhere.
+    friend constexpr bool operator==(mask a, mask b) { return (a ^ b).none(); }
+};
+
+/// N numbers of type T.
+export template <lane T, size_t N>
+class vec {
+    static_assert(is_lane_count(N), "the number of lanes is a power of 2 from 2 to 64");
+
+  public:
+    using value_type = T;
+    using mask_type = mask<T, N>;
+    T lanes_[N];
+
+    /// Zero everywhere.
+    constexpr vec() : lanes_{} {}
+    /// "vec<float, 4>(x)": x everywhere.
+    constexpr vec(T x) : lanes_{} { __builtin_lanes(lane_op::splat, N, &lanes_, x); }
+    /// "vec<int32_t, 4> v = {1, 2, 3, 4};": one value for each lane.
+    /// Stops the program if there are more or fewer.
+    constexpr vec(std::initializer_list<T> values,
+                  std::source_location at = std::source_location::current()) : lanes_{} {
+        if (values.size() != N) {
+            std::panic(c"std::simd::vec: the list does not have one value for each lane", at);
+        }
+        __builtin_lanes(lane_op::copy, N, &lanes_, values.begin());
+    }
+    constexpr vec(const std::array<T, N>& values) : lanes_{} {
+        __builtin_lanes(lane_op::copy, N, &lanes_, values.begin());
+    }
+    constexpr std::array<T, N> to_array() const {
+        std::array<T, N> r{};
+        __builtin_lanes(lane_op::copy, N, r.data(), &lanes_);
+        return r;
+    }
+
+    static constexpr size_t size() { return N; }
+
+    //===--- Memory ----------------------------------------------------===//
+
+    /// The N numbers from number at on. Stops the program if there are not
+    /// as many.
+    static constexpr vec load(std::span<const T> from, size_t at = 0,
+            std::source_location where = std::source_location::current()) {
+        check_room(from.size(), at, where);
+        return load_unchecked(from.data() + at);
+    }
+    static constexpr vec load_unchecked(const T* from) {
+        vec r;
+        __builtin_lanes(lane_op::copy, N, &r.lanes_, from);
+        return r;
+    }
+    /// As load, but where the numbers end, zeros follow.
+    static constexpr vec load_partial(std::span<const T> from, size_t at = 0,
+            std::source_location where = std::source_location::current()) {
+        size_t rest = check_start(from.size(), at, where);
+        if (rest >= N) {
+            return load_unchecked(from.data() + at);
+        }
+        vec r;
+        for (size_t i = 0; i < rest; ++i) {
+            (&r.lanes_)[i] = from.unchecked(at + i);
+        }
+        return r;
+    }
+
+    constexpr void store(std::span<T> to, size_t at = 0,
+            std::source_location where = std::source_location::current()) const {
+        check_room(to.size(), at, where);
+        store_unchecked(to.data() + at);
+    }
+    constexpr void store_unchecked(T* to) const {
+        __builtin_lanes(lane_op::copy, N, to, &lanes_);
+    }
+    /// As store, but only the numbers there is room for.
+    constexpr void store_partial(std::span<T> to, size_t at = 0,
+            std::source_location where = std::source_location::current()) const {
+        size_t rest = check_start(to.size(), at, where);
+        if (rest >= N) {
+            store_unchecked(to.data() + at);
+            return;
+        }
+        for (size_t i = 0; i < rest; ++i) {
+            to.unchecked(at + i) = (&lanes_)[i];
+        }
+    }
+
+    //===--- One lane --------------------------------------------------===//
+
+    constexpr T operator[](size_t i,
+            std::source_location at = std::source_location::current()) const {
+        if (i >= N) {
+            std::fail_index_(c"std::simd::vec", i, N, at);
+        }
+        return (&lanes_)[i];
+    }
+    constexpr void set(size_t i, T x,
+            std::source_location at = std::source_location::current()) {
+        if (i >= N) {
+            std::fail_index_(c"std::simd::vec", i, N, at);
+        }
+        (&lanes_)[i] = x;
+    }
+
+    //===--- Arithmetic ------------------------------------------------===//
+
+    constexpr vec operator-() const {
+        vec r;
+        __builtin_lanes(lane_op::neg, N, &r.lanes_, &lanes_);
+        return r;
+    }
+    constexpr vec operator~() const requires std::integral<T> {
+        vec r;
+        __builtin_lanes(lane_op::bit_not, N, &r.lanes_, &lanes_);
+        return r;
+    }
+
+    friend constexpr vec operator+(vec a, vec b) {
+        __builtin_lanes(lane_op::add, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr vec operator-(vec a, vec b) {
+        __builtin_lanes(lane_op::sub, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr vec operator*(vec a, vec b) {
+        __builtin_lanes(lane_op::mul, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr vec operator/(vec a, vec b) requires std::floating_point<T> {
+        __builtin_lanes(lane_op::div, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr vec operator&(vec a, vec b) requires std::integral<T> {
+        __builtin_lanes(lane_op::bit_and, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr vec operator|(vec a, vec b) requires std::integral<T> {
+        __builtin_lanes(lane_op::bit_or, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+    friend constexpr vec operator^(vec a, vec b) requires std::integral<T> {
+        __builtin_lanes(lane_op::bit_xor, N, &a.lanes_, &a.lanes_, &b.lanes_);
+        return a;
+    }
+
+    // One number with each lane.
+    friend constexpr vec operator+(vec a, T x) { return a + vec(x); }
+    friend constexpr vec operator+(T x, vec b) { return vec(x) + b; }
+    friend constexpr vec operator-(vec a, T x) { return a - vec(x); }
+    friend constexpr vec operator-(T x, vec b) { return vec(x) - b; }
+    friend constexpr vec operator*(vec a, T x) { return a * vec(x); }
+    friend constexpr vec operator*(T x, vec b) { return vec(x) * b; }
+    friend constexpr vec operator/(vec a, T x) requires std::floating_point<T> {
+        return a / vec(x);
+    }
+    friend constexpr vec operator/(T x, vec b) requires std::floating_point<T> {
+        return vec(x) / b;
+    }
+    friend constexpr vec operator&(vec a, T x) requires std::integral<T> { return a & vec(x); }
+    friend constexpr vec operator|(vec a, T x) requires std::integral<T> { return a | vec(x); }
+    friend constexpr vec operator^(vec a, T x) requires std::integral<T> { return a ^ vec(x); }
+
+    /// Every lane by the same number of bits. As for one number, count is
+    /// from 0 to below the width, or the program stops.
+    constexpr vec operator<<(int32_t count) const requires std::integral<T> {
+        vec r;
+        __builtin_lanes(lane_op::shl, N, &r.lanes_, &lanes_, count);
+        return r;
+    }
+    constexpr vec operator>>(int32_t count) const requires std::integral<T> {
+        vec r;
+        __builtin_lanes(lane_op::shr, N, &r.lanes_, &lanes_, count);
+        return r;
+    }
+
+    constexpr vec& operator+=(vec b) { return *this = *this + b; }
+    constexpr vec& operator-=(vec b) { return *this = *this - b; }
+    constexpr vec& operator*=(vec b) { return *this = *this * b; }
+    constexpr vec& operator/=(vec b) requires std::floating_point<T> { return *this = *this / b; }
+    constexpr vec& operator&=(vec b) requires std::integral<T> { return *this = *this & b; }
+    constexpr vec& operator|=(vec b) requires std::integral<T> { return *this = *this | b; }
+    constexpr vec& operator^=(vec b) requires std::integral<T> { return *this = *this ^ b; }
+    constexpr vec& operator+=(T x) { return *this = *this + vec(x); }
+    constexpr vec& operator-=(T x) { return *this = *this - vec(x); }
+    constexpr vec& operator*=(T x) { return *this = *this * vec(x); }
+    constexpr vec& operator/=(T x) requires std::floating_point<T> {
+        return *this = *this / vec(x);
+    }
+    constexpr vec& operator<<=(int32_t count) requires std::integral<T> {
+        return *this = *this << count;
+    }
+    constexpr vec& operator>>=(int32_t count) requires std::integral<T> {
+        return *this = *this >> count;
+    }
+
+    //===--- Comparison ------------------------------------------------===//
+
+    /// Lane by lane. A NaN is not equal to, below or above anything.
+    constexpr mask_type equal(vec b) const {
+        mask_type r;
+        __builtin_lanes(lane_op::equal, N, &r.lanes_, &lanes_, &b.lanes_);
+        return r;
+    }
+    constexpr mask_type less(vec b) const {
+        mask_type r;
+        __builtin_lanes(lane_op::less, N, &r.lanes_, &lanes_, &b.lanes_);
+        return r;
+    }
+    constexpr mask_type less_equal(vec b) const {
+        mask_type r;
+        __builtin_lanes(lane_op::less_equal, N, &r.lanes_, &lanes_, &b.lanes_);
+        return r;
+    }
+    constexpr mask_type greater(vec b) const { return b.less(*this); }
+    constexpr mask_type greater_equal(vec b) const { return b.less_equal(*this); }
+
+    /// Whether all lanes are equal.
+    friend constexpr bool operator==(vec a, vec b) { return a.equal(b).all(); }
+
+  private:
+    /// How many numbers there are from at on.
+    static constexpr size_t check_start(size_t size, size_t at, std::source_location where) {
+        if (at > size) {
+            std::fail_index_(c"std::simd::vec", at, size, where);
+        }
+        return size - at;
+    }
+    static constexpr void check_room(size_t size, size_t at, std::source_location where) {
+        if (size < N || at > size - N) {
+            // The first that is not there.
+            std::fail_index_(c"std::simd::vec", at < size ? size : at, size, where);
+        }
+    }
+};

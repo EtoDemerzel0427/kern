@@ -53,6 +53,10 @@ class ASTContext {
 public:
   ASTContext();
 
+  /// How many bytes one vector instruction of the processor the program is
+  /// for works on (vectorBytes in the back end).
+  unsigned VectorBytes = 16;
+
   template <typename T, typename... Args> T *create(Args &&...A) {
     static_assert(std::is_trivially_destructible_v<T>,
                   "AST nodes are never destroyed");

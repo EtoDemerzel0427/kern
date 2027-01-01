@@ -504,6 +504,10 @@ private:
             llvm::ArrayRef<RValue> Args, RValue &Result);
   bool execute(Frame &Fr, RValue &Result);
   bool step(Frame &Fr, Value V, Block &Next, bool &Returned, RValue &Result);
+  /// Does I, which is instruction V or what stands in for it.
+  bool perform(Frame &Fr, Value V, const Inst &I, RValue &Out, Block &Next,
+               bool &Returned, RValue &Result);
+  bool lanes(Frame &Fr, Value V, const Inst &I, RValue &Out);
   bool callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
                 llvm::ArrayRef<uint32_t> Operands, RValue &Out);
   /// A call of std::panic, or of std::fail, through which the library
@@ -1513,17 +1517,20 @@ bool Interp::constObjectAlloc(const ConstValue *Init, QualType T,
     // Without a variable: what a consteval function gave.
     std::string Name = Var ? "'" + Var->getName().str() + "'"
                            : std::string("a value computed while compiling");
-    It->second = allocate(Allocation::Constant, Cell(), Name,
-                          Var ? Var->getNameLoc() : llvm::SMLoc());
+    It->second = Id = allocate(Allocation::Constant, Cell(), Name,
+                               Var ? Var->getNameLoc() : llvm::SMLoc());
+    // The value may hold the address of another such object, which goes into
+    // ConstObjects too: It is no longer good after this.
     Cell Value;
     if (!fromConstValue(Init, T, Value))
       return failOfErrors();
-    Allocs[It->second].Root = std::move(Value);
-    Allocs[It->second].ReadOnly = true;
+    Allocs[Id].Root = std::move(Value);
+    Allocs[Id].ReadOnly = true;
     if (!Var) {
-      Allocs[It->second].Unnamed = Init;
-      Allocs[It->second].UnnamedType = T;
+      Allocs[Id].Unnamed = Init;
+      Allocs[Id].UnnamedType = T;
     }
+    return true;
   }
   Id = It->second;
   return true;
@@ -2420,7 +2427,8 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
 
 bool Interp::execute(Frame &Fr, RValue &Result) {
   const Function &F = *Fr.F;
-  Fr.Regs.assign(F.getNumInsts(), RValue());
+  // Two more for the operands of one lane (lanes).
+  Fr.Regs.assign(F.getNumInsts() + 2, RValue());
   // Storage that holds zero from the start of the call exists before
   // control gets to its Slot (a flag that says whether a temporary was
   // made is read where the temporary may not have been).
@@ -2484,12 +2492,191 @@ bool Interp::execute(Frame &Fr, RValue &Result) {
 
 bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
                   RValue &Result) {
+  CurLoc = Fr.F->getLoc(V);
+  return perform(Fr, V, Fr.F->getInst(V), Fr.Regs[V.Id], Next, Returned,
+                 Result);
+}
+
+// Each lane by itself, with the instruction for one number where there is
+// one, so that the two cannot give different answers.
+bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
   const Function &F = *Fr.F;
-  const Inst &I = F.getInst(V);
-  CurLoc = F.getLoc(V);
+  const LaneOperands L = F.getLanes(I);
+  const QualType From = F.getType(L.From), To = F.getType(L.To);
+  std::vector<RValue> &R = Fr.Regs;
+  auto At = [&](size_t Operand, unsigned Lane, bool Write) -> Cell * {
+    Pointer P;
+    if (!offset(R[L.Values[Operand]].P, Lane, P))
+      return nullptr;
+    Cell *C = navigate(P, Write, Write ? "writes" : "reads");
+    if (C && !Write && !C->Init) {
+      fail("reads " + describe(P) + ", which has no value yet");
+      return nullptr;
+    }
+    return C;
+  };
+  // All is read before anything is written.
+  auto Read = [&](size_t Operand, unsigned N, std::vector<RValue> &Into) {
+    for (unsigned K = 0; K != N; ++K) {
+      Cell *C = At(Operand, K, /*Write=*/false);
+      if (!C)
+        return false;
+      Into.push_back(C->V);
+    }
+    return true;
+  };
+  auto Write = [&](const std::vector<RValue> &Values) {
+    for (unsigned K = 0; K != Values.size(); ++K) {
+      Cell *C = At(0, K, /*Write=*/true);
+      if (!C)
+        return false;
+      C->V = Values[K];
+      C->Init = true;
+    }
+    return true;
+  };
+  // One instruction on X and Y, as if they were in registers.
+  const uint32_t Spare = F.getNumInsts();
+  auto Do = [&](Op O, const RValue &X, const RValue &Y, uint32_t Ty,
+                uint32_t B, uint32_t C, RValue &Z) {
+    R[Spare] = X;
+    R[Spare + 1] = Y;
+    Inst One{O, 0, Ty, Spare, B, C};
+    Block Next;
+    bool Returned = false;
+    RValue Result;
+    return perform(Fr, V, One, Z, Next, Returned, Result);
+  };
+
+  using enum LaneOp;
+  const unsigned N = L.Lanes;
+  std::vector<RValue> A, B, C, Z(L.How < Sum ? N : 0);
+  auto Each = [&](Op O, bool Mask = false) {
+    for (unsigned K = 0; K != N; ++K) {
+      if (!Do(O, A[K], B.empty() ? RValue() : B[K], L.From, Spare + 1, 0,
+              Z[K]))
+        return false;
+      if (Mask)
+        Z[K] = RValue::integer(
+            APInt(widthOf(To), Z[K].I.isZero() ? 0 : -1, /*isSigned=*/true));
+    }
+    return Write(Z);
+  };
+  // Of the instructions for one number, by LaneOp.
+  static constexpr Op Same[] = {
+      Op::Invalid, Op::Invalid, Op::Neg,     Op::Not, Op::Sqrt, Op::Floor,
+      Op::Ceil,    Op::Trunc,   Op::Round,   Op::FAbs, Op::Add, Op::Sub,
+      Op::Mul,     Op::Div,     Op::And,     Op::Or,  Op::Xor,  Op::MulHigh,
+      Op::Shl,     Op::Shr,     Op::Eq,      Op::Lt,  Op::Le};
+  switch (L.How) {
+  case Splat:
+    return Write(std::vector<RValue>(N, R[L.Values[1]]));
+  case Copy:
+    return Read(1, N, A) && Write(A);
+  case Neg:
+  case Not:
+  case Sqrt:
+  case Floor:
+  case Ceil:
+  case Trunc:
+  case Round:
+  case FAbs:
+    return Read(1, N, A) && Each(Same[unsigned(L.How)]);
+  case Add:
+  case Sub:
+  case Mul:
+  case Div:
+  case And:
+  case Or:
+  case Xor:
+  case MulHigh:
+    return Read(1, N, A) && Read(2, N, B) && Each(Same[unsigned(L.How)]);
+  case Equal:
+  case Less:
+  case LessEqual:
+    return Read(1, N, A) && Read(2, N, B) &&
+           Each(Same[unsigned(L.How)], /*Mask=*/true);
+  case Shl:
+  case Shr: {
+    if (!Read(1, N, A))
+      return false;
+    uint32_t CountTy = F.getInst({L.Values[2]}).Ty;
+    for (unsigned K = 0; K != N; ++K)
+      if (!Do(Same[unsigned(L.How)], A[K], R[L.Values[2]], L.From, Spare + 1,
+              CountTy, Z[K]))
+        return false;
+    return Write(Z);
+  }
+  case Select:
+    if (!Read(1, N, A) || !Read(2, N, B) || !Read(3, N, C))
+      return false;
+    for (unsigned K = 0; K != N; ++K)
+      Z[K] = A[K].I.isNegative() ? B[K] : C[K];
+    return Write(Z);
+  case Convert:
+    if (!Read(1, N, A))
+      return false;
+    for (unsigned K = 0; K != N; ++K)
+      if (!Do(Op::Convert, A[K], RValue(), L.To, L.From, 0, Z[K]))
+        return false;
+    return Write(Z);
+  case Permute:
+    if (!Read(1, L.Indices[0], A))
+      return false;
+    for (unsigned K = 0; K != N; ++K)
+      Z[K] = A[L.Indices[1 + K]];
+    return Write(Z);
+  case DotAdd: {
+    if (!Read(0, N, C) || !Read(1, 4 * N, A) || !Read(2, 4 * N, B))
+      return false;
+    for (unsigned K = 0; K != 4 * N; ++K) {
+      APInt X = isSigned(From) ? A[K].I.sext(32) : A[K].I.zext(32);
+      APInt Y = L.Indices[0] ? B[K].I.sext(32) : B[K].I.zext(32);
+      C[K / 4].I += X * Y;
+    }
+    return Write(C);
+  }
+  case Sum:
+  case Min:
+  case Max:
+  case AllOf:
+  case AnyOf: {
+    if (!Read(0, N, A))
+      return false;
+    APInt X = A[0].I;
+    for (const RValue &Y : llvm::drop_begin(A)) {
+      bool Less = isSigned(From) ? Y.I.slt(X) : Y.I.ult(X);
+      bool Greater = isSigned(From) ? Y.I.sgt(X) : Y.I.ugt(X);
+      if (L.How == Sum)
+        X += Y.I;
+      else if (L.How == AllOf)
+        X &= Y.I;
+      else if (L.How == AnyOf)
+        X |= Y.I;
+      else if (L.How == Min ? Less : Greater)
+        X = Y.I;
+    }
+    Out = RValue::integer(X);
+    return true;
+  }
+  case Bits: {
+    if (!Read(0, N, A))
+      return false;
+    APInt X(64, 0);
+    for (unsigned K = 0; K != N; ++K)
+      X.setBitVal(K, A[K].I.isNegative());
+    Out = RValue::integer(X);
+    return true;
+  }
+  }
+  llvm_unreachable("unknown lane operation");
+}
+
+bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
+                     Block &Next, bool &Returned, RValue &Result) {
+  const Function &F = *Fr.F;
   QualType T = F.getType(I.Ty);
   std::vector<RValue> &R = Fr.Regs;
-  RValue &Out = R[V.Id];
 
   switch (I.Opcode) {
   case Op::Invalid:
@@ -2927,7 +3114,10 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
   case Op::MulHigh: {
     const APInt &A = R[I.A].I, &B = R[I.B].I;
     unsigned W = A.getBitWidth();
-    Out = RValue::integer((A.zext(2 * W) * B.zext(2 * W)).lshr(W).trunc(W));
+    auto Widen = [&](const APInt &X) {
+      return isSigned(T) ? X.sext(2 * W) : X.zext(2 * W);
+    };
+    Out = RValue::integer((Widen(A) * Widen(B)).lshr(W).trunc(W));
     return true;
   }
   case Op::Add:
@@ -2968,6 +3158,8 @@ bool Interp::step(Frame &Fr, Value V, Block &Next, bool &Returned,
     return compare(I.Opcode, R[I.A], R[I.B], T, Out);
   case Op::Convert:
     return convert(R[I.A], F.getType(I.B), T, Out);
+  case Op::Lanes:
+    return lanes(Fr, V, I, Out);
   case Op::Phi:
     return true; // taken care of when the block was entered
 

@@ -92,7 +92,8 @@ enum class Kind : uint8_t {
   Array,     // a new std::array, element by element
   List,      // a std::initializer_list, or what is made from one
   Zero,      // T{} of a number or pointer
-  Default,   // a new object of a class, made without a value: "T x;"
+  Default,   // a new object of a class, made without a value: "T x;",
+             // or the elements of an array (FieldDecl::isArray)
   Const,     // what was computed while compiling: a value, or an address
   // Either: they have the category of what they give.
   Assign,

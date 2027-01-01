@@ -271,6 +271,10 @@ Usage usageOf(BuiltinFn Fn) {
             Name + "(pointer, expected, value, weak, success, failure)"};
   case BuiltinFn::AtomicFence:
     return {1, 1, Name + "(order)"};
+  case BuiltinFn::TargetVectorBytes:
+    return {0, 0, Name + "()"};
+  case BuiltinFn::Lanes:
+    return {3, ~size_t(0), Name + "(op, n, operands...)"};
   }
   llvm_unreachable("unknown builtin");
 }
@@ -336,6 +340,13 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
                                                                 : 0;
     return typed(make<hir::Int>(Which, Ctx.getInt32Type(), E->getLoc()), E);
   }
+  if (Fn == BuiltinFn::TargetVectorBytes)
+    return typed(make<hir::Int>(Ctx.VectorBytes,
+                                Ctx.getBuiltinType(BuiltinTypeKind::Size),
+                                E->getLoc()),
+                 E);
+  if (Fn == BuiltinFn::Lanes)
+    return lanes(E, Args);
   if (Fn == BuiltinFn::CpuTicks || Fn == BuiltinFn::CpuTicksOrdered ||
       Fn == BuiltinFn::CpuTicksFrequency)
     return Gives(Ctx.getBuiltinType(BuiltinTypeKind::UInt64), {}, {});
@@ -510,10 +521,187 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   case BuiltinFn::CpuTicks:
   case BuiltinFn::CpuTicksOrdered:
   case BuiltinFn::CpuTicksFrequency:
+  case BuiltinFn::TargetVectorBytes:
+  case BuiltinFn::Lanes:
   case BuiltinFn::TargetArch: // handled above
     break;
   }
   llvm_unreachable("unknown builtin");
+}
+
+// std::simd is written with this, and says what is wrong in its own words
+// (its constraints); what is reported here is a mistake in the library.
+Operand TypedChecker::lanes(BuiltinCallExpr *E, llvm::ArrayRef<Expr *> Args) {
+  const QualType Int32 = Ctx.getInt32Type();
+  auto Wrong = [&](const llvm::Twine &What) {
+    S.error(E->getLoc(), "'__builtin_lanes': " + What, E->getRange());
+    return invalid("lanes that do not fit together");
+  };
+  // Argument I, a constant from 0 to below End.
+  auto Constant = [&](size_t I, uint64_t End) -> std::optional<uint64_t> {
+    hir::Expr *V = value(adapt(check(Args[I]), {}));
+    if (!V)
+      return std::nullopt;
+    std::optional<llvm::APSInt> N =
+        S.requireConstant(V, "an argument of '__builtin_lanes'");
+    if (!N)
+      return std::nullopt;
+    if (N->isNegative() || N->getZExtValue() >= End) {
+      Wrong("argument " + llvm::Twine(I + 1) + " is out of range");
+      return std::nullopt;
+    }
+    return N->getZExtValue();
+  };
+  std::optional<uint64_t> OpNumber = Constant(0, NumLaneOps);
+  std::optional<uint64_t> N = OpNumber ? Constant(1, 65) : std::nullopt;
+  if (!N)
+    return {};
+  using enum LaneOp;
+  LaneOp Op = LaneOp(*OpNumber);
+  Args = Args.drop_front(2);
+  unsigned Least = Op >= Sum                                     ? 1
+                   : Op <= FAbs || Op == Convert                 ? 2
+                   : Op == Select                                ? 4
+                                                                 : 3;
+  if (*N == 0 || (Op == Permute ? Args.size() != 3 + *N : Args.size() != Least))
+    return Wrong("a wrong number of operands");
+
+  llvm::SmallVector<hir::Expr *, 8> Made = {
+      make<hir::Int>(unsigned(Op), Int32, E->getLoc()),
+      make<hir::Int>(*N, Int32, E->getLoc())};
+  // What operand I points to: numbers, which are written if it is the first
+  // of an operation that has a "to".
+  auto Numbers = [&](size_t I, bool Writes = false) -> QualType {
+    hir::Expr *V = value(adapt(check(Args[I]), {}));
+    if (!V)
+      return {};
+    Made.push_back(V);
+    QualType P = V->Ty->isPointer() ? V->Ty->getPointee() : QualType();
+    if (P && P->isArithmetic() && !(Writes && P.isConst()))
+      return P.withoutConst();
+    Wrong("operand " + llvm::Twine(I + 1) + " is a '" + toString(V->Ty) + "'");
+    return {};
+  };
+  auto Gives = [&](QualType T, QualType Object) {
+    return typed(make<hir::Builtin>(BuiltinFn::Lanes, Object, Out.list(Made), T,
+                                    E->getLoc()),
+                 E);
+  };
+  auto IsMaskFor = [](QualType M, QualType T) {
+    return M->isSignedInteger() &&
+           getLayout(M).Size == getLayout(T).Size;
+  };
+
+  QualType To = Numbers(0, /*Writes=*/Op < Sum);
+  if (!To)
+    return {};
+  bool Float = To->isFloating();
+  switch (Op) {
+  case Sum:
+  case Min:
+  case Max:
+  case AllOf:
+  case AnyOf:
+    return Float ? Wrong("an operation on integers") : Gives(To, To);
+  case Bits:
+    return To->isSignedInteger()
+               ? Gives(Ctx.getBuiltinType(BuiltinTypeKind::UInt64), To)
+               : Wrong("a mask has signed integers");
+  case Splat: {
+    hir::Expr *X = initialize(check(Args[1]), To, ConversionSite::Argument);
+    if (!X)
+      return {};
+    Made.push_back(X);
+    return Gives(Ctx.getVoidType(), To);
+  }
+  default:
+    break;
+  }
+
+  QualType A = Numbers(1);
+  if (!A)
+    return {};
+  auto Same = [&](QualType X) { return X.getType() == To.getType(); };
+  bool Fits = false;
+  switch (Op) {
+  case Equal:
+  case Less:
+  case LessEqual: {
+    QualType B = Numbers(2);
+    if (!B)
+      return {};
+    Fits = A.getType() == B.getType() && IsMaskFor(To, A);
+    break;
+  }
+  case Select: {
+    QualType X = Numbers(2), Y = X ? Numbers(3) : QualType();
+    if (!Y)
+      return {};
+    Fits = Same(X) && Same(Y) && IsMaskFor(A, To);
+    break;
+  }
+  case DotAdd: {
+    QualType B = Numbers(2);
+    if (!B)
+      return {};
+    Fits = *N <= 16 && To->isInteger() && To->getIntegerWidth() == 32 &&
+           A->isInteger() && A->getIntegerWidth() == 8 && B->isInteger() &&
+           B->getIntegerWidth() == 8;
+    break;
+  }
+  case Shl:
+  case Shr: {
+    hir::Expr *X = initialize(check(Args[2]), Int32, ConversionSite::Argument);
+    if (!X)
+      return {};
+    Made.push_back(X);
+    Fits = Same(A) && !Float;
+    break;
+  }
+  case Permute: {
+    std::optional<uint64_t> Size = Constant(2, 129);
+    if (!Size)
+      return {};
+    Made.push_back(make<hir::Int>(*Size, Int32, E->getLoc()));
+    for (size_t I = 3; I != Args.size(); ++I) {
+      std::optional<uint64_t> Index = Constant(I, *Size);
+      if (!Index)
+        return {};
+      Made.push_back(make<hir::Int>(*Index, Int32, E->getLoc()));
+    }
+    Fits = Same(A);
+    break;
+  }
+  case Convert:
+    Fits = true;
+    break;
+  case Copy:
+  case Neg:
+    Fits = Same(A);
+    break;
+  case Not:
+    Fits = Same(A) && !Float;
+    break;
+  case Sqrt:
+  case Floor:
+  case Ceil:
+  case Trunc:
+  case Round:
+  case FAbs:
+    Fits = Same(A) && Float;
+    break;
+  default: {
+    QualType B = Numbers(2);
+    if (!B)
+      return {};
+    bool OnFloats = Op == Add || Op == Sub || Op == Mul || Op == Div;
+    Fits = Same(A) && Same(B) && (Float ? OnFloats : Op != Div);
+    break;
+  }
+  }
+  // The type of what is worked on; that of "to" is the pointer's.
+  return Fits ? Gives(Ctx.getVoidType(), A)
+              : Wrong("operands of types that do not go together");
 }
 
 //===----------------------------------------------------------------------===//

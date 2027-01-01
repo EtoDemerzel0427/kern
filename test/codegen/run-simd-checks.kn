@@ -1,0 +1,30 @@
+// What std::simd checks stops the program, with the caller's place.
+// RUN: %kernc %s -o %t
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=C0
+// C0: run-simd-checks.kn:23:{{[0-9]+}}: {{.*}}std::simd::vec: index 5 is out of range, the size is 5
+// RUN: not --crash %t x 2>&1 | FileCheck %s --check-prefix=C1
+// C1: run-simd-checks.kn:24:{{[0-9]+}}: {{.*}}std::simd::vec: index 6 is out of range, the size is 5
+// RUN: not --crash %t x x 2>&1 | FileCheck %s --check-prefix=C2
+// C2: run-simd-checks.kn:25:{{[0-9]+}}: {{.*}}std::simd::vec: index 9 is out of range, the size is 5
+// RUN: not --crash %t x x x 2>&1 | FileCheck %s --check-prefix=C3
+// C3: run-simd-checks.kn:26:{{[0-9]+}}: {{.*}}std::simd::vec: index 4 is out of range, the size is 4
+// RUN: not --crash %t x x x x 2>&1 | FileCheck %s --check-prefix=C4
+// C4: run-simd-checks.kn:27:{{[0-9]+}}: {{.*}}std::simd::mask: index 5 is out of range, the size is 4
+// RUN: not --crash %t x x x x x 2>&1 | FileCheck %s --check-prefix=C5
+// C5: run-simd-checks.kn:28:{{[0-9]+}}: {{.*}}std::simd::vec: the list does not have one value for each lane
+// As for one number, a shift by the width or more stops it without a message.
+// RUN: not --crash %t x x x x x x
+import std;
+import std.simd;
+using V = std::simd::vec<int32_t, 4>;
+int32_t main(int32_t argc, const char* const* argv) {
+    std::vector<int32_t> v = {1, 2, 3, 4, 5};
+
+    if (argc == 1) { auto x = V::load(v, 2); }
+    if (argc == 2) { auto x = V::load_partial(v, 6); }
+    if (argc == 3) { V().store(v, 9); }
+    if (argc == 4) { auto x = V()[4]; }
+    if (argc == 5) { auto x = V().equal(V())[5]; }
+    if (argc == 6) { V x = {1, 2, 3}; }
+    if (argc == 7) { auto x = V(1) << argc * 8; }
+}

@@ -1,6 +1,7 @@
 #include "codegen/CodeGen.h"
 
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/LTO/LTO.h"
 #include "llvm/Support/CachePruning.h"
@@ -109,6 +110,20 @@ kern::createHostTargetMachine(const TargetCPU &Target, unsigned OptLevel,
   return std::unique_ptr<llvm::TargetMachine>(
       T->createTargetMachine(TT, Target.CPU, Target.Features, Options,
                              llvm::Reloc::PIC_, std::nullopt, Level));
+}
+
+unsigned kern::vectorBytes(llvm::TargetMachine &TM) {
+  // LLVM answers for a function, whose attributes can change the answer.
+  llvm::LLVMContext Context;
+  llvm::Module M("", Context);
+  M.setTargetTriple(TM.getTargetTriple());
+  M.setDataLayout(TM.createDataLayout());
+  auto *F = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(Context), false),
+      llvm::Function::ExternalLinkage, "", M);
+  llvm::TypeSize Bits = TM.getTargetTransformInfo(*F).getRegisterBitWidth(
+      llvm::TargetTransformInfo::RGK_FixedWidthVector);
+  return std::max<unsigned>(Bits.getFixedValue() / 8, 16);
 }
 
 void kern::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
