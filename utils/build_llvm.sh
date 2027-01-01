@@ -61,14 +61,20 @@ cmake -G Ninja -S "$root" -B "$build/counting-kern" -DCMAKE_BUILD_TYPE=Release \
   -DKERN_TESTS=OFF \
   -DCMAKE_EXE_LINKER_FLAGS=-fprofile-generate
 cmake --build "$build/counting-kern" --target kernc
-mkdir -p "$build/counts"
+mkdir -p "$build/counts" "$build/no-linker"
+# The programs are not to run, and the container may be too old for them: a
+# linker that does nothing.
+for tool in cc dsymutil; do
+  printf '#!/bin/sh\n' > "$build/no-linker/$tool"
+  chmod +x "$build/no-linker/$tool"
+done
 export LLVM_PROFILE_FILE="$build/counts/%m.profraw"
 for program in examples/words.kn examples/logstat ports/tinyxml2 ports/box2d \
                ports/ninja/main.kn ports/leveldb bench/std/kn \
                bench/hash-tables/kn; do
   for flags in "-O0" "-O0 -g" "-O1" "-O2" "-O2 -fno-lto"; do
     # shellcheck disable=SC2086
-    "$build/counting-kern/bin/kernc" --no-cache $flags "$root/$program" -o "$build/program"
+    PATH="$build/no-linker:$PATH" "$build/counting-kern/bin/kernc" --no-cache $flags "$root/$program" -o "$build/program"
   done
 done
 export LLVM_PROFILE_FILE=/dev/null

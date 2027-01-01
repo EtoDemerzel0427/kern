@@ -66,7 +66,7 @@ jobs:
 
       - name: LLVM from the cache
         id: llvm
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: llvm
           key: llvm-${{ env.LLVM_VERSION }}-${{ matrix.name }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('utils/build_llvm.sh') }}
@@ -81,6 +81,14 @@ jobs:
           tar -C llvm-source --strip-components=1 -xf "$archive"
           sh in-system.sh utils/build_llvm.sh llvm-source llvm-build "$PWD/llvm"
           rm -rf llvm-source llvm-build "$archive"
+
+      # Now, so that it is kept when something after this fails.
+      - name: LLVM into the cache
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: llvm
+          key: ${{ steps.llvm.outputs.cache-primary-key }}
 
       - name: Package
         run: sh in-system.sh utils/package.sh "$PWD/llvm" build packages
@@ -127,11 +135,12 @@ jobs:
             docker run --rm -v "$PWD:/kern:ro" "$1" sh -euc "$2 > /dev/null; cd /kern; utils/try_package.sh kern-*.tar.xz"
             echo "::endgroup::"
           }
+          try ubuntu:20.04 "apt-get update && apt-get install -y gcc xz-utils"
           try debian:12 "apt-get update && apt-get install -y gcc xz-utils"
           try ubuntu:22.04 "apt-get update && apt-get install -y clang xz-utils"
           try ubuntu:24.04 "apt-get update && apt-get install -y gcc xz-utils"
           try fedora:latest "dnf install -y gcc xz tar"
-          try rockylinux:8 "dnf install -y gcc xz tar"
+          try rockylinux:9 "dnf install -y gcc xz tar"
 
   # The LLVM of a package is not to make kernc slower than Homebrew's does.
   speed:

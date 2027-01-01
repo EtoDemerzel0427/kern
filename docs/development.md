@@ -43,7 +43,7 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 - **下载的人不需要 LLVM。** 用到的部分已经静态链接在 `kernc` 里；链接程序仍然要系统的 `cc`（macOS 是 Xcode 命令行工具，Linux 是 gcc 或 clang）。
 - 包里的 LLVM 是 CI 用 `utils/build_llvm.sh` 从源码编的，每个版本编一次，之后用缓存。Homebrew 的静态库要求 macOS 26，还依赖 z3 和 zstd，编出来的 `kernc` 别的机器跑不了。它编两遍：第一遍记录编译 Kern 程序时哪些代码常走，第二遍照着优化。只编一遍的话，`kernc -O2` 比用 Homebrew 的 LLVM 慢一倍。平时开发用包管理器的 LLVM 就行。
 - `utils/package.sh` 编译并打包，发现依赖了系统不一定有的库就报错。`utils/try_package.sh` 在一台只有 C 编译器的机器上解压、编译并运行几个程序。CI 在几个没有 LLVM 的系统上各跑一遍。
-- Linux 的在 glibc 2.28 的容器里编，2018 年以后的发行版都能运行。用了 `condition_variable` 的限时等待的程序要 glibc 2.30，因为它用的 `pthread_cond_clockwait` 是那时才有的。macOS 的要求 15 或更新。
+- Linux 上要 glibc 2.30 或更新（2019 年），比如 Ubuntu 20.04、Debian 11、RHEL 9：标准库的 `condition_variable` 用的 `pthread_cond_clockwait` 是那时才有的。`kernc` 本身在 glibc 2.28 的容器里编。macOS 要 15 或更新。
 
 ## 用法
 
