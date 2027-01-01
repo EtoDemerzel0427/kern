@@ -1,4 +1,5 @@
 #include "codegen/CodeGen.h"
+#include "basic/Target.h"
 
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
@@ -57,7 +58,7 @@ static const llvm::Target *findHostTarget(const llvm::Triple &TT,
 
 std::optional<kern::TargetCPU> kern::findTargetCPU(llvm::StringRef Name,
                                                    std::string &Error) {
-  llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
+  const llvm::Triple &TT = targetTriple();
   if (Name.empty())
     return defaultTargetCPU(TT);
   if (Name == "native") {
@@ -87,7 +88,7 @@ std::optional<kern::TargetCPU> kern::findTargetCPU(llvm::StringRef Name,
 std::unique_ptr<llvm::TargetMachine>
 kern::createHostTargetMachine(const TargetCPU &Target, unsigned OptLevel,
                               std::string &Error) {
-  llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
+  const llvm::Triple &TT = targetTriple();
   const llvm::Target *T = findHostTarget(TT, Error);
   if (!T)
     return nullptr;
@@ -164,7 +165,7 @@ bool kern::thinLink(llvm::ArrayRef<std::string> Bitcode,
                     const TargetCPU &Target, unsigned OptLevel, unsigned Jobs,
                     llvm::StringRef CacheDir,
                     std::vector<std::string> &Objects, std::string &Error) {
-  llvm::Triple TT(llvm::sys::getDefaultTargetTriple());
+  const llvm::Triple &TT = targetTriple();
   llvm::lto::Config Conf;
   Conf.CPU = Target.CPU;
   Conf.MAttrs = llvm::SubtargetFeatures(Target.Features).getFeatures();

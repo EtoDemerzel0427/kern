@@ -5,8 +5,7 @@
 #include "sema/TypedChecker.h"
 
 #include "ast/ASTContext.h"
-#include "llvm/TargetParser/Host.h"
-#include "llvm/TargetParser/Triple.h"
+#include "basic/Target.h"
 
 using namespace kern;
 using hir::Category;
@@ -331,7 +330,7 @@ Operand TypedChecker::builtin(BuiltinCallExpr *E) {
   }
   if (Fn == BuiltinFn::TargetOS || Fn == BuiltinFn::TargetArch) {
     // The numbers of std::os and std::arch.
-    static const llvm::Triple Target(llvm::sys::getDefaultTargetTriple());
+    const llvm::Triple &Target = targetTriple();
     unsigned Which = Fn == BuiltinFn::TargetOS ? (Target.isMacOSX()    ? 1
                                                   : Target.isOSLinux() ? 2
                                                                        : 0)

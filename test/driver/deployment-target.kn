@@ -1,0 +1,33 @@
+// REQUIRES: apple-arm64
+// MACOSX_DEPLOYMENT_TARGET names the oldest macOS the program is to run on,
+// as it does for clang and the linker (spec §15). The object files say so:
+// the linker warns about one that is for a newer system than the program.
+// RUN: rm -rf %t.dir && mkdir -p %t.dir/src && cp %s %t.dir/src/main.kn
+// RUN: env MACOSX_DEPLOYMENT_TARGET=14.2 %kernc --no-cache %s -o %t 2>&1 | count 0
+// RUN: %t
+// RUN: env MACOSX_DEPLOYMENT_TARGET=14.2 %kernc -O2 --no-cache %s -o %t 2>&1 | count 0
+// RUN: %t
+// RUN: echo 'int32_t main() { return 0; }' > %t.dir/alone.kn
+// RUN: env MACOSX_DEPLOYMENT_TARGET=14.2 %kernc -c %t.dir/alone.kn -o %t.o
+// RUN: llvm-objdump --macho --private-headers %t.o | FileCheck %s --check-prefix=OBJECT
+//
+// No arm64 Mac ran anything older than 11; an empty value is none.
+// RUN: env MACOSX_DEPLOYMENT_TARGET=10.9 %kernc --version | FileCheck %s --check-prefix=FIRST
+// RUN: env MACOSX_DEPLOYMENT_TARGET= %kernc --version | FileCheck %s --check-prefix=EMPTY
+// RUN: not env MACOSX_DEPLOYMENT_TARGET=new %kernc %s -o %t 2>&1 | FileCheck %s --check-prefix=NONE
+//
+// The cache keeps what is for one version apart from the rest.
+// RUN: %kernc %t.dir/src --cache-dir %t.dir/cache -o %t.dir/a
+// RUN: env MACOSX_DEPLOYMENT_TARGET=14.2 %kernc %t.dir/src --cache-dir %t.dir/cache -v -o %t.dir/a 2>&1 | FileCheck %s --check-prefix=OTHER
+
+// OBJECT: minos 14.2
+// FIRST: default target: arm64-apple-macosx11
+// EMPTY: default target: arm64-apple-darwin
+// NONE: error: 'new' in MACOSX_DEPLOYMENT_TARGET is not a version of macOS
+// OTHER: compiling   std
+import std;
+
+int32_t main() {
+  std::println("hello");
+  return 0;
+}

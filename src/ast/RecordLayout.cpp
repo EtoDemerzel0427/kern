@@ -2,14 +2,13 @@
 
 #include "ast/Decl.h"
 #include "ast/Type.h"
+#include "basic/Target.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/MathExtras.h"
-#include "llvm/TargetParser/Host.h"
-#include "llvm/TargetParser/Triple.h"
 
 #include <atomic>
 #include <deque>
@@ -152,10 +151,8 @@ static bool isPOD03(const RecordDecl *R) {
 /// Whether a base of class R keeps its tail padding to itself. Apple's
 /// arm64 ABI asks for a C++11 POD, the generic Itanium ABI for a C++03 one.
 static bool isPODForLayout(const RecordDecl *R) {
-  static const bool AppleARM64 = [] {
-    llvm::Triple T(llvm::sys::getDefaultTargetTriple());
-    return T.isAArch64() && T.isOSDarwin();
-  }();
+  static const bool AppleARM64 =
+      targetTriple().isAArch64() && targetTriple().isOSDarwin();
   return AppleARM64 ? isPOD11(R) : isPOD03(R);
 }
 

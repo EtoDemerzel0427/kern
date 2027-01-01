@@ -21,6 +21,7 @@
 #include "ast/ASTDumper.h"
 #include "ast/Decl.h"
 #include "basic/Diagnostic.h"
+#include "basic/Target.h"
 #include "Compilation.h"
 #include "codegen/CodeGen.h"
 #include "kir/KIR.h"
@@ -46,8 +47,6 @@
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
-#include "llvm/TargetParser/Host.h"
-#include "llvm/TargetParser/Triple.h"
 #include <chrono>
 #include <mutex>
 
@@ -190,7 +189,7 @@ llvm::cl::opt<unsigned> NumJobs(
 
 void printVersion(llvm::raw_ostream &OS) {
   OS << "kernc " KERN_VERSION " (LLVM " LLVM_VERSION_STRING ")\n";
-  OS << "default target: " << llvm::sys::getDefaultTargetTriple() << "\n";
+  OS << "default target: " << kern::targetTriple().str() << "\n";
 }
 
 // One token per line: kind 'text' <line:column>
@@ -223,7 +222,7 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
   // exported function every caller inlined, or the parts of std a program
   // does not call, such as to_chars's tables. A program to debug keeps
   // them: the debugger can call any of them.
-  llvm::Triple Host(llvm::sys::getDefaultTargetTriple());
+  const llvm::Triple &Host = kern::targetTriple();
   if (OptLevel > 0 || !DebugInfo) {
     if (Host.isOSDarwin())
       Args.push_back("-Wl,-dead_strip");
@@ -325,6 +324,9 @@ int main(int argc, char **argv) {
   if (NoDebugAssert)
     Program.leaveOutDebugAsserts();
   std::string Error;
+  std::optional<std::string> OldestMacOS = kern::deploymentTarget(Error);
+  if (!OldestMacOS)
+    return fail(Error);
   std::optional<kern::TargetCPU> Target = kern::findTargetCPU(CPUName, Error);
   if (!Target)
     return fail(Error);
@@ -347,7 +349,8 @@ int main(int argc, char **argv) {
             (NoDebugAssert ? "-no-debug-assert" : "") +
             (NoLTO && OptLevel > 0 ? "-no-lto" : "") +
             (DebugInfo ? "-g" : "") +
-            (CPUName.empty() ? "" : "-cpu-" + Target->CPU),
+            (CPUName.empty() ? "" : "-cpu-" + Target->CPU) +
+            (OldestMacOS->empty() ? "" : "-macos-" + *OldestMacOS),
         // A constraint that cannot be computed within the
         // limits does not hold.
         getCompilerID(argv[0]) + "-steps-" + std::to_string(ConstexprSteps) +
@@ -675,7 +678,7 @@ int main(int argc, char **argv) {
       OutputFile.empty() ? llvm::StringRef("a.out") : OutputFile;
   int Result = linkExecutable(Objects, Output);
   if (Result == 0 && DebugInfo &&
-      llvm::Triple(llvm::sys::getDefaultTargetTriple()).isOSDarwin() &&
+      kern::targetTriple().isOSDarwin() &&
       llvm::any_of(Objects, [&](const std::string &Object) {
         return llvm::is_contained(Temporaries, Object);
       }))
