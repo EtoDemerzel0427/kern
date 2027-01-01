@@ -199,7 +199,7 @@ REMOVED_KEYWORD(not_eq, "write '!='")
 // program does not use them as names and then cannot take the feature.
 REMOVED_KEYWORD(alignas, "'alignas' is not implemented")
 REMOVED_KEYWORD(asm, "Kern has no inline assembly")
-REMOVED_KEYWORD(thread_local, "Kern has no threads yet")
+REMOVED_KEYWORD(thread_local, "Kern has no variables of which each thread has its own yet; keep it in an object that the thread makes")
 REMOVED_KEYWORD(co_await, "Kern has no coroutines")
 REMOVED_KEYWORD(co_return, "Kern has no coroutines")
 REMOVED_KEYWORD(co_yield, "Kern has no coroutines")

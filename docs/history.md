@@ -57,7 +57,7 @@
 
 - 线程和原子操作（spec §11.1）：`std::atomic`、`std::thread`、`std::mutex`、`std::condition_variable`（`run-atomic.kn`、`run-threads.kn`，`test/sema/atomic-errors.kn`）。
 
-还没有的：`= default` 的 `operator<=>`、转换运算符模板、`[[maybe_unused]]`/`[[deprecated]]`、`-Werror`。里程碑见 `docs/spec.md` §15。
+还没有的：`-Werror`。里程碑见 `docs/spec.md` §15。
 
 - 之后：整理代码结构（[refactor-plan.md](refactor-plan.md)），对照 C++ 标准逐条审计（[audit-plan.md](audit-plan.md)），移植 tinyxml2、Box2D、LevelDB、Ninja，文件、标准输入和时间（[io-time-plan.md](io-time-plan.md)）。
 

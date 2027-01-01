@@ -9,6 +9,7 @@ Altered versions, translated to Kern. Each keeps its own license.
 | `ports/leveldb/` | [LevelDB](https://github.com/google/leveldb), The LevelDB Authors | BSD 3-Clause, `ports/leveldb/LICENSE.txt` |
 | `ports/box2d/` | [Box2D](https://github.com/erincatto/box2d) 2.4.2, Erin Catto | MIT, `ports/box2d/LICENSE.txt` |
 | `ports/tinyxml2/` | [TinyXML-2](https://github.com/leethomason/tinyxml2), Lee Thomason | zlib, `ports/tinyxml2/LICENSE.txt` |
+| `ports/ninja/` | [Ninja](https://github.com/ninja-build/ninja) 1.12.1, Google Inc. and others | Apache License 2.0, `ports/ninja/LICENSE.txt` |
 
 ## Algorithms and data in the standard library
 

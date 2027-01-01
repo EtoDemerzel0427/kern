@@ -3288,7 +3288,6 @@ export extern "C" int32_t kern_add(int32_t a, int32_t b) { return a + b; }
 
 ## 14. 推迟到以后的功能
 
-- **M7**：lambda
 - **以后**：反射、`shared_ptr`、协程（暂不打算做）、LSP
 
 ---

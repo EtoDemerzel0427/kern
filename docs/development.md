@@ -38,12 +38,19 @@ LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/
 
 ## 安装包
 
-给别人下载的包由 [.github/workflows/package.yml](../.github/workflows/package.yml) 做，推到名字以 `package-check` 开头的分支、打 `v*` 标签或手动启动时运行。每个系统一个 `.tar.xz`，里面是 `bin/kernc`、`lib/kern` 和许可证，解压到哪里都能用。它只把包留在那次运行里，不发布。
+给别人下载的包由 [.github/workflows/package.yml](../.github/workflows/package.yml) 做，推到名字以 `package-check` 开头的分支、打 `v*` 标签或手动启动时运行。每个系统一个 `.tar.xz`，里面是 `bin/kernc`、`lib/kern` 和许可证，解压到哪里都能用。平时它只把包留在那次运行里；打标签时还会建一个发布草稿，见下面。
 
 - **下载的人不需要 LLVM。** 用到的部分已经静态链接在 `kernc` 里；链接程序仍然要系统的 `cc`（macOS 是 Xcode 命令行工具，Linux 是 gcc 或 clang）。
 - 包里的 LLVM 是 CI 用 `utils/build_llvm.sh` 从源码编的，每个版本编一次，之后用缓存。Homebrew 的静态库要求 macOS 26，还依赖 z3 和 zstd，编出来的 `kernc` 别的机器跑不了。它编两遍：第一遍记录编译 Kern 程序时哪些代码常走，第二遍照着优化。只编一遍的话，`kernc -O2` 比用 Homebrew 的 LLVM 慢一倍。平时开发用包管理器的 LLVM 就行。
 - `utils/package.sh` 编译并打包，发现依赖了系统不一定有的库就报错。`utils/try_package.sh` 在一台只有 C 编译器的机器上解压、编译并运行几个程序。CI 在几个没有 LLVM 的系统上各跑一遍。
 - Linux 上要 glibc 2.30 或更新（2019 年），比如 Ubuntu 20.04、Debian 11、RHEL 9：标准库的 `condition_variable` 用的 `pthread_cond_clockwait` 是那时才有的。`kernc` 本身在 glibc 2.28 的容器里编。macOS 要 15 或更新。
+
+### 发布一个版本
+
+1. 改 `CMakeLists.txt` 里的版本号和 `test/driver/version.kn`，写 `docs/releases/<版本>.md`（英文，就是发布页的正文）和 `<版本>.zh-CN.md`。
+2. 推到 `main`，CI 通过后打标签 `v<版本>` 并推上去。标签和版本号不一致，或者没有发布说明，流程会报错。
+3. 包都做好、试过以后，流程建一个**草稿**，里面有三个包、`SHA256SUMS` 和 Homebrew 的配方 `kern.rb`。草稿只有仓库的主人看得见，检查后在 GitHub 上点发布。
+4. 把 `kern.rb` 放进 Homebrew 仓库 `homebrew-kern` 的 `Formula/`。它由 `utils/brew_formula.sh` 生成，CI 每次都用它装一遍刚做好的包。
 
 ## 用法
 

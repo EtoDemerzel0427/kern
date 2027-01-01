@@ -1,6 +1,7 @@
 # Makes the packages people download, one for each system, and tries each on
 # systems that have a C compiler and no LLVM. They are left as artifacts of
-# the run; nothing is published.
+# the run. For a tag v*, they also go into a draft of a release, which only
+# the owner of the repository sees until they publish it.
 #
 # LLVM is built from source here, once for each version, and cached. Nobody
 # else has to: who downloads a package gets it inside kernc. Building it
@@ -27,6 +28,17 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '15.0'
 
 jobs:
+  # A release that would fail at the end fails here.
+  check:
+    name: Check the version
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          grep -q "^project(kern VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+          test -s "docs/releases/${GITHUB_REF_NAME#v}.md"
+
   build:
     name: Build, ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -125,7 +137,9 @@ jobs:
 
       - name: Try (macOS)
         if: runner.os == 'macOS'
-        run: utils/try_package.sh kern-*.tar.xz
+        run: |
+          utils/try_package.sh kern-*.tar.xz
+          utils/try_brew.sh kern-*.tar.xz
 
       - name: Try (Linux)
         if: runner.os == 'Linux'
@@ -141,6 +155,13 @@ jobs:
           try ubuntu:24.04 "apt-get update && apt-get install -y gcc xz-utils"
           try fedora:latest "dnf install -y gcc xz tar"
           try rockylinux:9 "dnf install -y gcc xz tar"
+
+      # GitHub's machines for arm64 do not have Homebrew.
+      - name: Try with Homebrew (Linux)
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          utils/try_brew.sh kern-*.tar.xz
 
   # The LLVM of a package is not to make kernc slower than Homebrew's does.
   speed:
@@ -174,3 +195,27 @@ jobs:
                   brew, package = (best[k] for k in sys.argv[1:])
                   print(f"{flags[0]} {program:22} Homebrew {brew:.3f} s, package {package:.3f} s, {package / brew:.2f}")
           EOF
+
+  release:
+    name: Draft the release
+    needs: [check, build, try]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cd packages
+          test "$(ls kern-"$version"-*.tar.xz | wc -l)" = 3
+          shasum -a 256 *.tar.xz > SHA256SUMS
+          ../utils/brew_formula.sh "$version" SHA256SUMS > kern.rb
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Kern $version" \
+            --notes-file "../docs/releases/$version.md" *.tar.xz SHA256SUMS kern.rb
