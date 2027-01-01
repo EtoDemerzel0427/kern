@@ -65,4 +65,7 @@ install(FILES lib/lldb/kern.py DESTINATION lib/kern/lldb)
 install(FILES LICENSE THIRD_PARTY.md DESTINATION share/doc/kern)
 
 add_subdirectory(src)
-add_subdirectory(test)
+option(KERN_TESTS "Set up the tests, which need lit and LLVM's FileCheck" ON)
+if(KERN_TESTS)
+  add_subdirectory(test)
+endif()
