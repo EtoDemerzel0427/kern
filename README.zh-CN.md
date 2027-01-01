@@ -46,6 +46,8 @@ int32_t main() {
 | `switch` 默认落到下一个分支 | 写了 `[[fallthrough]]` 才会 |
 | SFINAE、`typedef`、C 数组、C 风格转换、普通 `enum` | concepts、`using`、`std::array`、`static_cast`、`enum class` |
 
+LLVM 不能自动向量化的循环，可以 `import std.simd;`，用 `std::simd::vec<float, 4>` 这样的类型一次算几个数。
+
 Kern 不保证内存安全，悬垂引用和 C++ 里一样是未定义行为；也不能编译现有的 C++ 代码。完整的清单和理由见 [docs/spec.md](docs/spec.md)。
 
 ## 能用吗
@@ -98,8 +100,8 @@ Kern 总是检查下标和 `std::assert`，没有关掉的开关；只有给热�
 
 | | Kern | libc++ 有检查 | libc++ 无检查 |
 |---|---|---|---|
-| `unordered_map`，在 10 万个整数里查找 | 4.8 ns | 9.5 ns | 9.4 ns |
-| `unordered_map`，插入 10 万个，每个 | 12.9 ns | 45.9 ns | 46.5 ns |
+| `unordered_map`，在 10 万个整数里查找 | 4.6 ns | 9.4 ns | 9.4 ns |
+| `unordered_map`，插入 10 万个，每个 | 13.6 ns | 46.8 ns | 47.0 ns |
 | `flat_map`，在 10 万个键里查找 | 24 ns | 41 ns | 41 ns |
 | `std::sort`，100 万个随机 `int32_t` | 15 ms | 19 ms | 19 ms |
 | `std::sort`，100 万个结构体，按一个 `int32_t` 字段 | 19 ms | 52 ms | 50 ms |

@@ -46,6 +46,8 @@ int32_t main() {
 | `switch` falls through | Only with `[[fallthrough]]` |
 | SFINAE, `typedef`, C arrays, C casts, plain `enum` | Concepts, `using`, `std::array`, `static_cast`, `enum class` |
 
+`import std.simd;` gives vectors of numbers, `std::simd::vec<float, 4>`, for the loops that LLVM does not vectorize by itself.
+
 Kern does not promise memory safety: a dangling reference is as undefined as in C++. It does not compile existing C++ code. The full list is in [docs/spec.md](docs/spec.md).
 
 ## Does it work?
@@ -98,8 +100,8 @@ The libraries' own assertions are off on both sides. The C++ uses plain arrays a
 
 | | Kern | libc++ checked | libc++ unchecked |
 |---|---|---|---|
-| `unordered_map`, find among 100,000 integers | 4.8 ns | 9.5 ns | 9.4 ns |
-| `unordered_map`, insert 100,000, each | 12.9 ns | 45.9 ns | 46.5 ns |
+| `unordered_map`, find among 100,000 integers | 4.6 ns | 9.4 ns | 9.4 ns |
+| `unordered_map`, insert 100,000, each | 13.6 ns | 46.8 ns | 47.0 ns |
 | `flat_map`, find among 100,000 | 24 ns | 41 ns | 41 ns |
 | `std::sort`, 1,000,000 random `int32_t` | 15 ms | 19 ms | 19 ms |
 | `std::sort`, 1,000,000 structs by an `int32_t` field | 19 ms | 52 ms | 50 ms |

@@ -478,4 +478,4 @@ Most of what is on the left does not compile, and the error tells you what to wr
 
 - [examples/words.kn](../examples/words.kn) prints the most frequent words of a file, all in one source file.
 - [spec.md](spec.md) has all the rules with the reasons for them, in Chinese. The list of every difference from C++ is its §0.1.
-- [ports/](../ports/) has three libraries ported from C++, to see what larger Kern programs look like.
+- [ports/](../ports/) has four programs and libraries ported from C++, to see what larger Kern programs look like.

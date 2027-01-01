@@ -478,4 +478,4 @@ LOGSTAT_TOP is 5
 
 - [examples/words.kn](../examples/words.kn)：统计一个文件里出现最多的词，一个文件就写完。
 - [spec.md](spec.md)：完整的规则，每条都写了理由。开头的 §0.1 列出和 C++ 的所有不同。
-- [ports/](../ports/)：三个从 C++ 移植过来的库，可以看较大的 Kern 程序怎么写。
+- [ports/](../ports/)：四个从 C++ 移植过来的程序和库，可以看较大的 Kern 程序怎么写。
