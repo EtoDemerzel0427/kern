@@ -10,10 +10,10 @@
 
 ## 准备
 
-先按 [README](../README.zh-CN.md#试一试) 编译出 `kernc`，再把它加进 `PATH`。在仓库目录里执行：
+先按 [README](../README.zh-CN.md#安装) 装好 `kernc`。用 Homebrew 装的已经在 `PATH` 里；自己解压的，在解压出来的目录里执行：
 
 ```bash unchecked
-export PATH="$PWD/build/bin:$PATH"
+export PATH="$PWD/bin:$PATH"
 ```
 
 然后找一个空目录，新建 `hello.kn`：

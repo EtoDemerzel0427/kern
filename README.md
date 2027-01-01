@@ -136,7 +136,37 @@ Most of the difference comes from having no headers: a module is read once, not 
 
 A Kern program contains the parts of the standard library it uses. With a shared libc++ they are in the system's file and not counted, so the static column is the closer comparison.
 
-## Try it
+## Install
+
+With Homebrew, on an Apple silicon Mac with macOS 15 or newer, or on Linux:
+
+```bash
+brew install EtoDemerzel0427/kern/kern
+```
+
+Or unpack the [package](https://github.com/EtoDemerzel0427/kern/releases) for your system anywhere. On a Mac:
+
+```bash
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-macos-arm64.tar.xz | tar -xJ
+```
+
+On Linux, `linux-arm64` or:
+
+```bash
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-linux-x86_64.tar.xz | tar -xJ
+```
+
+`bin/kernc` in the new directory is the compiler. It contains LLVM, and needs the `cc` of your system to link: on a Mac `xcode-select --install` gets it, on Linux install gcc or clang. Linux needs glibc 2.30 or newer, such as in Ubuntu 20.04.
+
+Write the program at the top of this page to `lines.kn`, next to some `README.md`, and:
+
+```bash
+kernc lines.kn -o lines && ./lines
+```
+
+Then look at [examples/logstat](examples/logstat/), a small program of two modules that reads a log and counts; the [tutorial](docs/tutorial.en.md) writes it step by step. What is missing so far is in the [notes of the release](docs/releases/0.1.0.md#what-is-missing-or-weak).
+
+## Build it from source
 
 You need LLVM 23, CMake 3.20 and Ninja. On a Mac:
 
@@ -161,8 +191,6 @@ build/bin/kernc examples/words.kn -o words && ./words README.md
 ```
 
 On Linux, get LLVM 23 from [apt.llvm.org](https://apt.llvm.org) and add `-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm`; [.github/workflows/ci.yml](.github/workflows/ci.yml) has every step.
-
-Then look at [examples/logstat](examples/logstat/), a small program of two modules that reads a log and counts; the [tutorial](docs/tutorial.en.md) writes it step by step.
 
 ## How the compiler works
 

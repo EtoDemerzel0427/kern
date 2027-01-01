@@ -136,7 +136,37 @@ Kern 总是检查下标和 `std::assert`，没有关掉的开关；只有给热�
 
 Kern 程序把用到的标准库都装在自己里面。用共享的 libc++ 时，这部分在系统的文件里，没有算进去，所以和静态那一列比更公平。
 
-## 试一试
+## 安装
+
+可以用 Homebrew，支持 Apple 芯片、macOS 15 或更新的 Mac，以及 Linux：
+
+```bash
+brew install EtoDemerzel0427/kern/kern
+```
+
+也可以下载对应系统的[压缩包](https://github.com/EtoDemerzel0427/kern/releases)，解压到任何地方。Mac 上：
+
+```bash
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-macos-arm64.tar.xz | tar -xJ
+```
+
+Linux 上，arm64 的是 `linux-arm64`，x86-64 的是：
+
+```bash
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-linux-x86_64.tar.xz | tar -xJ
+```
+
+解压出来的目录里，`bin/kernc` 就是编译器。LLVM 已经在里面，链接时用系统的 `cc`：Mac 上用 `xcode-select --install` 安装，Linux 上装 gcc 或 clang。Linux 要 glibc 2.30 或更新，比如 Ubuntu 20.04。
+
+把本页开头的程序存成 `lines.kn`，旁边放一个 `README.md`，然后：
+
+```bash
+kernc lines.kn -o lines && ./lines
+```
+
+接着看[入门教程](docs/tutorial.md)：从 hello world 开始，写完一个读访问记录、做统计的小程序。目前还缺什么，见[发布说明](docs/releases/0.1.0.zh-CN.md#缺什么弱在哪里)。
+
+## 从源码编译
 
 需要 LLVM 23、CMake 3.20 和 Ninja。Mac 上：
 
@@ -161,8 +191,6 @@ build/bin/kernc examples/words.kn -o words && ./words README.md
 ```
 
 Linux 上从 [apt.llvm.org](https://apt.llvm.org) 安装 LLVM 23，配置时加上 `-DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm`，完整步骤见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
-
-接着看[入门教程](docs/tutorial.md)：从 hello world 开始，写完一个读访问记录、做统计的小程序。
 
 ## 编译器怎么工作
 

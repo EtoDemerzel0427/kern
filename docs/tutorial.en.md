@@ -10,10 +10,10 @@ The tests of the compiler run the code on this page and compare what it prints. 
 
 ## Getting ready
 
-Build `kernc` as the [README](../README.md#try-it) says, and add it to your `PATH`. In the directory of the repository:
+Install `kernc` as the [README](../README.md#install) says. Homebrew puts it in your `PATH`; if you unpacked the package yourself, run this in its directory:
 
 ```bash unchecked
-export PATH="$PWD/build/bin:$PATH"
+export PATH="$PWD/bin:$PATH"
 ```
 
 Then create a file `hello.kn` in an empty directory:
