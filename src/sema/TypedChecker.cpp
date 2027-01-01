@@ -1101,6 +1101,9 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
   auto IsLiteral = [](const Operand &O) {
     return O.K == Operand::Number && O.Plain;
   };
+  // Those left out here are still asked below how each argument fits: an
+  // error lists them too.
+  llvm::SmallVector<Candidate *, 4> Asked(Left.begin(), Left.end());
   if (Left.size() > 1 && llvm::any_of(Args, IsLiteral)) {
     llvm::SmallVector<Candidate *, 4> Fitting;
     llvm::copy_if(Left, std::back_inserter(Fitting), [&](const Candidate *F) {
@@ -1149,7 +1152,7 @@ void TypedChecker::compare(const Candidates &C, Operands &Args,
   }
 
   // How well each argument fits each candidate.
-  for (Candidate *F : Left) {
+  for (Candidate *F : Asked) {
     for (size_t I = 0; I != Args.size(); ++I)
       if (C.isObject(*F, I))
         F->Fit.push_back(convertObject(

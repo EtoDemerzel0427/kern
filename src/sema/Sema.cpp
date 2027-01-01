@@ -1954,6 +1954,9 @@ void Sema::setFieldType(RecordDecl *R, FieldDecl *F, QualType Ty) {
   if (!Ty)
     R->setInvalid();
   if (F->isArray()) {
+    // Until it is known to be one, the member has no type: the others take
+    // it for an array (RecordDecl::getArrayStorage).
+    F->setType({});
     if (!maySeeElements(R->getModule())) {
       error(F->getNameLoc(),
             "C arrays are not part of Kern; use 'std::array<T, N>'");

@@ -115,8 +115,15 @@ def exit_code(text):
     return int(m.group(1)) if m else 0
 
 
+class Crash(Exception):
+    """The compiler stopped in another way than with errors, whatever errors
+    it gave before."""
+
+
 def compile_and_run(compile_cmd, exe, want_code=0):
     code, _, err = run(compile_cmd)
+    if code < 0 or code > 1:
+        raise Crash(f"the compiler crashed, exit code {code}:\n{err}")
     if code != 0:
         return False, None, err
     code, out, err2 = run([exe])
@@ -139,9 +146,13 @@ def check_kern(kernc, files, tmp):
     want_errors = [(file if several else "", line, sub)
                    for file, t in files.items()
                    for line, sub in expectations(t)[1]]
-    ok, out, err = compile_and_run(
-        kernc + [tmp if several else paths[0], "-o", exe], exe, exit_code(text))
     problems = []
+    try:
+        ok, out, err = compile_and_run(
+            kernc + [tmp if several else paths[0], "-o", exe], exe,
+            exit_code(text))
+    except Crash as crash:
+        return False, [str(crash)]
     if want_errors:
         if ok:
             problems.append("Kern accepts it, an error was expected")

@@ -1673,9 +1673,10 @@ bool Sema::isListable(QualType Ty, llvm::ArrayRef<Expr *> Args,
   const RecordDecl *R = Ty->getRecordDecl();
   llvm::ArrayRef<FieldDecl *> Fields = R->getFields();
   const FieldDecl *Elements = R->getArrayStorage();
-  size_t Slots = !Elements             ? Fields.size()
-                 : Elements->getType() ? Elements->getType()->getArraySize()
-                                       : 0;
+  if (Elements && !Elements->getType())
+    return false; // reported where the member is declared
+  size_t Slots =
+      Elements ? Elements->getType()->getArraySize() : Fields.size();
   // A class with virtual bases has the compiler's default constructor
   // when it can (declareSpecialMembers), so here it has none.
   if (R->hasVirtualBases()) {

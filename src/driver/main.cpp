@@ -37,6 +37,7 @@
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
@@ -281,6 +282,10 @@ std::string getCompilerID(const char *Argv0) {
 } // namespace
 
 int main(int argc, char **argv) {
+  llvm::setBugReportMsg(
+      "kernc crashed, which is a bug in it. Please report it at "
+      "https://github.com/EtoDemerzel0427/kern/issues with the program and "
+      "what follows.\n");
   llvm::InitLLVM X(argc, argv);
   llvm::cl::SetVersionPrinter(printVersion);
   llvm::cl::HideUnrelatedOptions(
