@@ -36,6 +36,15 @@ ninja -C build check-kern
 
 LLVM 不在 Homebrew 默认路径时，配置时加上 `-DLLVM_DIR=<prefix>/lib/cmake/llvm`。
 
+## 安装包
+
+给别人下载的包由 [.github/workflows/package.yml](../.github/workflows/package.yml) 做，推到分支 `package-check`、打 `v*` 标签或手动启动时运行。每个系统一个 `.tar.xz`，里面是 `bin/kernc`、`lib/kern` 和许可证，解压到哪里都能用。它只把包留在那次运行里，不发布。
+
+- **下载的人不需要 LLVM。** 用到的部分已经静态链接在 `kernc` 里；链接程序仍然要系统的 `cc`（macOS 是 Xcode 命令行工具，Linux 是 gcc 或 clang）。
+- 包里的 LLVM 是 CI 用 `utils/build_llvm.sh` 从源码编的，每个版本编一次，之后用缓存。Homebrew 的静态库要求 macOS 26，还依赖 z3 和 zstd，编出来的 `kernc` 别的机器跑不了。平时开发用包管理器的 LLVM 就行。
+- `utils/package.sh` 编译并打包，发现依赖了系统不一定有的库就报错。`utils/try_package.sh` 在一台只有 C 编译器的机器上解压、编译并运行几个程序。CI 在几个没有 LLVM 的系统上各跑一遍。
+- Linux 的在 glibc 2.28 的容器里编，2018 年以后的发行版都能运行。用了 `condition_variable` 的限时等待的程序要 glibc 2.30，因为它用的 `pthread_cond_clockwait` 是那时才有的。macOS 的要求 15 或更新。
+
 ## 用法
 
 ```bash

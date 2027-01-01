@@ -20,3 +20,7 @@ Altered versions, translated to Kern. Each keeps its own license.
 | `std::sort`, `lib/std/algorithm.kn` | Pattern-defeating quicksort by [Orson Peters](https://github.com/orlp/pdqsort), zlib license |
 | Partitioning and small sorts without branches, `lib/std/algorithm.kn` | Branchless Lomuto partitioning by Orson Peters; the arrangement of the small sort and its networks as in Rust's [`sort_unstable`](https://github.com/rust-lang/rust), Apache License 2.0 or MIT |
 | Properties of characters, `lib/std/unicode_data.kn` | Generated from the Unicode Character Database 17.0.0, © Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt) |
+
+## In the packages
+
+`kernc` in a package for download contains [LLVM](https://llvm.org), Apache License 2.0 with LLVM Exceptions; its license is next to this file, `LICENSE-LLVM.txt`. On Linux it also contains GCC's C++ library, GPL 3 with the GCC Runtime Library Exception.

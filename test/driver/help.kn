@@ -1,0 +1,12 @@
+// --help lists Kern's options and not the hundreds that LLVM has. Those
+// still work.
+// RUN: %plain_path --help | FileCheck %s --implicit-check-not=aarch64 --implicit-check-not=inline-threshold
+// RUN: %kernc -O1 -inline-threshold=100 %s -o %t && %t
+
+// CHECK: USAGE: kernc [options] <input.kn or package directory>
+// CHECK: Kern options:
+// CHECK: -O <uint>
+// CHECK: --no-cache
+// CHECK: --std-dir=<dir>
+
+int32_t main() { return 0; }

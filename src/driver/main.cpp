@@ -52,25 +52,30 @@
 
 namespace {
 
-llvm::cl::opt<std::string> InputFile(llvm::cl::Positional,
-                                     llvm::cl::desc("<input.kn or package directory>"),
-                                     llvm::cl::Required);
+// What --help lists. LLVM registers hundreds of options of its own, which
+// still work but are not Kern's.
+llvm::cl::OptionCategory KernOptions("Kern options");
+
+llvm::cl::opt<std::string>
+    InputFile(llvm::cl::Positional, llvm::cl::cat(KernOptions),
+              llvm::cl::desc("<input.kn or package directory>"),
+              llvm::cl::Required);
 
 llvm::cl::opt<bool>
-    DumpTokens("dump-tokens",
+    DumpTokens("dump-tokens", llvm::cl::cat(KernOptions),
                llvm::cl::desc("Print the token stream and stop"));
 
-llvm::cl::opt<bool> DumpAST("dump-ast",
-                           llvm::cl::desc("Print the syntax tree and stop"));
+llvm::cl::opt<bool> DumpAST("dump-ast", llvm::cl::cat(KernOptions),
+                            llvm::cl::desc("Print the syntax tree and stop"));
 
 llvm::cl::opt<bool> DumpTypedAST(
-    "dump-typed-ast",
+    "dump-typed-ast", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Print the typed tree of each function and stop"));
 
 // On by default in a compiler built with assertions, which is the one the
 // tests run.
 llvm::cl::opt<bool> VerifyKIR(
-    "verify-kir",
+    "verify-kir", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Check the KIR the compiler produces against the rules "
                    "of KIR"),
 #ifdef NDEBUG
@@ -81,63 +86,67 @@ llvm::cl::opt<bool> VerifyKIR(
 );
 
 llvm::cl::opt<bool> DumpKIR(
-    "dump-kir",
+    "dump-kir", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Print Kern's intermediate representation and stop"));
 
-llvm::cl::opt<bool> EmitLLVM("emit-llvm",
-                            llvm::cl::desc("Print LLVM IR and stop"));
+llvm::cl::opt<bool> EmitLLVM("emit-llvm", llvm::cl::cat(KernOptions),
+                             llvm::cl::desc("Print LLVM IR and stop"));
 
 llvm::cl::opt<bool>
-    CompileOnly("c", llvm::cl::desc("Write an object file; do not link"));
+    CompileOnly("c", llvm::cl::cat(KernOptions),
+                llvm::cl::desc("Write an object file; do not link"));
 
-llvm::cl::opt<std::string> OutputFile("o", llvm::cl::desc("Output file"),
+llvm::cl::opt<std::string> OutputFile("o", llvm::cl::cat(KernOptions),
+                                      llvm::cl::desc("Output file"),
                                       llvm::cl::value_desc("file"));
 
 llvm::cl::opt<unsigned> OptLevel("O", llvm::cl::Prefix,
+                                 llvm::cl::cat(KernOptions),
                                  llvm::cl::desc("Optimization level, 0 to 3"),
                                  llvm::cl::init(0));
 
 llvm::cl::opt<bool>
-    DebugInfo("g", llvm::cl::desc("Keep what a debugger wants to know: lines, "
-                                  "functions, variables and types"));
+    DebugInfo("g", llvm::cl::cat(KernOptions),
+              llvm::cl::desc("Keep what a debugger wants to know: lines, "
+                             "functions, variables and types"));
 
 // How far running code while compiling may go (spec §10). The names and
 // defaults are clang's.
 llvm::cl::opt<uint64_t> ConstexprSteps(
-    "fconstexpr-steps",
+    "fconstexpr-steps", llvm::cl::cat(KernOptions),
     llvm::cl::desc("How many steps a computation while compiling may take"),
     llvm::cl::init(1048576));
-llvm::cl::opt<unsigned> ConstexprDepth(
-    "fconstexpr-depth",
-    llvm::cl::desc("How deep calls while compiling may nest"),
-    llvm::cl::init(512));
+llvm::cl::opt<unsigned>
+    ConstexprDepth("fconstexpr-depth", llvm::cl::cat(KernOptions),
+                   llvm::cl::desc("How deep calls while compiling may nest"),
+                   llvm::cl::init(512));
 llvm::cl::opt<unsigned> ConstexprBacktraceLimit(
-    "fconstexpr-backtrace-limit",
+    "fconstexpr-backtrace-limit", llvm::cl::cat(KernOptions),
     llvm::cl::desc("How many calls an error while compiling shows; 0 for "
                    "all"),
     llvm::cl::init(10));
 llvm::cl::opt<unsigned> TemplateBacktraceLimit(
-    "ftemplate-backtrace-limit",
+    "ftemplate-backtrace-limit", llvm::cl::cat(KernOptions),
     llvm::cl::desc("How many of the templates that led to an error are "
                    "shown; 0 for all"),
     llvm::cl::init(10));
 
 llvm::cl::opt<bool>
-    NoLTO("fno-lto",
+    NoLTO("fno-lto", llvm::cl::cat(KernOptions),
           llvm::cl::desc("Optimize each module alone: no function of one "
                          "module is inlined into another"));
 llvm::cl::opt<bool> NoStrictAliasing(
-    "fno-strict-aliasing",
+    "fno-strict-aliasing", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Do not optimize on the rule that an object is only "
                    "accessed as its own type"));
 
 llvm::cl::opt<bool> NoDebugAssert(
-    "fno-debug-assert",
+    "fno-debug-assert", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Leave out the checks of std::debug_assert; those of "
                    "std::assert stay"));
 
 llvm::cl::opt<std::string> CPUName(
-    "mcpu",
+    "mcpu", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Make code for this processor and later ones like it, "
                    "which may not run on others: a name as clang has it, or "
                    "'native' for this machine"),
@@ -146,34 +155,34 @@ llvm::cl::opt<std::string> CPUName(
 // For testing the compiler: shows reads of an object's storage after its
 // end (CodeGenOptions::PoisonEnded).
 llvm::cl::opt<bool> PoisonEnded(
-    "fpoison-ended-objects", llvm::cl::Hidden,
+    "fpoison-ended-objects", llvm::cl::Hidden, llvm::cl::cat(KernOptions),
     llvm::cl::desc("Fill the storage of an object with 0xAA where it ends"));
 
 llvm::cl::opt<std::string> StdDir(
-    "std-dir",
+    "std-dir", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Where the standard library is (default: lib/kern/std "
                    "next to the directory of the compiler)"),
     llvm::cl::value_desc("dir"));
 
 llvm::cl::opt<bool> NoCache(
-    "no-cache",
+    "no-cache", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Compile every module again; do not keep object files"));
 
 llvm::cl::opt<std::string> CacheDir(
-    "cache-dir",
+    "cache-dir", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Where object files are kept between builds (default: "
                    ".kern in the package root)"),
     llvm::cl::value_desc("dir"));
 
-llvm::cl::opt<bool>
-    Verbose("v", llvm::cl::desc("Say which modules are compiled"));
+llvm::cl::opt<bool> Verbose("v", llvm::cl::cat(KernOptions),
+                            llvm::cl::desc("Say which modules are compiled"));
 
 llvm::cl::opt<bool> TimeReport(
-    "time-report",
+    "time-report", llvm::cl::cat(KernOptions),
     llvm::cl::desc("Print how long each stage of the compiler took"));
 
 llvm::cl::opt<unsigned> NumJobs(
-    "j", llvm::cl::Prefix,
+    "j", llvm::cl::Prefix, llvm::cl::cat(KernOptions),
     llvm::cl::desc("How many modules to compile at the same time (default: "
                    "one per processor core)"),
     llvm::cl::init(0));
@@ -205,8 +214,8 @@ int linkExecutable(llvm::ArrayRef<std::string> Objects,
                    llvm::StringRef Output) {
   llvm::ErrorOr<std::string> CC = llvm::sys::findProgramByName("cc");
   if (!CC)
-    return fail("cannot find 'cc' to link the program; use -c to stop at "
-                "the object file");
+    return fail("cannot find 'cc' to link the program: install gcc or clang, "
+                "or use -c to stop at the object file");
   llvm::SmallVector<llvm::StringRef, 8> Args = {*CC};
   Args.append(Objects.begin(), Objects.end());
   // Functions and data nothing uses are left out of the program: an
@@ -274,6 +283,8 @@ std::string getCompilerID(const char *Argv0) {
 int main(int argc, char **argv) {
   llvm::InitLLVM X(argc, argv);
   llvm::cl::SetVersionPrinter(printVersion);
+  llvm::cl::HideUnrelatedOptions(
+      {&KernOptions, &llvm::getColorCategory()});
   llvm::cl::ParseCommandLineOptions(argc, argv, "Kern compiler\n");
 
   llvm::SourceMgr SM;
