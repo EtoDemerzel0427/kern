@@ -2,6 +2,7 @@ add_library(kernAST
   AST.cpp
   DebugName.cpp
   RecordLayout.cpp
+  Scalar.cpp
   Subobjects.cpp
   ASTDumper.cpp
   Interface.cpp

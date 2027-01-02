@@ -1,6 +1,7 @@
 // Computing the value of an expression while compiling, and the questions
 // about types whose answers are such values (spec §8.4, §10).
 #include "ast/ASTContext.h"
+#include "ast/Scalar.h"
 #include "basic/Diagnostic.h"
 #include "sema/TypedChecker.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -12,31 +13,19 @@ using llvm::isa;
 
 namespace {
 
-/// Whether values of the type can be computed here.
-bool isIntegral(QualType T) {
-  return T && (T->isInteger() || T->isBool() || T->isChar() || T->isEnum());
-}
-
-/// Gives a value the width and signedness of a type. A bool is one bit;
-/// everything turned into a bool is compared with zero.
-llvm::APSInt toType(const llvm::APSInt &V, QualType T) {
-  if (T->isBool())
-    return llvm::APSInt(llvm::APInt(1, V.getBoolValue()), /*isUnsigned=*/true);
-  llvm::APSInt Result = V.extOrTrunc(T->getIntegerWidth());
-  Result.setIsUnsigned(!getRepresentation(T)->isSignedInteger());
-  return Result;
-}
-
-llvm::APSInt fromBits(uint64_t Bits, QualType T) {
-  return toType(llvm::APSInt(llvm::APInt(64, Bits), /*isUnsigned=*/true), T);
+/// A value of type T as the rest of Sema passes it on.
+llvm::APSInt toAPSInt(uint64_t Bits, QualType T) {
+  Format F = Format::of(T);
+  return llvm::APSInt(llvm::APInt(F.Width, Bits), /*isUnsigned=*/!F.Signed);
 }
 
 /// Computes one expression, and finds out why it has no value.
 class Evaluator {
 public:
   explicit Evaluator(const Sema &S) : S(S) {}
-  std::optional<llvm::APSInt> evaluate(const hir::Expr *E) {
-    std::optional<llvm::APSInt> V = evaluateNode(E);
+  /// As the functions of scalar:: take values.
+  std::optional<uint64_t> evaluate(const hir::Expr *E) {
+    std::optional<uint64_t> V = evaluateNode(E);
     if (!V && !Result.NotConstant)
       Result.NotConstant = E;
     return V;
@@ -44,158 +33,166 @@ public:
   Sema::Evaluation Result;
 
 private:
-  std::optional<llvm::APSInt> evaluateNode(const hir::Expr *E);
+  std::optional<uint64_t> evaluateNode(const hir::Expr *E);
+  /// What is stored in a variable.
+  std::optional<uint64_t> evaluatePlace(const hir::Expr *E);
+  std::optional<uint64_t> evaluateUnary(const hir::Unary *E);
+  std::optional<uint64_t> evaluateBinary(const hir::Binary *E);
   const Sema &S;
 };
 
 } // namespace
 
-std::optional<llvm::APSInt> Evaluator::evaluateNode(const hir::Expr *E) {
-  QualType T = E->Ty.withoutConst();
-  if (!isIntegral(T))
-    return std::nullopt;
-  auto Known = [&](const ConstValue *V) -> std::optional<llvm::APSInt> {
-    return fromBits(V->TheKind == ConstValue::Int ? V->Int64 : 0, T);
-  };
+/// V is a constant of an integer type.
+static uint64_t bitsOf(const ConstValue *V) {
+  return V->TheKind == ConstValue::Int ? V->Int64 : 0;
+}
 
+std::optional<uint64_t> Evaluator::evaluateNode(const hir::Expr *E) {
+  Format F = Format::of(E->Ty);
+  if (!F.isInt())
+    return std::nullopt;
   switch (E->K) {
   case hir::Kind::Int:
-    return fromBits(cast<hir::Int>(E)->Value, T);
+    return scalar::wrap(cast<hir::Int>(E)->Value, F);
   case hir::Kind::Zero:
-    return fromBits(0, T);
+    return 0;
   case hir::Kind::Const:
     if (E->isPlace())
       return std::nullopt;
-    return Known(cast<hir::Const>(E)->V);
+    return scalar::wrap(bitsOf(cast<hir::Const>(E)->V), F);
   case hir::Kind::Read:
     return evaluate(cast<hir::Read>(E)->Place);
   case hir::Kind::Convert: {
-    std::optional<llvm::APSInt> V = evaluate(cast<hir::Convert>(E)->From);
-    return V ? std::optional(toType(*V, T)) : std::nullopt;
+    const hir::Expr *From = cast<hir::Convert>(E)->From;
+    std::optional<uint64_t> V = evaluate(From);
+    return V ? std::optional(scalar::convert(*V, Format::of(From->Ty), F))
+             : std::nullopt;
   }
-
-  // What is stored somewhere. The value of a reference is the address of
-  // what it is bound to, which only the interpreter follows.
-  case hir::Kind::Global: {
-    const VarDecl *V = cast<hir::Global>(E)->V;
-    // A constinit variable is not a constant: it may have changed.
-    if (!V->isConstexpr() || !V->getType() || V->getType()->isReference())
-      return std::nullopt;
-    if (V->getValue())
-      return Known(V->getValue());
-    Result.Unknown = cast<hir::Global>(E);
-    return std::nullopt;
-  }
-  case hir::Kind::Local: {
-    const auto *V = dyn_cast<VarDecl>(cast<hir::Local>(E)->D);
-    if (!V || !V->isConstexpr() || cast<hir::Local>(E)->Through)
-      return std::nullopt;
-    QualType Declared;
-    const ConstValue *Value = S.getLocalConstant(V, Declared);
-    return Value ? Known(Value) : std::nullopt;
-  }
+  case hir::Kind::Global:
+  case hir::Kind::Local:
   case hir::Kind::Static: {
-    const StaticLocalRef *V = cast<hir::Static>(E)->V;
-    if (!V->Var->isConstexpr() || !V->Init || !V->Ty || V->Ty->isReference())
-      return std::nullopt;
-    return Known(V->Init);
+    std::optional<uint64_t> V = evaluatePlace(E);
+    return V ? std::optional(scalar::wrap(*V, F)) : std::nullopt;
   }
-
-  case hir::Kind::Unary: {
-    const auto *U = cast<hir::Unary>(E);
-    std::optional<llvm::APSInt> V = evaluate(U->X);
-    if (!V)
-      return std::nullopt;
-    // Unsigned and signed alike wrap around (spec §4.2).
-    if (U->Op == UnaryOp::Minus)
-      return toType(-*V, T);
-    if (U->Op == UnaryOp::BitNot)
-      return toType(~*V, T);
-    if (U->Op == UnaryOp::LogicalNot)
-      return fromBits(!V->getBoolValue(), T);
-    return toType(*V, T);
-  }
-
+  case hir::Kind::Unary:
+    return evaluateUnary(cast<hir::Unary>(E));
+  case hir::Kind::Binary:
+    return evaluateBinary(cast<hir::Binary>(E));
   case hir::Kind::Logical: {
     // The right side is only evaluated if the left side leaves the answer
     // open, so it may be something that has no value.
     const auto *B = cast<hir::Binary>(E);
-    std::optional<llvm::APSInt> L = evaluate(B->L);
-    if (!L)
-      return std::nullopt;
-    if (L->getBoolValue() == (B->Op == BinaryOp::LogicalOr))
-      return fromBits(L->getBoolValue(), T);
-    std::optional<llvm::APSInt> R = evaluate(B->R);
-    return R ? std::optional(fromBits(R->getBoolValue(), T)) : std::nullopt;
+    std::optional<uint64_t> L = evaluate(B->L);
+    if (!L || bool(*L) == (B->Op == BinaryOp::LogicalOr))
+      return L;
+    return evaluate(B->R);
   }
-
-  case hir::Kind::Binary: {
-    const auto *B = cast<hir::Binary>(E);
-    std::optional<llvm::APSInt> L = evaluate(B->L);
-    std::optional<llvm::APSInt> R = L ? evaluate(B->R) : std::nullopt;
-    if (!R)
-      return std::nullopt;
-    auto Fail = [&]() -> std::optional<llvm::APSInt> {
-      Result.NotConstant = E;
-      return std::nullopt;
-    };
-
-    if (B->Op == BinaryOp::Shl || B->Op == BinaryOp::Shr) {
-      // A shift by a negative amount, or by the width or more, stops the
-      // program when it runs (spec §4.2). It has no value here either.
-      if (R->isNegative() || R->uge(L->getBitWidth()))
-        return Fail();
-      unsigned Amount = static_cast<unsigned>(R->getZExtValue());
-      return toType(B->Op == BinaryOp::Shl ? *L << Amount : *L >> Amount, T);
-    }
-
-    // The operands were converted to a common type when they were checked.
-    if (L->getBitWidth() != R->getBitWidth() ||
-        L->isUnsigned() != R->isUnsigned())
-      return std::nullopt;
-    switch (B->Op) {
-    case BinaryOp::Mul:
-      return toType(*L * *R, T);
-    case BinaryOp::Add:
-      return toType(*L + *R, T);
-    case BinaryOp::Sub:
-      return toType(*L - *R, T);
-    case BinaryOp::Div:
-    case BinaryOp::Rem:
-      // Division by zero and INT_MIN / -1 stop the program (spec §4.2).
-      if (R->isZero() ||
-          (L->isSigned() && L->isMinSignedValue() && R->isAllOnes()))
-        return Fail();
-      return toType(B->Op == BinaryOp::Div ? *L / *R : *L % *R, T);
-    case BinaryOp::BitAnd:
-      return toType(*L & *R, T);
-    case BinaryOp::BitXor:
-      return toType(*L ^ *R, T);
-    case BinaryOp::BitOr:
-      return toType(*L | *R, T);
-    case BinaryOp::Less:
-      return fromBits(*L < *R, T);
-    case BinaryOp::Greater:
-      return fromBits(*L > *R, T);
-    case BinaryOp::LessEqual:
-      return fromBits(*L <= *R, T);
-    case BinaryOp::GreaterEqual:
-      return fromBits(*L >= *R, T);
-    case BinaryOp::Equal:
-      return fromBits(*L == *R, T);
-    case BinaryOp::NotEqual:
-      return fromBits(*L != *R, T);
-    default:
-      return std::nullopt;
-    }
-  }
-
   case hir::Kind::Cond: {
     const auto *C = cast<hir::Cond>(E);
-    std::optional<llvm::APSInt> If = evaluate(C->If);
-    return If ? evaluate(If->getBoolValue() ? C->Then : C->Else) : std::nullopt;
+    std::optional<uint64_t> If = evaluate(C->If);
+    return If ? evaluate(*If ? C->Then : C->Else) : std::nullopt;
   }
+  default:
+    return std::nullopt;
+  }
+}
 
+// The value of a reference is the address of what it is bound to, which
+// only the interpreter follows.
+std::optional<uint64_t> Evaluator::evaluatePlace(const hir::Expr *E) {
+  if (const auto *G = dyn_cast<hir::Global>(E)) {
+    const VarDecl *V = G->V;
+    // A constinit variable is not a constant: it may have changed.
+    if (!V->isConstexpr() || !V->getType() || V->getType()->isReference())
+      return std::nullopt;
+    if (V->getValue())
+      return bitsOf(V->getValue());
+    Result.Unknown = G;
+    return std::nullopt;
+  }
+  if (const auto *L = dyn_cast<hir::Local>(E)) {
+    const auto *V = dyn_cast<VarDecl>(L->D);
+    if (!V || !V->isConstexpr() || L->Through)
+      return std::nullopt;
+    QualType Declared;
+    const ConstValue *Value = S.getLocalConstant(V, Declared);
+    return Value ? std::optional(bitsOf(Value)) : std::nullopt;
+  }
+  const StaticLocalRef *V = cast<hir::Static>(E)->V;
+  if (!V->Var->isConstexpr() || !V->Init || !V->Ty || V->Ty->isReference())
+    return std::nullopt;
+  return bitsOf(V->Init);
+}
+
+std::optional<uint64_t> Evaluator::evaluateUnary(const hir::Unary *E) {
+  std::optional<uint64_t> V = evaluate(E->X);
+  if (!V)
+    return std::nullopt;
+  Format F = Format::of(E->Ty);
+  switch (E->Op) {
+  case UnaryOp::Minus:
+    return scalar::subtract(0, *V, F);
+  case UnaryOp::BitNot:
+    return scalar::wrap(~*V, F);
+  case UnaryOp::LogicalNot:
+    return *V == 0;
+  default:
+    return V;
+  }
+}
+
+std::optional<uint64_t> Evaluator::evaluateBinary(const hir::Binary *E) {
+  std::optional<uint64_t> L = evaluate(E->L);
+  std::optional<uint64_t> R = L ? evaluate(E->R) : std::nullopt;
+  if (!R)
+    return std::nullopt;
+  // That of the operands. They were converted to a common type when they
+  // were checked, but for the count of a shift.
+  Format F = Format::of(E->L->Ty), RF = Format::of(E->R->Ty);
+  // What stops the program when it runs has no value here either.
+  uint64_t Out = 0;
+  auto Unless = [&](scalar::Stop Why) -> std::optional<uint64_t> {
+    if (Why == scalar::Stop::No)
+      return Out;
+    Result.NotConstant = E;
+    return std::nullopt;
+  };
+  if (E->Op == BinaryOp::Shl)
+    return Unless(scalar::shiftLeft(*L, F, *R, RF, Out));
+  if (E->Op == BinaryOp::Shr)
+    return Unless(scalar::shiftRight(*L, F, *R, RF, Out));
+  if (F != RF)
+    return std::nullopt;
+  switch (E->Op) {
+  case BinaryOp::Mul:
+    return scalar::multiply(*L, *R, F);
+  case BinaryOp::Add:
+    return scalar::add(*L, *R, F);
+  case BinaryOp::Sub:
+    return scalar::subtract(*L, *R, F);
+  case BinaryOp::Div:
+    return Unless(scalar::divide(*L, *R, F, Out));
+  case BinaryOp::Rem:
+    return Unless(scalar::remainder(*L, *R, F, Out));
+  case BinaryOp::BitAnd:
+    return *L & *R;
+  case BinaryOp::BitXor:
+    return *L ^ *R;
+  case BinaryOp::BitOr:
+    return *L | *R;
+  case BinaryOp::Less:
+    return scalar::less(*L, *R, F);
+  case BinaryOp::Greater:
+    return scalar::less(*R, *L, F);
+  case BinaryOp::LessEqual:
+    return !scalar::less(*R, *L, F);
+  case BinaryOp::GreaterEqual:
+    return !scalar::less(*L, *R, F);
+  case BinaryOp::Equal:
+    return *L == *R;
+  case BinaryOp::NotEqual:
+    return *L != *R;
   default:
     return std::nullopt;
   }
@@ -203,7 +200,8 @@ std::optional<llvm::APSInt> Evaluator::evaluateNode(const hir::Expr *E) {
 
 Sema::Evaluation Sema::evaluate(const hir::Expr *E) const {
   Evaluator Run(*this);
-  Run.Result.Value = Run.evaluate(E);
+  if (std::optional<uint64_t> V = Run.evaluate(E))
+    Run.Result.Value = toAPSInt(*V, E->Ty);
   return std::move(Run.Result);
 }
 
@@ -234,7 +232,7 @@ std::optional<llvm::APSInt> Sema::evaluateConstant(const hir::Expr *E,
   const ConstValue *Value = runConstant(E, T, What);
   if (!Value)
     return std::nullopt;
-  return fromBits(Value->TheKind == ConstValue::Int ? Value->Int64 : 0, T);
+  return toAPSInt(scalar::wrap(bitsOf(Value), Format::of(T)), T);
 }
 
 std::optional<llvm::APSInt> Sema::requireConstant(const hir::Expr *E,

@@ -1,0 +1,22 @@
+// RUN: %kernc %s -o %t && %t | FileCheck %s
+// The same arithmetic in an expression the checker computes itself, in a
+// function run while compiling, and in the program (spec §4.2).
+import std;
+
+constexpr int32_t lowest = -2147483647 - 1;
+constexpr int32_t divided = lowest / -1;
+constexpr int32_t rest = lowest % -1;
+constexpr int32_t divide(int32_t a, int32_t b) { return a / b; }
+static_assert(divided == lowest && rest == 0);
+static_assert(divide(lowest, -1) == lowest);
+static_assert(-7 / 2 == -3 && -7 % 2 == -1 && (-7 >> 1) == -4);
+constexpr int32_t minus = -1;
+static_assert(uint8_t(minus) == 255 && int8_t(uint8_t(200)) == -56);
+
+int32_t main() {
+    int32_t a = lowest;
+    int32_t b = -1;
+    // CHECK: -2147483648 -2147483648 0
+    std::println("{} {} {}", a / b, divided, a % b);
+    return 0;
+}
