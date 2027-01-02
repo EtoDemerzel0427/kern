@@ -1,6 +1,6 @@
 // RUN: not %kernc %s -o %t 2>&1 | FileCheck %s --implicit-check-not=error:
 // A constructor that cannot be '= default' is an error, and no code is made
-// for it: the compiler used to crash on it in a class with a base.
+// for it: the compiler used to crash on it in a class with a virtual base.
 
 struct V { int32_t v = 1; };
 // CHECK: [[@LINE+1]]:16: error: only the default constructor, the copy constructor and the move constructor can be '= default'

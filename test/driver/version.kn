@@ -1,4 +1,4 @@
 // RUN: %kernc --version | FileCheck %s
 
-// CHECK: kernc 0.1.0 (LLVM {{[0-9]+\.[0-9]+\.[0-9]+}})
+// CHECK: kernc 0.1.1 (LLVM {{[0-9]+\.[0-9]+\.[0-9]+}})
 // CHECK-NEXT: default target: {{.+}}
