@@ -30,6 +30,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <map>
 #include <optional>
@@ -62,33 +63,109 @@ struct Pointer {
   }
 };
 
-/// A value an instruction computes.
-struct RValue {
+/// A value an instruction computes. There is one for each instruction of
+/// each call being run and one in each object in memory, so it is no
+/// bigger than what it holds.
+class RValue {
+public:
   enum Kind : uint8_t { None, Int, Float, Ptr };
-  Kind K = None;
-  APInt I;
-  APFloat F{0.0};
-  Pointer P;
+
+  RValue() {}
+  RValue(const RValue &O) { make(O); }
+  RValue(RValue &&O) { make(std::move(O)); }
+  RValue &operator=(const RValue &O) {
+    if (this != &O) {
+      reset();
+      make(O);
+    }
+    return *this;
+  }
+  RValue &operator=(RValue &&O) {
+    if (this != &O) {
+      reset();
+      make(std::move(O));
+    }
+    return *this;
+  }
+  ~RValue() { reset(); }
 
   static RValue integer(APInt V) {
     RValue R;
+    new (&R.I) APInt(std::move(V));
     R.K = Int;
-    R.I = std::move(V);
     return R;
   }
   static RValue floating(APFloat V) {
     RValue R;
+    new (&R.F) APFloat(std::move(V));
     R.K = Float;
-    R.F = std::move(V);
     return R;
   }
-  static RValue pointer(Pointer P) {
+  static RValue pointer(Pointer V) {
     RValue R;
+    new (&R.P) Pointer(std::move(V));
     R.K = Ptr;
-    R.P = std::move(P);
     return R;
   }
+
+  Kind kind() const { return K; }
   bool isTrue() const { return K == Int && !I.isZero(); }
+
+  /// The value of that kind; zero or null for one of another kind.
+  const APInt &asInt() const {
+    static const APInt Zero;
+    return K == Int ? I : Zero;
+  }
+  const APFloat &asFloat() const {
+    static const APFloat Zero(0.0);
+    return K == Float ? F : Zero;
+  }
+  const Pointer &asPtr() const {
+    static const Pointer Null;
+    return K == Ptr ? P : Null;
+  }
+
+private:
+  /// Takes the value of O, when this holds none.
+  template <typename T> void make(T &&O) {
+    switch (O.K) {
+    case None:
+      break;
+    case Int:
+      new (&I) APInt(std::forward<T>(O).I);
+      break;
+    case Float:
+      new (&F) APFloat(std::forward<T>(O).F);
+      break;
+    case Ptr:
+      new (&P) Pointer(std::forward<T>(O).P);
+      break;
+    }
+    K = O.K;
+  }
+  void reset() {
+    switch (K) {
+    case None:
+      break;
+    case Int:
+      I.~APInt();
+      break;
+    case Float:
+      F.~APFloat();
+      break;
+    case Ptr:
+      P.~Pointer();
+      break;
+    }
+    K = None;
+  }
+
+  Kind K = None;
+  union {
+    APInt I;
+    APFloat F;
+    Pointer P;
+  };
 };
 
 /// An object in memory.
@@ -135,7 +212,15 @@ struct Allocation {
   /// Temporary is a Local that holds a temporary object.
   enum Origin : uint8_t { Local, Temporary, Heap, Constant, String, Result };
   Origin Kind = Local;
-  Cell Root;
+  /// The object, apart from the rest: a dead allocation is kept for
+  /// messages, and there can be very many, without one (kill). Code that
+  /// still looks into one finds an object without a value.
+  std::unique_ptr<Cell> Object;
+  Cell &root() {
+    if (!Object)
+      Object = std::make_unique<Cell>();
+    return *Object;
+  }
   bool Alive = true;
   bool ReadOnly = false;
   /// A const variable, in whose storage no other object may be created
@@ -219,11 +304,11 @@ private:
     const Function *F;
     std::vector<RValue> Regs;
     llvm::ArrayRef<RValue> Args;
-    /// The allocation of the object each Slot instruction made last. Each
-    /// time control gets to the Slot again, a new object begins in a new
-    /// allocation, so that an address kept from before is of an object
-    /// whose lifetime is over.
-    llvm::DenseMap<uint32_t, uint32_t> Slots;
+    /// The Slot instructions that made an object. The register of each has
+    /// the address of the last one. Each time control gets to the Slot
+    /// again, a new object begins in a new allocation, so that an address
+    /// kept from before is of an object whose lifetime is over.
+    llvm::SmallVector<uint32_t, 8> Slots;
     /// What the object the result is made in is for the caller, if the
     /// function has a variable there (SlotResult): messages call it by the
     /// name of the variable until the function returns.
@@ -234,9 +319,10 @@ private:
       bool Const;
     };
     std::optional<ResultObject> ResultWas;
-    /// The call that made this frame, in the frame below.
+    /// The call that made this frame, in the frame below, and the function
+    /// it called; null for the code the computation starts in.
     llvm::SMLoc CallLoc;
-    std::string CallText;
+    const FunctionDecl *Callee = nullptr;
   };
 
   //===--- Failing ------------------------------------------------------===//
@@ -276,7 +362,7 @@ private:
         continue;
       }
       Failure.Notes.push_back(
-          {Fr.CallLoc, "in the call '" + Fr.CallText + "'"});
+          {Fr.CallLoc, "in the call '" + callText(Fr) + "'"});
     }
     return false;
   }
@@ -380,8 +466,12 @@ private:
                                          llvm::ArrayRef<RValue> Args);
   /// The lifetime of the object in allocation Id is over.
   void kill(uint32_t Id) {
-    Allocs[Id].Alive = false;
-    Allocs[Id].Root = Cell(); // nothing reads it again
+    Allocation &A = Allocs[Id];
+    A.Alive = false;
+    if (A.Object) { // nothing reads it again
+      *A.Object = Cell();
+      SpareCells.push_back(std::move(A.Object));
+    }
   }
   /// The object P points to; null after reporting why there is none.
   /// Writing makes the member of a union on the way the active one.
@@ -503,6 +593,8 @@ private:
   bool call(const FunctionDecl *Callee, const Function *F,
             llvm::ArrayRef<RValue> Args, RValue &Result);
   bool execute(Frame &Fr, RValue &Result);
+  /// The call that made Fr, for a message: "f(3)".
+  std::string callText(const Frame &Fr);
   bool step(Frame &Fr, Value V, Block &Next, bool &Returned, RValue &Result);
   /// Does I, which is instruction V or what stands in for it.
   bool perform(Frame &Fr, Value V, const Inst &I, RValue &Out, Block &Next,
@@ -539,10 +631,22 @@ private:
   InterpHost &Host;
   const InterpLimits &Limits;
   InterpFailure &Failure;
-  std::vector<Allocation> Allocs;
+  /// A deque, which does not move them when it grows.
+  std::deque<Allocation> Allocs;
   llvm::DenseMap<const VarDecl *, uint32_t> Globals;
   llvm::StringMap<uint32_t> Strings;
   std::vector<Frame *> Stack;
+  /// The objects of dead allocations, empty, for the next ones.
+  llvm::SmallVector<std::unique_ptr<Cell>, 0> SpareCells;
+  /// The Regs of calls that are over, empty, for the next ones.
+  llvm::SmallVector<std::vector<RValue>, 8> SpareRegs;
+  /// What Host gave for each function called so far.
+  llvm::DenseMap<const FunctionDecl *, const Function *> Bodies;
+  /// What a call of each member function does to its object, for messages.
+  llvm::DenseMap<const FunctionDecl *, std::string> Acts;
+  /// The Slots of each function that hold zero from the start of a call.
+  llvm::DenseMap<const Function *, llvm::SmallVector<uint32_t, 0>>
+      ZeroedSlots;
   /// Each call being run takes some of the machine's stack. Past
   /// StackRoom bytes from StackStart, the next call runs on a new stack,
   /// so that how deep calls can go is up to -fconstexpr-depth alone. At
@@ -641,7 +745,8 @@ void Interp::bytesOf(const Cell &C, QualType T, uint64_t Offset,
     if (!C.Init || C.Life != Cell::Alive)
       return;
     uint64_t Size = getLayout(T).Size;
-    APInt Bits = C.V.K == RValue::Float ? C.V.F.bitcastToAPInt() : C.V.I;
+    APInt Bits = C.V.kind() == RValue::Float ? C.V.asFloat().bitcastToAPInt()
+                                             : C.V.asInt();
     Bits = Bits.zextOrTrunc(Size * 8);
     // The targets are little-endian: the lowest byte comes first.
     for (uint64_t B = 0; B != Size; ++B)
@@ -794,7 +899,12 @@ uint32_t Interp::allocate(Allocation::Origin Kind, Cell Root,
                           llvm::StringRef Name, llvm::SMLoc Loc) {
   Allocation A;
   A.Kind = Kind;
-  A.Root = std::move(Root);
+  if (SpareCells.empty()) {
+    A.Object = std::make_unique<Cell>(std::move(Root));
+  } else {
+    A.Object = SpareCells.pop_back_val();
+    *A.Object = std::move(Root);
+  }
   A.Name = Name.str();
   A.Loc = Loc;
   Allocs.push_back(std::move(A));
@@ -864,7 +974,7 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
   // Used only as an object: the objects in it are there, whatever value
   // they hold and whichever member of a union is the one.
   if (OnlyUse && A.isOpaque()) {
-    Cell *C = &A.Root;
+    Cell *C = &A.root();
     for (uint32_t Index : P.Path) {
       if (C->K == Cell::Scalar || Index >= C->size()) {
         fail(llvm::Twine(What) + " past the end of an array");
@@ -944,7 +1054,7 @@ Cell *Interp::navigate(const Pointer &P, bool Write, const llvm::Twine &What,
     noteOrigin(A);
     return false;
   };
-  Cell *C = &A.Root;
+  Cell *C = &A.root();
   for (size_t K = 0; K != P.Path.size(); ++K) {
     uint32_t Index = P.Path[K];
     if (!Living(*C, K == 0))
@@ -1046,7 +1156,7 @@ bool Interp::outermost(Pointer &P) {
 Cell *Interp::cellAt(const Pointer &P) {
   if (P.Alloc == 0 || P.Fn || P.Alloc >= Allocs.size())
     return nullptr;
-  Cell *C = &Allocs[P.Alloc].Root;
+  Cell *C = &Allocs[P.Alloc].root();
   for (uint32_t Index : P.Path) {
     if (C->K == Cell::Scalar || Index >= C->size())
       return nullptr;
@@ -1134,7 +1244,7 @@ bool Interp::setDynamic(const Pointer &P, const RecordDecl *R) {
 Cell *Interp::arrayOf(const Pointer &P, uint32_t &Index) {
   if (P.Path.empty() || P.Alloc == 0)
     return nullptr;
-  Cell *C = &Allocs[P.Alloc].Root;
+  Cell *C = &Allocs[P.Alloc].root();
   for (size_t I = 0; I + 1 < P.Path.size(); ++I) {
     if (C->K == Cell::Scalar || P.Path[I] >= C->size())
       return nullptr;
@@ -1177,7 +1287,7 @@ bool Interp::sameAddress(const Pointer &L, const Pointer &R) {
 bool Interp::byteOffset(const Pointer &P, uint64_t &Out) {
   if (P.isNull() || P.Fn)
     return false;
-  const Cell *C = &Allocs[P.Alloc].Root;
+  const Cell *C = &Allocs[P.Alloc].root();
   uint64_t At = 0;
   for (size_t K = 0; K != P.Path.size(); ++K) {
     uint32_t Index = P.Path[K];
@@ -1435,7 +1545,7 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
     if (!V->isConstexpr()) {
       // A constinit variable: an object, but the program can change it.
       Allocs[Id].NotConstant = V;
-      Allocs[Id].Root = makeOpaque(T.withoutConst());
+      Allocs[Id].root() = makeOpaque(T.withoutConst());
       return true;
     }
     if (!Value && V->isAsked(Property::Value) && T) {
@@ -1449,7 +1559,7 @@ bool Interp::globalAlloc(const VarDecl *V, uint32_t &Id) {
     failOfErrors();
     return false;
   }
-  Allocs[Id].Root = std::move(C);
+  Allocs[Id].root() = std::move(C);
   Allocs[Id].ReadOnly = true;
   return true;
 }
@@ -1460,8 +1570,8 @@ bool Interp::staticAlloc(const StaticLocalRef &S, uint32_t &Id) {
     Id = It->second;
     return true;
   }
-  Id = allocate(Allocation::Constant, Cell(), "'" + S.Var->getName().str() + "'",
-                S.Var->getNameLoc());
+  Id = allocate(Allocation::Constant, Cell(),
+                "'" + S.Var->getName().str() + "'", S.Var->getNameLoc());
   It->second = Id;
   // Kept for its address in a constant (ConstValue::Address).
   Allocs[Id].Static = Ctx.create<StaticLocalRef>(S);
@@ -1475,10 +1585,10 @@ bool Interp::staticAlloc(const StaticLocalRef &S, uint32_t &Id) {
       (S.Ty->isReference() && S.Object && !S.Object.isConst()) ||
       !fromConstValue(S.Init, T, C)) {
     Allocs[Id].NotConstant = S.Var;
-    Allocs[Id].Root = makeOpaque(T);
+    Allocs[Id].root() = makeOpaque(T);
     return true;
   }
-  Allocs[Id].Root = std::move(C);
+  Allocs[Id].root() = std::move(C);
   Allocs[Id].ReadOnly = true;
   return true;
 }
@@ -1500,12 +1610,12 @@ bool Interp::temporaryAlloc(const VarDecl *V, uint32_t &Id) {
   // [expr.const], "usable in constant expressions").
   if (T && !T.isConst()) {
     Allocs[Id].NotConstant = V;
-    Allocs[Id].Root = makeOpaque(T);
+    Allocs[Id].root() = makeOpaque(T);
     return true;
   }
   if (!T || !fromConstValue(V->getTemporaryValue(), T.withoutConst(), C))
     return failOfErrors();
-  Allocs[Id].Root = std::move(C);
+  Allocs[Id].root() = std::move(C);
   Allocs[Id].ReadOnly = true;
   return true;
 }
@@ -1524,7 +1634,7 @@ bool Interp::constObjectAlloc(const ConstValue *Init, QualType T,
     Cell Value;
     if (!fromConstValue(Init, T, Value))
       return failOfErrors();
-    Allocs[Id].Root = std::move(Value);
+    Allocs[Id].root() = std::move(Value);
     Allocs[Id].ReadOnly = true;
     if (!Var) {
       Allocs[Id].Unnamed = Init;
@@ -1545,35 +1655,35 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
   QualType R = repr(T);
   if (isIntLike(R)) {
     ConstValue *C = Make(ConstValue::Int);
-    C->Int64 = V.I.zextOrTrunc(64).getZExtValue();
+    C->Int64 = V.asInt().zextOrTrunc(64).getZExtValue();
     return C;
   }
   if (R->isFloating()) {
     ConstValue *C = Make(ConstValue::Float);
-    C->Digits = Ctx.copyString(getFloatDigits(V.F));
+    C->Digits = Ctx.copyString(getFloatDigits(V.asFloat()));
     return C;
   }
-  if (V.P.isNull())
+  if (V.asPtr().isNull())
     return Make(ConstValue::Zero);
-  if (V.P.Fn) {
+  if (V.asPtr().Fn) {
     ConstValue *C = Make(ConstValue::Function);
-    C->Fn = V.P.Fn;
+    C->Fn = V.asPtr().Fn;
     return C;
   }
   // A pointer into a string literal.
-  const Allocation &A = Allocs[V.P.Alloc];
-  if (A.Kind == Allocation::String && V.P.Path.size() == 1) {
+  Allocation &A = Allocs[V.asPtr().Alloc];
+  if (A.Kind == Allocation::String && V.asPtr().Path.size() == 1) {
     std::string Bytes;
-    for (size_t I = 0; I + 1 < A.Root.Elems.size(); ++I)
-      Bytes += char(A.Root.Elems[I].V.I.getZExtValue());
+    for (size_t I = 0; I + 1 < A.root().Elems.size(); ++I)
+      Bytes += char(A.root().Elems[I].V.asInt().getZExtValue());
     ConstValue *C = Make(ConstValue::String);
     C->Digits = Ctx.copyString(Bytes);
-    C->Int64 = V.P.Path[0];
+    C->Int64 = V.asPtr().Path[0];
     return C;
   }
   if (A.Unknown && A.Unknown->TheKind == UnknownRef::Object) {
     bool Param = llvm::isa<ParamDecl>(A.Unknown->D);
-    fail("gives the address of " + describe(V.P) +
+    fail("gives the address of " + describe(V.asPtr()) +
          (Param ? ", a parameter" : ", a local variable") +
          ": an address that is a constant has to be of an object that lives "
          "as long as the program" +
@@ -1582,7 +1692,8 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     return nullptr;
   }
   if (A.Unknown) {
-    fail("gives the address of " + describe(V.P) + whyUnknown(*A.Unknown));
+    fail("gives the address of " + describe(V.asPtr()) +
+         whyUnknown(*A.Unknown));
     noteDeclared(A);
     return nullptr;
   }
@@ -1591,8 +1702,8 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     ConstValue *C = Make(ConstValue::Object);
     C->Members = Ctx.copyArray(llvm::ArrayRef<const ConstValue *>(A.Unnamed));
     C->ObjectType = A.UnnamedType;
-    C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
-    C->Int64 = V.P.PastEnd;
+    C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.asPtr().Path));
+    C->Int64 = V.asPtr().PastEnd;
     return C;
   }
   // An object that lives as long as the program.
@@ -1601,8 +1712,8 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     C->Var = A.Var;
     C->Temporary = A.BoundTemporary;
     C->Static = A.Static;
-    C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
-    C->Int64 = V.P.PastEnd;
+    C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.asPtr().Path));
+    C->Int64 = V.asPtr().PastEnd;
     return C;
   }
   // The object the computation makes is the variable's.
@@ -1610,14 +1721,14 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     if (const VarDecl *Var = Host.getResultVariable()) {
       ConstValue *C = Make(ConstValue::Address);
       C->Var = Var;
-      C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.P.Path));
-      C->Int64 = V.P.PastEnd;
+      C->Path = Ctx.copyArray(llvm::ArrayRef<uint32_t>(V.asPtr().Path));
+      C->Int64 = V.asPtr().PastEnd;
       return C;
     }
   // The objects of the computation itself are gone once it is over.
   if (A.Kind == Allocation::Local || A.Kind == Allocation::Temporary ||
       A.Kind == Allocation::Result) {
-    fail("gives the address of " + describe(V.P) +
+    fail("gives the address of " + describe(V.asPtr()) +
          ", which does not outlive the computation");
     if (A.Loc.isValid())
       noteAt(A.Loc, A.Kind == Allocation::Temporary ? "it is created here"
@@ -1639,7 +1750,7 @@ const ConstValue *Interp::toConstValue(const RValue &V, QualType T) {
     noteOrigin(A);
     return nullptr;
   }
-  fail("gives a pointer to " + describe(V.P) +
+  fail("gives a pointer to " + describe(V.asPtr()) +
        ", and a constant that holds such a pointer is not implemented yet");
   return nullptr;
 }
@@ -1660,7 +1771,8 @@ const ConstValue *Interp::toConstValue(const Cell &C, QualType T,
              ? "leaves " + What + " after its lifetime ended"
              : "leaves " + What + " without an object in it");
     if (Field)
-      noteAt(Field->getNameLoc(), "'" + Field->getName() + "' is declared here");
+      noteAt(Field->getNameLoc(),
+             "'" + Field->getName() + "' is declared here");
     return nullptr;
   }
   if (C.K == Cell::Scalar) {
@@ -1735,35 +1847,36 @@ std::string Interp::describe(const Pointer &P) {
 
 std::string Interp::describe(const RValue &V, QualType T) {
   QualType R = repr(T);
-  switch (V.K) {
+  switch (V.kind()) {
   case RValue::None:
     return "...";
   case RValue::Int:
     if (R && R->isBool())
-      return V.I.isZero() ? "false" : "true";
-    if (R && R->isChar() && V.I.getZExtValue() >= 32 &&
-        V.I.getZExtValue() < 127)
-      return "'" + std::string(1, char(V.I.getZExtValue())) + "'";
-    return llvm::toString(V.I, 10, R && isSigned(R));
+      return V.asInt().isZero() ? "false" : "true";
+    if (R && R->isChar() && V.asInt().getZExtValue() >= 32 &&
+        V.asInt().getZExtValue() < 127)
+      return "'" + std::string(1, char(V.asInt().getZExtValue())) + "'";
+    return llvm::toString(V.asInt(), 10, R && isSigned(R));
   case RValue::Float: {
     llvm::SmallString<32> S;
-    V.F.toString(S);
+    V.asFloat().toString(S);
     return S.str().str();
   }
   case RValue::Ptr: {
-    if (V.P.isNull())
+    if (V.asPtr().isNull())
       return "nullptr";
     // Into a string literal: the literal, as it is written, and how far
     // into it: 'fail_index(c"std::vector", 5, 3)'.
-    const Allocation &A = Allocs[V.P.Alloc];
-    if (!V.P.Fn && A.Kind == Allocation::String && V.P.Path.size() == 1 &&
-        !V.P.PastEnd) {
+    Allocation &A = Allocs[V.asPtr().Alloc];
+    if (!V.asPtr().Fn && A.Kind == Allocation::String &&
+        V.asPtr().Path.size() == 1 && !V.asPtr().PastEnd) {
       std::string Text;
       llvm::raw_string_ostream OS(Text);
       OS << "c\"";
       size_t Shown = 0;
-      for (const Cell &C : A.Root.Elems) {
-        uint64_t Ch = C.V.K == RValue::Int ? C.V.I.getZExtValue() : 0;
+      for (const Cell &C : A.root().Elems) {
+        uint64_t Ch =
+            C.V.kind() == RValue::Int ? C.V.asInt().getZExtValue() : 0;
         if (Ch == 0)
           break;
         if (++Shown > 40) {
@@ -1774,11 +1887,11 @@ std::string Interp::describe(const RValue &V, QualType T) {
         OS.write_escaped(llvm::StringRef(&Byte, 1));
       }
       OS << '"';
-      if (V.P.Path[0] != 0)
-        OS << " + " << V.P.Path[0];
+      if (V.asPtr().Path[0] != 0)
+        OS << " + " << V.asPtr().Path[0];
       return Text;
     }
-    return "&" + describe(V.P);
+    return "&" + describe(V.asPtr());
   }
   }
   return "...";
@@ -1790,23 +1903,23 @@ std::string Interp::describe(const RValue &V, QualType T) {
 
 bool Interp::arith(Op O, const RValue &L, const RValue &R, QualType T,
                    RValue &Out) {
-  if (L.K == RValue::Float) {
-    APFloat V = L.F;
+  if (L.kind() == RValue::Float) {
+    APFloat V = L.asFloat();
     switch (O) {
     case Op::Add:
-      V.add(R.F, APFloat::rmNearestTiesToEven);
+      V.add(R.asFloat(), APFloat::rmNearestTiesToEven);
       break;
     case Op::Sub:
-      V.subtract(R.F, APFloat::rmNearestTiesToEven);
+      V.subtract(R.asFloat(), APFloat::rmNearestTiesToEven);
       break;
     case Op::Mul:
-      V.multiply(R.F, APFloat::rmNearestTiesToEven);
+      V.multiply(R.asFloat(), APFloat::rmNearestTiesToEven);
       break;
     case Op::Div:
-      V.divide(R.F, APFloat::rmNearestTiesToEven);
+      V.divide(R.asFloat(), APFloat::rmNearestTiesToEven);
       break;
     case Op::Rem:
-      V.mod(R.F);
+      V.mod(R.asFloat());
       break;
     default:
       return fail("does an operation on floating-point numbers that the "
@@ -1815,7 +1928,7 @@ bool Interp::arith(Op O, const RValue &L, const RValue &R, QualType T,
     Out = RValue::floating(V);
     return true;
   }
-  const APInt &A = L.I, &B = R.I;
+  const APInt &A = L.asInt(), &B = R.asInt();
   bool S = isSigned(T);
   switch (O) {
   case Op::Add:
@@ -1858,8 +1971,8 @@ bool Interp::arith(Op O, const RValue &L, const RValue &R, QualType T,
 bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
                      RValue &Out) {
   bool Result = false;
-  if (L.K == RValue::Float) {
-    APFloat::cmpResult C = L.F.compare(R.F);
+  if (L.kind() == RValue::Float) {
+    APFloat::cmpResult C = L.asFloat().compare(R.asFloat());
     switch (O) {
     case Op::Lt: Result = C == APFloat::cmpLessThan; break;
     case Op::Gt: Result = C == APFloat::cmpGreaterThan; break;
@@ -1872,28 +1985,30 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
     case Op::Eq: Result = C == APFloat::cmpEqual; break;
     default: Result = C != APFloat::cmpEqual; break;
     }
-  } else if (L.K == RValue::Ptr) {
+  } else if (L.kind() == RValue::Ptr) {
     if (O == Op::Eq || O == Op::Ne) {
       // What a reference or 'this' is bound to may be any object, or a
       // part of one.
       auto Unknown = [&](const Pointer &P) {
         return P.Alloc && !P.Fn && Allocs[P.Alloc].isUnknownIdentity();
       };
-      if (L.P.Alloc != R.P.Alloc && (Unknown(L.P) || Unknown(R.P))) {
-        fail("compares the address of " + describe(L.P) + " with " +
-             (R.P.isNull() ? std::string("nullptr")
-                           : "the address of " + describe(R.P)) +
+      if (L.asPtr().Alloc != R.asPtr().Alloc &&
+          (Unknown(L.asPtr()) || Unknown(R.asPtr()))) {
+        fail("compares the address of " + describe(L.asPtr()) + " with " +
+             (R.asPtr().isNull() ? std::string("nullptr")
+                           : "the address of " + describe(R.asPtr())) +
              ", and whether they are the same object is not known while "
              "compiling");
-        noteDeclared(Allocs[Unknown(L.P) ? L.P.Alloc : R.P.Alloc]);
+        noteDeclared(
+            Allocs[Unknown(L.asPtr()) ? L.asPtr().Alloc : R.asPtr().Alloc]);
         return false;
       }
       // One past the end of an object may or may not be where another
       // object starts: C++ leaves the answer open, so it is no constant.
-      if (L.P.Alloc != R.P.Alloc && !L.P.isNull() && !R.P.isNull() &&
-          !L.P.Fn && !R.P.Fn && (isPastEnd(L.P) || isPastEnd(R.P)))
-      {
-        const Pointer &End = isPastEnd(L.P) ? L.P : R.P;
+      if (L.asPtr().Alloc != R.asPtr().Alloc && !L.asPtr().isNull() &&
+          !R.asPtr().isNull() && !L.asPtr().Fn && !R.asPtr().Fn &&
+          (isPastEnd(L.asPtr()) || isPastEnd(R.asPtr()))) {
+        const Pointer &End = isPastEnd(L.asPtr()) ? L.asPtr() : R.asPtr();
         const std::string &Name = Allocs[End.Alloc].Name;
         return fail("compares the address one past the end of " +
                     (End.Path.empty() ? Name : "an array in " + Name) +
@@ -1904,10 +2019,10 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
       // place in it, as in the program: one past the end of a member and
       // the next member, a class and its first member, the members of a
       // union.
-      bool Same = L.P == R.P || sameAddress(L.P, R.P);
+      bool Same = L.asPtr() == R.asPtr() || sameAddress(L.asPtr(), R.asPtr());
       uint64_t LAt, RAt;
-      if (!Same && L.P.Alloc == R.P.Alloc && byteOffset(L.P, LAt) &&
-          byteOffset(R.P, RAt))
+      if (!Same && L.asPtr().Alloc == R.asPtr().Alloc &&
+          byteOffset(L.asPtr(), LAt) && byteOffset(R.asPtr(), RAt))
         Same = LAt == RAt;
       Result = Same == (O == Op::Eq);
     } else {
@@ -1920,7 +2035,7 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
         return fail("compares the order of pointers to different objects, "
                     "which is not known while compiling");
       };
-      const Pointer &LP = L.P, &RP = R.P;
+      const Pointer &LP = L.asPtr(), &RP = R.asPtr();
       if (LP.isNull() || RP.isNull() || LP.Fn || RP.Fn ||
           LP.Alloc != RP.Alloc)
         return Unordered();
@@ -1967,7 +2082,7 @@ bool Interp::compare(Op O, const RValue &L, const RValue &R, QualType T,
     }
   } else {
     bool S = T && isIntLike(T) && isSigned(T);
-    const APInt &A = L.I, &B = R.I;
+    const APInt &A = L.asInt(), &B = R.asInt();
     switch (O) {
     case Op::Lt: Result = S ? A.slt(B) : A.ult(B); break;
     case Op::Gt: Result = S ? A.sgt(B) : A.ugt(B); break;
@@ -1986,19 +2101,19 @@ bool Interp::convert(const RValue &V, QualType From, QualType To,
   QualType F = repr(From), T = repr(To);
   bool FromPtr = F->isPointer() || F->isNullPtr();
   if (FromPtr && T->isPointer()) {
-    Out = V.K == RValue::Ptr ? V : RValue::pointer({});
+    Out = V.kind() == RValue::Ptr ? V : RValue::pointer({});
     return true;
   }
   if (FromPtr || T->isPointer())
     return fail("converts between a pointer and an integer, which is not "
                 "known while compiling");
   if (T->isBool()) {
-    Out = RValue::integer(
-        APInt(1, F->isFloating() ? !V.F.isZero() : !V.I.isZero()));
+    Out = RValue::integer(APInt(1, F->isFloating() ? !V.asFloat().isZero()
+                                                   : !V.asInt().isZero()));
     return true;
   }
   if (F->isFloating() && T->isFloating()) {
-    APFloat R = V.F;
+    APFloat R = V.asFloat();
     bool LosesInfo;
     R.convert(semanticsOf(T), APFloat::rmNearestTiesToEven, &LosesInfo);
     Out = RValue::floating(R);
@@ -2010,11 +2125,11 @@ bool Interp::convert(const RValue &V, QualType From, QualType To,
     bool S = isSigned(T);
     llvm::APSInt R(W, !S);
     bool Exact;
-    if (V.F.isNaN()) {
+    if (V.asFloat().isNaN()) {
       R = llvm::APSInt(APInt(W, 0), !S);
-    } else if (V.F.convertToInteger(R, APFloat::rmTowardZero, &Exact) ==
+    } else if (V.asFloat().convertToInteger(R, APFloat::rmTowardZero, &Exact) ==
                APFloat::opInvalidOp) {
-      R = V.F.isNegative()
+      R = V.asFloat().isNegative()
               ? llvm::APSInt(S ? APInt::getSignedMinValue(W) : APInt(W, 0),
                              !S)
               : llvm::APSInt(S ? APInt::getSignedMaxValue(W)
@@ -2026,13 +2141,14 @@ bool Interp::convert(const RValue &V, QualType From, QualType To,
   }
   if (T->isFloating()) {
     APFloat R(semanticsOf(T));
-    R.convertFromAPInt(V.I, isSigned(F) && !F->isBool(),
+    R.convertFromAPInt(V.asInt(), isSigned(F) && !F->isBool(),
                        APFloat::rmNearestTiesToEven);
     Out = RValue::floating(R);
     return true;
   }
   unsigned W = widthOf(T);
-  Out = RValue::integer(isSigned(F) ? V.I.sextOrTrunc(W) : V.I.zextOrTrunc(W));
+  Out = RValue::integer(isSigned(F) ? V.asInt().sextOrTrunc(W)
+                                    : V.asInt().zextOrTrunc(W));
   return true;
 }
 
@@ -2105,8 +2221,8 @@ bool Interp::dispatch(const FunctionDecl *&Callee, Pointer &This) {
 bool Interp::adjustCovariant(QualType Over, QualType Base, RValue &Result) {
   // "Derived* clone() override" called as "Base* clone()": the caller
   // gets the Base in the Derived, as a thunk gives it.
-  if (!Over || !Base || Over == Base || Result.K != RValue::Ptr ||
-      Result.P.isNull())
+  if (!Over || !Base || Over == Base || Result.kind() != RValue::Ptr ||
+      Result.asPtr().isNull())
     return true;
   QualType O = Over->isPointer() ? Over->getPointee() : Over->getReferent();
   QualType B = Base->isPointer() ? Base->getPointee() : Base->getReferent();
@@ -2114,17 +2230,53 @@ bool Interp::adjustCovariant(QualType Over, QualType Base, RValue &Result) {
   if (!O || !B || !O->isRecord() || !B->isRecord() ||
       !O->getRecordDecl()->findBasePath(B->getRecordDecl(), Way))
     return true;
+  Pointer P = Result.asPtr();
   for (const FieldDecl *F : Way) {
     if (F->isVirtualBase()) {
       Pointer In;
-      if (!vbaseOf(Result.P, RecordDecl::classOf(F), In))
+      if (!vbaseOf(P, RecordDecl::classOf(F), In))
         return false;
-      Result.P = std::move(In);
+      P = std::move(In);
       continue;
     }
-    Result.P.Path.push_back(F->getIndex());
+    P.Path.push_back(F->getIndex());
   }
+  Result = RValue::pointer(std::move(P));
   return true;
+}
+
+std::string Interp::callText(const Frame &Fr) {
+  if (!Fr.Callee)
+    return "";
+  std::string Text = nameOf(Fr.Callee) + "(";
+  // The parameters after the address of the result and 'this'.
+  size_t First =
+      Convention::of(Fr.Callee, Fr.F->isBaseVariant()).firstParam();
+  llvm::ArrayRef<ParamDecl *> Params = Fr.Callee->getParams();
+  // A std::source_location is the caller's place, which the note is at:
+  // "vector::operator[](5)", as written.
+  auto IsPlace = [](QualType T) {
+    const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
+    const ModuleDecl *M = R ? R->getModule() : nullptr;
+    return M && M->getNamespace() == "std" &&
+           R->getName() == "source_location";
+  };
+  bool Comma = false;
+  for (size_t I = 0; I != Params.size(); ++I) {
+    QualType PT = Params[I]->getType();
+    if (IsPlace(PT))
+      continue;
+    if (Comma)
+      Text += ", ";
+    Comma = true;
+    if (First + I >= Fr.Args.size() || PT->isRecord() || PT->isReference())
+      Text += First + I < Fr.Args.size() && PT->isReference()
+                  ? describe(Fr.Args[First + I].asPtr())
+                  : "...";
+    else
+      Text += describe(Fr.Args[First + I], PT);
+  }
+  return Text + ")";
 }
 
 bool Interp::call(const FunctionDecl *Callee, const Function *F,
@@ -2147,42 +2299,15 @@ bool Interp::call(const FunctionDecl *Callee, const Function *F,
   Fr.F = F;
   Fr.Args = Args;
   Fr.CallLoc = CurLoc;
-  // "f(3)": the parameters after the address of the result and 'this'.
-  if (Callee) {
-    std::string Text = nameOf(Callee) + "(";
-    size_t First = Convention::of(Callee, F->isBaseVariant()).firstParam();
-    llvm::ArrayRef<ParamDecl *> Params = Callee->getParams();
-    // A std::source_location is the caller's place, which the note is at:
-    // "vector::operator[](5)", as written.
-    auto IsPlace = [](QualType T) {
-      const RecordDecl *R = T->isRecord() ? T->getRecordDecl() : nullptr;
-      const ModuleDecl *M = R ? R->getModule() : nullptr;
-      return M && M->getNamespace() == "std" &&
-             R->getName() == "source_location";
-    };
-    bool Comma = false;
-    for (size_t I = 0; I != Params.size(); ++I) {
-      QualType PT = Params[I]->getType();
-      if (IsPlace(PT))
-        continue;
-      if (Comma)
-        Text += ", ";
-      Comma = true;
-      if (First + I >= Args.size() || PT->isRecord() || PT->isReference())
-        Text += First + I < Args.size() && PT->isReference()
-                    ? describe(Args[First + I].P)
-                    : "...";
-      else
-        Text += describe(Args[First + I], PT);
-    }
-    Fr.CallText = Text + ")";
-  }
+  Fr.Callee = Callee;
   Stack.push_back(&Fr);
   bool Ok = execute(Fr, Result);
   Stack.pop_back();
   // The local variables of the function end with it.
-  for (const auto &Entry : Fr.Slots)
-    kill(Entry.second);
+  for (uint32_t Slot : Fr.Slots)
+    kill(Fr.Regs[Slot].asPtr().Alloc);
+  Fr.Regs.clear();
+  SpareRegs.push_back(std::move(Fr.Regs));
   if (Fr.ResultWas) {
     Allocation &A = Allocs[Fr.ResultWas->Alloc];
     A.Name = std::move(Fr.ResultWas->Name);
@@ -2218,7 +2343,7 @@ bool Interp::begin(const Pointer &At, QualType T) {
 
 bool Interp::beginResult(Frame &Fr, Value Slot) {
   const Inst &I = Fr.F->getInst(Slot);
-  const Pointer &At = Fr.Args[0].P; // Convention::resultIndex
+  const Pointer &At = Fr.Args[0].asPtr(); // Convention::resultIndex
   Cell *C = navigate(At, /*Write=*/true, "creates an object in",
                      /*Creating=*/true);
   if (!C)
@@ -2257,14 +2382,15 @@ bool Interp::checkThis(const FunctionDecl *Callee,
   if (!Callee->isMethod() || Callee->isConstructor())
     return true;
   size_t This = Convention::of(Callee).thisIndex();
-  if (This >= Args.size() || Args[This].K != RValue::Ptr)
+  if (This >= Args.size() || Args[This].kind() != RValue::Ptr)
     return true;
-  if (Args[This].P.isNull())
+  if (Args[This].asPtr().isNull())
     return fail("calls '" + nameOf(Callee) + "' through a null pointer");
-  std::string Act = Callee->isDestructor()
-                        ? std::string("destroys")
-                        : "calls '" + nameOf(Callee) + "' on";
-  return use(Args[This].P, Act) != nullptr;
+  std::string &Act = Acts[Callee];
+  if (Act.empty())
+    Act = Callee->isDestructor() ? "destroys"
+                                 : "calls '" + nameOf(Callee) + "' on";
+  return use(Args[This].asPtr(), Act) != nullptr;
 }
 
 bool Interp::readText(Pointer P, std::optional<uint64_t> Length,
@@ -2275,9 +2401,9 @@ bool Interp::readText(Pointer P, std::optional<uint64_t> Length,
     Cell *C = navigate(P, /*Write=*/false, "reads");
     if (!C)
       return false;
-    if (C->K != Cell::Scalar || C->V.K != RValue::Int || !C->Init)
+    if (C->K != Cell::Scalar || C->V.kind() != RValue::Int || !C->Init)
       return fail("reads " + describe(P) + ", which is not a character");
-    char Ch = static_cast<char>(C->V.I.getZExtValue());
+    char Ch = static_cast<char>(C->V.asInt().getZExtValue());
     if (!Length && Ch == 0)
       break;
     if (Out.size() == Most) {
@@ -2303,7 +2429,7 @@ bool Interp::withinLifetime(const Pointer &P, bool &Within) {
     return navigate(P, /*Write=*/false, "asks about") != nullptr;
   if (!A.Alive)
     return true;
-  const Cell *C = &A.Root;
+  const Cell *C = &A.root();
   for (size_t K = 0; K != P.Path.size(); ++K) {
     uint32_t Index = P.Path[K];
     if (C->Life != Cell::Alive)
@@ -2334,18 +2460,18 @@ bool Interp::libraryStop(const FunctionDecl *Callee,
   bool Panic = Assert || Callee->getName() == "panic";
   if (!Panic && Callee->getName() != "fail")
     return true;
-  if (Args.empty() || Args[0].K != RValue::Ptr)
+  if (Args.empty() || Args[0].kind() != RValue::Ptr)
     return true;
   std::optional<uint64_t> Length;
   if (!Panic) {
-    if (Args.size() < 2 || Args[1].K != RValue::Int)
+    if (Args.size() < 2 || Args[1].kind() != RValue::Int)
       return true;
-    Length = Args[1].I.getZExtValue();
+    Length = Args[1].asInt().getZExtValue();
   }
   std::string Text;
-  if (Args[0].P.isNull())
+  if (Args[0].asPtr().isNull())
     Text = "(null)";
-  else if (!readText(Args[0].P, Length, Text))
+  else if (!readText(Args[0].asPtr(), Length, Text))
     return false;
   // "panics: the queue is full", "stops the program: std::vector: index 5
   // is out of range, the size is 3".
@@ -2367,21 +2493,23 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
   if (I.Opcode == Op::Call && I.Flags == CallVirtual) {
     // Virtual: the function of the class the object is.
     size_t This = Convention::of(Callee).thisIndex();
-    if (This >= Args.size() || Args[This].K != RValue::Ptr)
+    if (This >= Args.size() || Args[This].kind() != RValue::Ptr)
       return fail("calls a virtual function without an object");
-    if (Args[This].P.isNull())
+    if (Args[This].asPtr().isNull())
       return fail("calls '" + nameOf(Callee) + "' through a null pointer");
     // C++ [expr.const]: the class of an object the computation did not
     // make is not known, whatever its type says.
-    if (!Args[This].P.Fn && Allocs[Args[This].P.Alloc].isOpaque()) {
+    if (!Args[This].asPtr().Fn && Allocs[Args[This].asPtr().Alloc].isOpaque()) {
       fail("calls virtual function '" + nameOf(Callee) + "' on " +
-           describe(Args[This].P) +
+           describe(Args[This].asPtr()) +
            ", and which class that object is is not known while compiling");
-      noteDeclared(Allocs[Args[This].P.Alloc]);
+      noteDeclared(Allocs[Args[This].asPtr().Alloc]);
       return false;
     }
-    if (!dispatch(Callee, Args[This].P))
+    Pointer Object = Args[This].asPtr();
+    if (!dispatch(Callee, Object))
       return false;
+    Args[This] = RValue::pointer(std::move(Object));
   }
   if (!libraryStop(Callee, Args))
     return false;
@@ -2391,8 +2519,12 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
     return false;
   }
   InterpHost::Missing Why = InterpHost::Missing::NoBody;
-  const Function *F = Host.getFunction(Callee, Why);
-  if (!F) {
+  const Function *F = Bodies.lookup(Callee);
+  if (!F)
+    F = Host.getFunction(Callee, Why);
+  if (F) {
+    Bodies[Callee] = F;
+  } else {
     switch (Why) {
     case InterpHost::Missing::NoBody:
       fail("calls '" + nameOf(Callee) +
@@ -2427,20 +2559,26 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
 
 bool Interp::execute(Frame &Fr, RValue &Result) {
   const Function &F = *Fr.F;
+  if (!SpareRegs.empty())
+    Fr.Regs = SpareRegs.pop_back_val();
   // Two more for the operands of one lane (lanes).
-  Fr.Regs.assign(F.getNumInsts() + 2, RValue());
+  Fr.Regs.resize(F.getNumInsts() + 2);
   // Storage that holds zero from the start of the call exists before
   // control gets to its Slot (a flag that says whether a temporary was
   // made is read where the temporary may not have been).
-  for (uint32_t Id = 1; Id < F.getNumInsts(); ++Id) {
+  auto [Zeroed, First] = ZeroedSlots.try_emplace(&F);
+  if (First)
+    for (uint32_t Id = 1; Id < F.getNumInsts(); ++Id)
+      if (F.getInst({Id}).Opcode == Op::Slot &&
+          (F.getInst({Id}).Flags & SlotZeroed))
+        Zeroed->second.push_back(Id);
+  for (uint32_t Id : Zeroed->second) {
     const Inst &I = F.getInst({Id});
-    if (I.Opcode != Op::Slot || !(I.Flags & SlotZeroed))
-      continue;
     Cell C = makeCell(F.getType(I.Ty));
     zeroCell(C);
     uint32_t A = allocate(Allocation::Local, std::move(C),
                           "'" + F.getString(I.A).str() + "'", F.getLoc({Id}));
-    Fr.Slots[Id] = A;
+    Fr.Slots.push_back(Id);
     Pointer P;
     P.Alloc = A;
     Fr.Regs[Id] = RValue::pointer(P);
@@ -2506,7 +2644,7 @@ bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
   std::vector<RValue> &R = Fr.Regs;
   auto At = [&](size_t Operand, unsigned Lane, bool Write) -> Cell * {
     Pointer P;
-    if (!offset(R[L.Values[Operand]].P, Lane, P))
+    if (!offset(R[L.Values[Operand]].asPtr(), Lane, P))
       return nullptr;
     Cell *C = navigate(P, Write, Write ? "writes" : "reads");
     if (C && !Write && !C->Init) {
@@ -2557,8 +2695,8 @@ bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
               Z[K]))
         return false;
       if (Mask)
-        Z[K] = RValue::integer(
-            APInt(widthOf(To), Z[K].I.isZero() ? 0 : -1, /*isSigned=*/true));
+        Z[K] = RValue::integer(APInt(
+            widthOf(To), Z[K].asInt().isZero() ? 0 : -1, /*isSigned=*/true));
     }
     return Write(Z);
   };
@@ -2611,7 +2749,7 @@ bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
     if (!Read(1, N, A) || !Read(2, N, B) || !Read(3, N, C))
       return false;
     for (unsigned K = 0; K != N; ++K)
-      Z[K] = A[K].I.isNegative() ? B[K] : C[K];
+      Z[K] = A[K].asInt().isNegative() ? B[K] : C[K];
     return Write(Z);
   case Convert:
     if (!Read(1, N, A))
@@ -2630,9 +2768,9 @@ bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
     if (!Read(0, N, C) || !Read(1, 4 * N, A) || !Read(2, 4 * N, B))
       return false;
     for (unsigned K = 0; K != 4 * N; ++K) {
-      APInt X = isSigned(From) ? A[K].I.sext(32) : A[K].I.zext(32);
-      APInt Y = L.Indices[0] ? B[K].I.sext(32) : B[K].I.zext(32);
-      C[K / 4].I += X * Y;
+      APInt X = isSigned(From) ? A[K].asInt().sext(32) : A[K].asInt().zext(32);
+      APInt Y = L.Indices[0] ? B[K].asInt().sext(32) : B[K].asInt().zext(32);
+      C[K / 4] = RValue::integer(C[K / 4].asInt() + X * Y);
     }
     return Write(C);
   }
@@ -2643,18 +2781,18 @@ bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
   case AnyOf: {
     if (!Read(0, N, A))
       return false;
-    APInt X = A[0].I;
+    APInt X = A[0].asInt();
     for (const RValue &Y : llvm::drop_begin(A)) {
-      bool Less = isSigned(From) ? Y.I.slt(X) : Y.I.ult(X);
-      bool Greater = isSigned(From) ? Y.I.sgt(X) : Y.I.ugt(X);
+      bool Less = isSigned(From) ? Y.asInt().slt(X) : Y.asInt().ult(X);
+      bool Greater = isSigned(From) ? Y.asInt().sgt(X) : Y.asInt().ugt(X);
       if (L.How == Sum)
-        X += Y.I;
+        X += Y.asInt();
       else if (L.How == AllOf)
-        X &= Y.I;
+        X &= Y.asInt();
       else if (L.How == AnyOf)
-        X |= Y.I;
+        X |= Y.asInt();
       else if (L.How == Min ? Less : Greater)
-        X = Y.I;
+        X = Y.asInt();
     }
     Out = RValue::integer(X);
     return true;
@@ -2664,7 +2802,7 @@ bool Interp::lanes(Frame &Fr, Value V, const Inst &I, RValue &Out) {
       return false;
     APInt X(64, 0);
     for (unsigned K = 0; K != N; ++K)
-      X.setBitVal(K, A[K].I.isNegative());
+      X.setBitVal(K, A[K].asInt().isNegative());
     Out = RValue::integer(X);
     return true;
   }
@@ -2707,7 +2845,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     Pointer P;
     P.Alloc = stringAlloc(F.getString(I.A));
     P.Path.push_back(0);
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Global:
@@ -2716,7 +2854,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     if (!(I.Flags == GlobalTemporary ? temporaryAlloc(F.getGlobal(I.A), P.Alloc)
                                      : globalAlloc(F.getGlobal(I.A), P.Alloc)))
       return false;
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Unknown: {
@@ -2737,20 +2875,20 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     }
     Pointer P;
     P.Alloc = It->second;
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Static: {
     Pointer P;
     if (!staticAlloc(F.getStatic(I.A), P.Alloc))
       return false;
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Function: {
     Pointer P;
     P.Fn = F.getCallee(I.A);
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::ConstObject: {
@@ -2758,7 +2896,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     Pointer P;
     if (!constObjectAlloc(C.Init, C.Object.withoutConst(), C.Var, P.Alloc))
       return false;
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
 
@@ -2772,7 +2910,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     if (I.Flags & SlotZeroed) {
       // Made when the frame started (execute); zero again.
       zeroCell(C);
-      Allocs[Fr.Slots[V.Id]].Root = std::move(C);
+      Allocs[Out.asPtr().Alloc].root() = std::move(C);
       return true;
     }
     bool Temp = I.Flags & SlotTemporary;
@@ -2781,23 +2919,22 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
                            : "'" + F.getString(I.A).str() + "'";
     // Reached again, in a loop: the object from before is over (if an End
     // has not said so already), and a new one begins.
-    auto [It, New] = Fr.Slots.try_emplace(V.Id, 0);
-    if (!New)
-      kill(It->second);
-    It->second = allocate(Temp ? Allocation::Temporary : Allocation::Local,
-                          std::move(C), Name, CurLoc);
-    Allocs[It->second].Const = I.Flags & SlotConst;
+    if (Out.kind() == RValue::None)
+      Fr.Slots.push_back(V.Id);
+    else
+      kill(Out.asPtr().Alloc);
     Pointer P;
-    P.Alloc = It->second;
-    Out = RValue::pointer(P);
+    P.Alloc = allocate(Temp ? Allocation::Temporary : Allocation::Local,
+                       std::move(C), Name, CurLoc);
+    Allocs[P.Alloc].Const = I.Flags & SlotConst;
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::End: {
     if (const Inst &Slot = F.getInst({I.A}); Slot.Flags & SlotResult)
-      return finish(R[I.A].P, F.getType(Slot.Ty));
-    auto It = Fr.Slots.find(I.A);
-    if (It != Fr.Slots.end() && Allocs[It->second].Alive)
-      kill(It->second);
+      return finish(R[I.A].asPtr(), F.getType(Slot.Ty));
+    if (uint32_t Id = R[I.A].asPtr().Alloc; Id && Allocs[Id].Alive)
+      kill(Id);
     return true;
   }
   // Nothing else runs while compiling, so these are what they are made of.
@@ -2810,17 +2947,18 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     bool Swaps = I.Opcode == Op::AtomicCompareExchange;
     Value At{Swaps ? I.A : I.B};
     auto Read = [&](Value Addr) -> std::optional<RValue> {
-      Cell *C = navigate(R[Addr.Id].P, /*Write=*/false, "reads");
+      Cell *C = navigate(R[Addr.Id].asPtr(), /*Write=*/false, "reads");
       if (!C)
         return std::nullopt;
       if (!C->Init) {
-        fail("reads " + describe(R[Addr.Id].P) + ", which has no value yet");
+        fail("reads " + describe(R[Addr.Id].asPtr()) +
+             ", which has no value yet");
         return std::nullopt;
       }
       return C->V;
     };
     auto Write = [&](Value Addr, const RValue &New) {
-      Cell *C = navigate(R[Addr.Id].P, /*Write=*/true, "writes");
+      Cell *C = navigate(R[Addr.Id].asPtr(), /*Write=*/true, "writes");
       if (C)
         C->V = New;
       return C != nullptr;
@@ -2832,9 +2970,9 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
       std::optional<RValue> Expected = Read({I.B});
       if (!Expected)
         return false;
-      bool Same = Was->K == RValue::Int
-                      ? Was->I == Expected->I
-                      : Was->P == Expected->P;
+      bool Same = Was->kind() == RValue::Int
+                      ? Was->asInt() == Expected->asInt()
+                      : Was->asPtr() == Expected->asPtr();
       Out = RValue::integer(APInt(1, Same));
       return (!Same || Write(At, R[I.C])) && Write({I.B}, *Was);
     }
@@ -2844,48 +2982,48 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     case AtomicUpdate::Exchange:
       break;
     case AtomicUpdate::Add:
-      New.I = Was->I + New.I;
+      New = RValue::integer(Was->asInt() + New.asInt());
       break;
     case AtomicUpdate::Sub:
-      New.I = Was->I - New.I;
+      New = RValue::integer(Was->asInt() - New.asInt());
       break;
     case AtomicUpdate::And:
-      New.I = Was->I & New.I;
+      New = RValue::integer(Was->asInt() & New.asInt());
       break;
     case AtomicUpdate::Or:
-      New.I = Was->I | New.I;
+      New = RValue::integer(Was->asInt() | New.asInt());
       break;
     case AtomicUpdate::Xor:
-      New.I = Was->I ^ New.I;
+      New = RValue::integer(Was->asInt() ^ New.asInt());
       break;
     }
     return Write(At, New);
   }
   case Op::AtomicLoad:
   case Op::Load: {
-    Cell *C = navigate(R[I.A].P, /*Write=*/false, "reads");
+    Cell *C = navigate(R[I.A].asPtr(), /*Write=*/false, "reads");
     if (!C)
       return false;
     if (C->K != Cell::Scalar)
       return fail("reads a whole object as a value (a bug in the compiler)");
     if (!C->Init) {
-      fail("reads " + describe(R[I.A].P) + ", which has no value yet");
+      fail("reads " + describe(R[I.A].asPtr()) + ", which has no value yet");
       return false;
     }
     Out = C->V;
     // A pointer read as a pointer, a number as a number of that type.
-    if (Out.K == RValue::Int && isIntLike(T) && Out.I.getBitWidth() !=
-                                                    widthOf(T))
+    if (Out.kind() == RValue::Int && isIntLike(T) &&
+        Out.asInt().getBitWidth() != widthOf(T))
       return fail("reads a " + describeType(C->Ty) + " as a " +
                   describeType(T));
-    if ((Out.K == RValue::Float) != repr(T)->isFloating())
+    if ((Out.kind() == RValue::Float) != repr(T)->isFloating())
       return fail("reads a " + describeType(C->Ty) + " as a " +
                   describeType(T));
     return true;
   }
   case Op::AtomicStore:
   case Op::Store: {
-    Cell *C = navigate(R[I.B].P, /*Write=*/true, "writes");
+    Cell *C = navigate(R[I.B].asPtr(), /*Write=*/true, "writes");
     if (!C)
       return false;
     if (C->K != Cell::Scalar)
@@ -2896,35 +3034,35 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::Zero: {
-    Cell *C = navigate(R[I.A].P, /*Write=*/true, "writes");
+    Cell *C = navigate(R[I.A].asPtr(), /*Write=*/true, "writes");
     if (!C)
       return false;
     zeroCell(*C);
     return true;
   }
   case Op::Copy: {
-    if (R[I.A].P == R[I.B].P)
+    if (R[I.A].asPtr() == R[I.B].asPtr())
       return true;
     // Copying an object with nothing in it reads nothing, so it can be one
     // of the program, whose value is not known.
-    Cell *Src = navigate(R[I.B].P, /*Write=*/false, "reads",
+    Cell *Src = navigate(R[I.B].asPtr(), /*Write=*/false, "reads",
                          /*Creating=*/false, /*OnlyUse=*/holdsNothing(T));
     if (!Src)
       return false;
     Cell Copy = *Src;
-    Cell *Dest = navigate(R[I.A].P, /*Write=*/true, "writes");
+    Cell *Dest = navigate(R[I.A].asPtr(), /*Write=*/true, "writes");
     if (!Dest)
       return false;
     *Dest = std::move(Copy);
     return true;
   }
   case Op::BitCast:
-    return bitCast(T, F.getType(I.C), R[I.A].P, R[I.B].P);
+    return bitCast(T, F.getType(I.C), R[I.A].asPtr(), R[I.B].asPtr());
   case Op::Field: {
     // Only the address: whether the member can be read or written is up
     // to what is done with it (a member of a union is named before it is
     // written to and made active).
-    Pointer P = R[I.A].P;
+    Pointer P = R[I.A].asPtr();
     if (P.isNull() && (I.Flags & BaseKeepsNull)) {
       Out = R[I.A];
       return true;
@@ -2932,19 +3070,19 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     if (P.isNull())
       return fail("uses a member through a null pointer");
     P.Path.push_back(I.B);
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Decay: {
-    Pointer P = R[I.A].P;
+    Pointer P = R[I.A].asPtr();
     if (P.isNull())
       return fail("uses an array through a null pointer");
     P.Path.push_back(0);
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Outer: {
-    Pointer P = R[I.A].P;
+    Pointer P = R[I.A].asPtr();
     if (P.isNull() && (I.Flags & BaseKeepsNull)) {
       Out = R[I.A];
       return true;
@@ -2961,7 +3099,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
       return fail("casts a pointer to a base to the class around it, and "
                   "the object is not part of one");
     P.Path.pop_back();
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::Reinterpret:
@@ -2969,7 +3107,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
                 "runs while compiling cannot do: the object it points to "
                 "would be used as one of another type");
   case Op::CompleteObject: {
-    Pointer P = R[I.A].P;
+    Pointer P = R[I.A].asPtr();
     if (P.isNull()) {
       Out = R[I.A];
       return true;
@@ -2979,12 +3117,12 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
       return false;
     if (!outermost(P))
       return false;
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::VBase: {
     // Where the whole object around A has it: what the table of A says.
-    const Pointer &P = R[I.A].P;
+    const Pointer &P = R[I.A].asPtr();
     if (P.isNull())
       return fail("finds a virtual base through a null pointer");
     if (!use(P, "finds a virtual base of"))
@@ -2997,7 +3135,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::VBaseAt: {
-    Pointer P = R[I.A].P;
+    Pointer P = R[I.A].asPtr();
     P.Path.push_back(uint32_t(T->getRecordDecl()->getFields().size() + I.B));
     Out = RValue::pointer(std::move(P));
     return true;
@@ -3023,16 +3161,16 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::SetVPtrVTT:
-    return setDynamic(R[I.A].P, T->getRecordDecl());
+    return setDynamic(R[I.A].asPtr(), T->getRecordDecl());
   case Op::Offset: {
     Pointer P;
-    if (!offset(R[I.A].P, R[I.B].I.getSExtValue(), P))
+    if (!offset(R[I.A].asPtr(), R[I.B].asInt().getSExtValue(), P))
       return false;
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::PtrDiff: {
-    const Pointer &A = R[I.A].P, &B = R[I.B].P;
+    const Pointer &A = R[I.A].asPtr(), &B = R[I.B].asPtr();
     uint32_t AI = 0, BI = 0;
     Pointer AP = A, BP = B;
     bool AArr = arrayOf(AP, AI), BArr = arrayOf(BP, BI);
@@ -3053,21 +3191,21 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
 
   //===--- Computation --------------------------------------------------===//
   case Op::Neg:
-    if (R[I.A].K == RValue::Float) {
-      APFloat X = R[I.A].F;
+    if (R[I.A].kind() == RValue::Float) {
+      APFloat X = R[I.A].asFloat();
       X.changeSign();
       Out = RValue::floating(X);
     } else {
-      Out = RValue::integer(-R[I.A].I);
+      Out = RValue::integer(-R[I.A].asInt());
     }
     return true;
   case Op::Not:
-    Out = RValue::integer(~R[I.A].I);
+    Out = RValue::integer(~R[I.A].asInt());
     return true;
   case Op::PopCount:
   case Op::CountLeadingZeros:
   case Op::CountTrailingZeros: {
-    const APInt &X = R[I.A].I;
+    const APInt &X = R[I.A].asInt();
     unsigned N = I.Opcode == Op::PopCount            ? X.popcount()
                  : I.Opcode == Op::CountLeadingZeros ? X.countl_zero()
                                                      : X.countr_zero();
@@ -3075,7 +3213,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::ByteSwap: {
-    const APInt &X = R[I.A].I;
+    const APInt &X = R[I.A].asInt();
     Out = RValue::integer(X.getBitWidth() == 8 ? X : X.byteSwap());
     return true;
   }
@@ -3083,7 +3221,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     // The square root is exactly rounded, so the compiler's machine gives
     // the same bits as the program's. The sign of the NaN of a negative
     // number is what differs between machines; here it is positive.
-    APFloat X = R[I.A].F;
+    APFloat X = R[I.A].asFloat();
     if (X.isNegative() && !X.isZero() && !X.isNaN())
       X = APFloat::getQNaN(X.getSemantics());
     else if (!X.isNaN())
@@ -3097,7 +3235,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
   case Op::Ceil:
   case Op::Trunc:
   case Op::Round: {
-    APFloat X = R[I.A].F;
+    APFloat X = R[I.A].asFloat();
     X.roundToIntegral(I.Opcode == Op::Floor   ? APFloat::rmTowardNegative
                       : I.Opcode == Op::Ceil  ? APFloat::rmTowardPositive
                       : I.Opcode == Op::Trunc ? APFloat::rmTowardZero
@@ -3106,13 +3244,13 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::FAbs: {
-    APFloat X = R[I.A].F;
+    APFloat X = R[I.A].asFloat();
     X.clearSign();
     Out = RValue::floating(X);
     return true;
   }
   case Op::MulHigh: {
-    const APInt &A = R[I.A].I, &B = R[I.B].I;
+    const APInt &A = R[I.A].asInt(), &B = R[I.B].asInt();
     unsigned W = A.getBitWidth();
     auto Widen = [&](const APInt &X) {
       return isSigned(T) ? X.sext(2 * W) : X.zext(2 * W);
@@ -3131,7 +3269,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return arith(I.Opcode, R[I.A], R[I.B], T, Out);
   case Op::Shl:
   case Op::Shr: {
-    const APInt &A = R[I.A].I, &B = R[I.B].I;
+    const APInt &A = R[I.A].asInt(), &B = R[I.B].asInt();
     QualType CountTy = F.getType(I.C);
     unsigned W = A.getBitWidth();
     if (B.uge(W)) {
@@ -3167,7 +3305,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return callInst(Fr, I, F.getCallee(I.A), F.getOperands(I.B, I.C), Out);
   case Op::CallIndirect: {
     llvm::ArrayRef<uint32_t> Ops = F.getOperands(I.B, I.C);
-    const Pointer &Fn = R[Ops[0]].P;
+    const Pointer &Fn = R[Ops[0]].asPtr();
     if (!Fn.Fn)
       return fail(Fn.isNull() ? "calls a null function pointer"
                               : "calls a pointer that does not point to a "
@@ -3175,7 +3313,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return callInst(Fr, I, Fn.Fn, Ops.drop_front(), Out);
   }
   case Op::Allocate: {
-    uint64_t N = R[I.A].I.getZExtValue();
+    uint64_t N = R[I.A].asInt().getZExtValue();
     constexpr uint64_t Max = uint64_t(1) << 24;
     if (N > Max)
       return fail("allocates " + std::to_string(N) +
@@ -3193,18 +3331,18 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     P.Alloc = allocate(Allocation::Heap, std::move(C),
                        "memory from 'std::allocate'", CurLoc);
     P.Path.push_back(0);
-    Out = RValue::pointer(P);
+    Out = RValue::pointer(std::move(P));
     return true;
   }
   case Op::IsWithinLifetime: {
     bool Within = false;
-    if (!withinLifetime(R[I.A].P, Within))
+    if (!withinLifetime(R[I.A].asPtr(), Within))
       return false;
     Out = RValue::integer(intOf(Within, widthOf(T)));
     return true;
   }
   case Op::Deallocate: {
-    const Pointer &P = R[I.A].P;
+    const Pointer &P = R[I.A].asPtr();
     if (P.isNull())
       return true;
     if (P.Fn || Allocs[P.Alloc].Kind != Allocation::Heap ||
@@ -3215,11 +3353,11 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     if (!A.Alive)
       return fail("frees memory that was freed before");
     // C++ requires the count std::allocate was given ([allocator.members]).
-    uint64_t N = R[I.B].I.getZExtValue();
-    if (N != A.Root.Elems.size()) {
+    uint64_t N = R[I.B].asInt().getZExtValue();
+    if (N != A.root().Elems.size()) {
       fail("frees memory for " + std::to_string(N) + " object" +
            (N == 1 ? "" : "s") + ", but it was allocated for " +
-           std::to_string(A.Root.Elems.size()));
+           std::to_string(A.root().Elems.size()));
       if (A.Loc.isValid())
         noteAt(A.Loc, "it was allocated here");
       return false;
@@ -3228,11 +3366,11 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::Begin:
-    return begin(R[I.A].P, T);
+    return begin(R[I.A].asPtr(), T);
   case Op::Finish:
-    return finish(R[I.A].P, T);
+    return finish(R[I.A].asPtr(), T);
   case Op::Alive: {
-    const Pointer &P = R[I.A].P;
+    const Pointer &P = R[I.A].asPtr();
     if (P.isNull())
       return true;
     if (I.Flags & AliveOrNotMade) {
@@ -3245,7 +3383,8 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return use(P, "static_casts a pointer to") != nullptr;
   }
   case Op::Activate: {
-    Cell *C = navigate(R[I.A].P, /*Write=*/true, "assigns to a member of");
+    Cell *C =
+        navigate(R[I.A].asPtr(), /*Write=*/true, "assigns to a member of");
     if (!C)
       return false;
     if (C->K != Cell::Record || !C->Ty->getRecordDecl()->isUnion())
@@ -3256,7 +3395,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::SetVPtr:
-    return setDynamic(R[I.A].P, T->getRecordDecl());
+    return setDynamic(R[I.A].asPtr(), T->getRecordDecl());
   case Op::StaticBegin:
   case Op::StaticDone:
   case Op::AtExit:
@@ -3273,7 +3412,7 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
   case Op::Switch: {
     llvm::ArrayRef<uint32_t> Ops = F.getOperands(I.B, 1 + 2 * I.C);
     Next = {Ops[0]};
-    const APInt &X = R[I.A].I;
+    const APInt &X = R[I.A].asInt();
     for (size_t K = 1; K + 1 < Ops.size(); K += 2)
       if (X == intOf(F.getInt(Ops[K]), X.getBitWidth())) {
         Next = {Ops[K + 1]};
@@ -3332,7 +3471,7 @@ const ConstValue *Interp::run(const Function &F, const Function *Destroy) {
     return nullptr;
   CurLoc = llvm::SMLoc();
   const ConstValue *Value = ResultAlloc
-                                ? toConstValue(Allocs[ResultAlloc].Root, T)
+                                ? toConstValue(Allocs[ResultAlloc].root(), T)
                                 : toConstValue(Result, T);
   if (!Value || !Destroy)
     return Value;
