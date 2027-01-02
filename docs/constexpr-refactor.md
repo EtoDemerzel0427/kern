@@ -132,6 +132,20 @@
 
 `--time-report` 现在有一行 `run code for constants`。Kern 版 Stockfish 检查一遍约 150 ms，其中 36 ms 是编译期计算；改之前约 66 ms。
 
+两个版本里有同样的表，算法逐行对应，可以一个一个比：
+
+| | Kern | clang 新 | clang 旧 |
+|---|---|---|---|
+| `KNIGHT_ATTACKS` 等五张 64×64 的表，每张 | 3.2 ms | 3.1 ms（原样 4.4） | 13 ms（原样 17） |
+| `PseudoAttacks` | 1.8 ms | 3.2 ms | 13 ms |
+| `index_lut1` | 0.56 ms | 0.59 ms | 1.6 ms |
+| `PawnPushOrAttacks` | 0.20 ms | 0.18 ms | 0.54 ms |
+| `PawnPairBB` | 0.08 ms | 0.14 ms | 0.53 ms |
+
+（第一行：C++ 版用位运算数二进制里的 1，Kern 版用一条指令，所以把 C++ 的换成了 `__builtin_popcountll` 再量，括号里是没换的。clang 7 次取最短，Kern 10 次。）
+
+**在真实的表上，Kern 和 clang 的新解释器大多一样快，没有上面小程序里的优势。** 单步更快，但程序要做的步骤更多：`out[from][to] = popcount(...)` 一圈，Kern 版有 12 次调用，C++ 版大约 4 次。多出来的是下标的越界检查、`std::debug_assert`，和每次传给它们的 `std::source_location`（一个类的对象，在内存里建、复制、结束）。要再快，得在翻译时展开只有几条指令的小函数。整个项目一共 36 ms，目前不值得。
+
 C++ 版 Stockfish 的 26 个 `.cpp`，clang 花在常量求值上的时间（`-ftime-trace`，`-O1`，不做优化）：
 
 | | 旧解释器 | 新解释器 |
@@ -142,4 +156,4 @@ C++ 版 Stockfish 的 26 个 `.cpp`，clang 花在常量求值上的时间（`-f
 
 新解释器在计算多的文件里快得多，合计却慢 10 倍。原因是一处和执行速度无关的问题：碰到不知道是哪个对象的 `this` 或引用，它会按整个类型的大小分配一个占位的对象并清零（`Program::getOrCreateDummy`），而 Stockfish 的 `Search::Worker` 有好几 MB。Kern 以前有同样的问题（9f81a43），现在这种对象只有 `Shape`，没有格子。
 
-这两组数字不能直接相比：C++ 每个 `.cpp` 都要把头文件里的常量重新算一遍，代码和标准库也不同。
+这张表的合计不能和 Kern 的 36 ms 直接比：C++ 每个 `.cpp` 都要把头文件里的常量重新算一遍，标准库也不同。
