@@ -5554,6 +5554,11 @@ void Sema::checkInheritedBody(const FunctionDecl *F) {
 void Sema::checkSynthesizedBody(FunctionDecl *F) {
   if (!BodiesChecked.insert(F).second)
     return;
+  // Its declaration was refused (declareConstructor).
+  if (!F->getReturnType()) {
+    UnsoundBodies.insert(F);
+    return;
+  }
   // Made once, for good, whoever asks. Its code is made by the module
   // that uses it, also when that happens inside a body checked only for
   // its return type.

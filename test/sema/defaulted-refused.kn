@@ -1,0 +1,21 @@
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s --implicit-check-not=error:
+// A constructor that cannot be '= default' is an error, and no code is made
+// for it: the compiler used to crash on it in a class with a base.
+
+struct V { int32_t v = 1; };
+// CHECK: [[@LINE+1]]:16: error: only the default constructor, the copy constructor and the move constructor can be '= default'
+struct A : V { A(int32_t n) = default; };
+// CHECK: [[@LINE+1]]:24: error: only the default constructor
+struct B : virtual V { B(int32_t n) = default; };
+// CHECK: [[@LINE+1]]:12: error: only the default constructor
+struct C { C(int32_t n) = default; };
+
+template <typename T> struct D : V { D(T n) = default; };
+// CHECK: error: only the default constructor
+void use(D<int32_t>& d) { d.v = 2; }
+
+int32_t main() {
+  // CHECK: error: only the default constructor
+  struct E : V { E(int32_t n) = default; };
+  return 0;
+}
