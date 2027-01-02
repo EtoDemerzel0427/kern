@@ -391,6 +391,8 @@ private:
 
   //===--- Expressions ----------------------------------------------------===//
 
+  /// Whether that value is zero in every byte, with no code to run for it.
+  bool isZeroByDefault(QualType T) const;
   /// Gives the storage at Dest the value an object of type T has when no
   /// initializer is written for it.
   /// FromList: an object "T{...}" leaves out, made as from "{}" there,

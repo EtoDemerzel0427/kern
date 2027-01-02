@@ -3034,11 +3034,17 @@ bool Interp::perform(Frame &Fr, Value V, const Inst &I, RValue &Out,
     return true;
   }
   case Op::Zero: {
-    Cell *C = navigate(R[I.A].asPtr(), /*Write=*/true, "writes");
-    if (!C)
-      return false;
-    zeroCell(*C);
-    return true;
+    Pointer P = R[I.A].asPtr();
+    for (uint64_t Left = F.getInt(I.B);;) {
+      Cell *C = navigate(P, /*Write=*/true, "writes");
+      if (!C)
+        return false;
+      zeroCell(*C);
+      if (--Left == 0)
+        return true;
+      if (!offset(P, 1, P))
+        return false;
+    }
   }
   case Op::Copy: {
     if (R[I.A].asPtr() == R[I.B].asPtr())

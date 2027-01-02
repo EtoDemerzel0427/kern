@@ -159,7 +159,9 @@ enum class Op : uint8_t {
   /// A number of type Ty from the processor's counter: which one is in
   /// Flags (CpuCounter).
   CpuCounter,
-  /// Fills the object of type Ty at address A with zero bytes.
+  /// Fills the object of type Ty at address A with zero bytes. With more
+  /// than one of them (B, an index into Function::Ints, is how many), A is
+  /// an element of an array, and the ones behind it are filled too.
   Zero,
   /// Copies the bytes of the object of type Ty at address B to address A.
   /// The two may be the same object.
@@ -750,7 +752,8 @@ public:
                               MemoryOrder Failure);
   void atomicFence(MemoryOrder O);
   Value cpuCounter(CpuCounter Which, QualType T);
-  void zero(Value Addr, QualType T);
+  /// Count: of that many objects, one behind the other.
+  void zero(Value Addr, QualType T, uint64_t Count = 1);
   void copy(Value Dest, Value Src, QualType T);
   void bitCast(Value Dest, QualType To, Value Src, QualType From);
   /// PopCount, CountLeadingZeros or CountTrailingZeros of V, of type T.

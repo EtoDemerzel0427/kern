@@ -1,0 +1,65 @@
+// RUN: %kernc --dump-kir %s | FileCheck %s --check-prefix=KIR
+// RUN: %kernc -O0 %s -o %t && %t | FileCheck %s
+// An array whose elements are all zero is filled at once, not in a loop: in
+// the program, and while compiling, where a big one would take too many steps.
+import std;
+
+struct Pair {
+    int32_t a;
+    double b;
+};
+struct Five {
+    int32_t x = 5;
+};
+
+// KIR-LABEL: func {{.*}}9all_zeros
+// KIR: zero uint8_t %{{[0-9]+}}, 1000
+// KIR-NOT: elems.cond
+// KIR: }
+int32_t all_zeros(size_t i) {
+    std::array<uint8_t, 1000> a{};
+    return int32_t(a[i]);
+}
+
+// KIR-LABEL: func {{.*}}10rest_zeros
+// KIR: zero int32_t %{{[0-9]+}}, 998
+// KIR-NOT: elems.cond
+// KIR: }
+int32_t rest_zeros(size_t i) {
+    std::array<int32_t, 1000> a{1, 2};
+    return a[i];
+}
+
+// KIR-LABEL: func {{.*}}5pairs
+// KIR: zero Pair %{{[0-9]+}}, 100
+// KIR-NOT: elems.cond
+// KIR: }
+int32_t pairs(size_t i) {
+    std::array<Pair, 100> a{};
+    return a[i].a + int32_t(a[i].b);
+}
+
+// KIR-LABEL: func {{.*}}5fives
+// KIR: elems.cond
+int32_t fives(size_t i) {
+    std::array<Five, 100> a{};
+    return a[i].x;
+}
+
+constexpr size_t big = 1 << 20;
+constexpr std::array<uint8_t, big> table = [] {
+    std::array<uint8_t, big> t{};
+    for (size_t i = 0; i < big; i += 4096) {
+        t[i] = uint8_t(i / 4096);
+    }
+    return t;
+}();
+
+int32_t main() {
+    // CHECK: 0 2 0 0 5
+    std::println("{} {} {} {} {}", all_zeros(999), rest_zeros(1),
+                 rest_zeros(999), pairs(99), fives(99));
+    // CHECK: 7 0
+    std::println("{} {}", table[7 * 4096], table[big - 1]);
+    return 0;
+}

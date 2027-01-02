@@ -449,8 +449,10 @@ Value Builder::cpuCounter(CpuCounter Which, QualType T) {
   return append({Op::CpuCounter, uint8_t(Which), internType(T)});
 }
 
-void Builder::zero(Value Addr, QualType T) {
-  append({Op::Zero, 0, internType(T), Addr.Id, 0, 0});
+void Builder::zero(Value Addr, QualType T, uint64_t Count) {
+  F->Ints.push_back(Count);
+  append({Op::Zero, 0, internType(T), Addr.Id,
+          static_cast<uint32_t>(F->Ints.size() - 1), 0});
 }
 
 void Builder::copy(Value Dest, Value Src, QualType T) {
@@ -827,6 +829,8 @@ void Function::print(llvm::raw_ostream &OS) const {
       case Op::Zero:
       case Op::Alive:
         OS << ' ' << TypeName(I.Ty) << " %" << I.A;
+        if (I.Opcode == Op::Zero && Ints[I.B] != 1)
+          OS << ", " << Ints[I.B];
         if (I.Flags & AliveOrNotMade)
           OS << " ornotmade";
         break;

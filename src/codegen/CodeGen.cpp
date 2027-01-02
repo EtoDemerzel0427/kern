@@ -1732,8 +1732,13 @@ void CodeGen::emitFunction(const kir::Function &F) {
 
 llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
   QualType T = F.getType(I.Ty);
-  llvm::Value *A = Values[I.A];
-  llvm::Value *Bv = Values[I.B];
+  // What A and B are is up to the instruction: if not values, these are not
+  // used, and the number can be one that no value has.
+  auto ValueOf = [&](uint32_t Id) {
+    return Id < Values.size() ? Values[Id] : nullptr;
+  };
+  llvm::Value *A = ValueOf(I.A);
+  llvm::Value *Bv = ValueOf(I.B);
 
   switch (I.Opcode) {
   case Op::Param:
@@ -1819,7 +1824,9 @@ llvm::Value *CodeGen::emitInst(const kir::Function &F, const kir::Inst &I) {
       Align = DL.getABITypeAlign(memoryType(T));
     }
     if (I.Opcode == Op::Zero)
-      B.CreateMemSet(A, B.getInt8(0), Size, Align);
+      B.CreateMemSet(
+          A, B.getInt8(0),
+          (F.getInt(I.B) - 1) * getLayout(T).Size + Size, Align);
     else // memmove, not memcpy: "a = a" passes the same address twice.
       B.CreateMemMove(A, Align, Bv, Align, Size);
     return nullptr;

@@ -616,9 +616,16 @@ void Lowerer::Impl::aggregate(const hir::Aggregate *E, Value Dest) {
       init(Given[I], Addr, Elem);
       MadePart(I, Addr, Elem);
     }
-    if (uint64_t Size = ArrayTy->getArraySize(); Given.size() < Size)
-      forEachElement(At(Given.size()), Elem, Size - Given.size(),
-                     /*Reverse=*/false, [&](Value A) { Default(A, Elem); });
+    if (uint64_t Size = ArrayTy->getArraySize(); Given.size() < Size) {
+      uint64_t Rest = Size - Given.size();
+      if (isZeroByDefault(Elem)) {
+        AtLoc Here(B, E->End);
+        B.zero(At(Given.size()), Elem, Rest);
+      } else {
+        forEachElement(At(Given.size()), Elem, Rest, /*Reverse=*/false,
+                       [&](Value A) { Default(A, Elem); });
+      }
+    }
   } else {
     buildParts(R, E->Ty, Dest, nullptr, [&](const FieldDecl *F, Value Addr) {
       size_t I = F->getIndex();

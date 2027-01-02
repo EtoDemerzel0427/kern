@@ -547,9 +547,21 @@ Value Lowerer::Impl::madeFlag(QualType T) {
 // Initialization
 //===----------------------------------------------------------------------===//
 
+bool Lowerer::Impl::isZeroByDefault(QualType T) const {
+  T = getBaseElementType(T);
+  if (!isAggregate(T))
+    return true;
+  const RecordDecl *R = T->getRecordDecl();
+  return !R->isUnion() && !R->isDynamic() && !R->getDefaultConstructor() &&
+         !Code->defaultObject(R) &&
+         llvm::all_of(R->getFields(), [&](const FieldDecl *F) {
+           return !F->getDefaultInit() && isZeroByDefault(F->getType());
+         });
+}
+
 void Lowerer::Impl::emitDefaultInit(Value Dest, QualType T,
                                     llvm::SMLoc FromList) {
-  if (T->isArray() && !isAggregate(getBaseElementType(T))) {
+  if (T->isArray() && isZeroByDefault(T)) {
     B.zero(Dest, T);
     return;
   }
