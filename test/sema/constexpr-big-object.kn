@@ -1,0 +1,12 @@
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+// How big an object made while compiling can be (spec §10).
+import std;
+
+constexpr int32_t f() {
+    std::array<std::array<uint8_t, 100000>, 1000> a{};
+    return int32_t(a[1][2]);
+}
+// CHECK: [[@LINE+1]]:23: error: the value of 'x' has to be a constant, and computing it makes an object that holds 100000000 values; the compiler allows at most 16777216 in one object
+constexpr int32_t x = f();
+
+int32_t main() { return x; }

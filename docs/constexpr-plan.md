@@ -24,6 +24,8 @@ B 的好处：不用给标准库逐个加 `constexpr`，不会出现"这个函�
 
 和 C++ 一样隐式是 `constexpr` 的：lambda 的调用运算符，编译器生成的和 `= default` 的特殊成员函数（成员和基类的对应函数都是 `constexpr` 时）。函数模板写了 `constexpr`，它的每个实例都是。虚函数、析构函数可以是 `constexpr`（C++20）。不提供 `consteval`（spec 已定）。
 
+（2027-01-01：解释器重写过一次，内存不再是 `Cell` 的树，文件也拆开了，见 [constexpr-refactor.md](constexpr-refactor.md)。下面是当时的设计。）
+
 ## 二、在哪里执行：KIR 解释器
 
 spec 和 `KIR.h` 开头的注释本来就是这样设想的：每个函数体检查完立刻生成 KIR，编译期执行就解释 KIR。好处是编译期和运行时用的是同一份程序：析构函数什么时候调用、参数怎么拷贝、整数溢出回绕、`std::vector` 的边界检查，全都在 KIR 里写好了，解释器不用自己再实现一遍语言规则。clang 原来的求值器直接遍历 AST，每条语言规则都要在求值器里重写一遍；它新的求值器（`-fexperimental-new-constant-interpreter`）先把 AST 编成字节码再解释，和这里的思路一样。
