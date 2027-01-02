@@ -1,4 +1,5 @@
 #include "kir/KIR.h"
+#include "kir/InterpCode.h"
 #include "ast/Subobjects.h"
 
 #include "ast/Decl.h"

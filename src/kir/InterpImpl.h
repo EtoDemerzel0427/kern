@@ -1,6 +1,7 @@
 // The constant interpreter (Interp.h), for the files it is made of:
 //
-//   Interp.cpp         calls, blocks, and the instructions that use memory
+//   Interp.cpp         the loop, calls, and the instructions that use memory
+//   InterpCode         a function, made ready to run
 //   InterpCompute.cpp  the instructions that compute a value from values
 //   InterpClasses.cpp  bases, virtual bases and virtual calls
 //   Memory, Shape      the objects
@@ -13,22 +14,21 @@
 #include "ast/Subobjects.h"
 #include "kir/ConstMemory.h"
 #include "kir/Interp.h"
+#include "kir/InterpCode.h"
 #include "kir/InterpReport.h"
 #include "kir/Memory.h"
-#include "llvm/Support/ProgramStack.h"
 
 namespace kern::kir {
 
-/// A function as it is run: what its instructions ask of the types they name
-/// is looked up once.
-struct Code {
-  const Function *F;
-  /// By type index. That of an address for index 0.
-  std::vector<Format> Formats;
-  /// By type index, when first asked for.
+/// A function that a computation runs, and what this computation has found
+/// out about it.
+struct Body {
+  const Code *C;
+  /// By type index, when first asked for (Interp::shapeOf).
   std::vector<const Shape *> Shapes;
-  /// The Slots that hold zero from the start of a call.
-  llvm::SmallVector<uint32_t, 0> ZeroedSlots;
+  /// By Code::Targets: what the call runs, when it first has; always null
+  /// if that depends on the object.
+  std::vector<Body *> Runs;
 };
 
 /// An operation on values: what an instruction of InterpCompute does, apart
@@ -47,7 +47,7 @@ struct Operation {
 /// computations are a call or two, so it begins small.
 class RegisterStack {
 public:
-  /// N registers, all zero.
+  /// N registers, with anything in them.
   Datum *push(size_t N);
   void pop(size_t N);
 
@@ -71,14 +71,15 @@ public:
 
 private:
   struct Frame : FrameInfo {
-    Code *C = nullptr;
-    /// The value of each instruction, by its number. That of a Slot is the
-    /// address of the last object it made, or null.
+    Body *Of = nullptr;
+    const Code *C = nullptr;
     Datum *Regs = nullptr;
-    /// The Slots that made an object. Each time control gets to the Slot
-    /// again, a new object begins in a new allocation, so that an address
-    /// kept from before is of an object whose lifetime is over.
-    llvm::SmallVector<uint32_t, 8> Slots;
+    /// Where it goes on when the function it called returns, and where the
+    /// result of that goes.
+    const Step *Next = nullptr;
+    Datum *Result = nullptr;
+    /// The function the call names, of which Callee may be an overrider.
+    const FunctionDecl *Called = nullptr;
     /// What the object the result is made in is for the caller, if the
     /// function has a variable there (SlotResult): messages call it by the
     /// name of the variable until the function returns.
@@ -90,38 +91,51 @@ private:
     };
     std::optional<ResultObject> ResultWas;
 
-    const Pointer &pointer(uint32_t Id) const { return Regs[Id].Ptr; }
-    uint64_t bits(uint32_t Id) const { return Regs[Id].Bits; }
-    QualType type(const Inst &I) const { return F->getType(I.Ty); }
-    Format format(const Inst &I) const { return C->Formats[I.Ty]; }
+    const Pointer &pointer(uint32_t R) const { return Regs[R].Ptr; }
+    uint64_t bits(uint32_t R) const { return Regs[R].Bits; }
+    QualType type(const Step &I) const { return F->getType(I.Ty); }
   };
 
   //===--- Running (Interp.cpp) -----------------------------------------===//
 
-  Code &codeOf(const Function &F);
+  Body &bodyOf(const Function &F);
   const Shape *shapeOf(Frame &Fr, uint32_t Type);
   /// Runs a function that nothing calls.
   bool runWhole(const Function &F, llvm::ArrayRef<Datum> Args, Datum &Result);
-  bool call(const FunctionDecl *Callee, const Function *F,
-            llvm::ArrayRef<Datum> Args, Datum &Result);
-  bool execute(Frame &Fr, Datum &Result);
-  bool enterBlock(Frame &Fr, Block B, Block From, size_t &First);
-  /// The block control goes on at after the terminator I; none if it
-  /// returns or fails.
-  Block leaveBlock(Frame &Fr, const Inst &I, Datum &Result, bool &Ok);
-  /// Does I, which is instruction Id and no terminator.
-  bool perform(Frame &Fr, uint32_t Id, const Inst &I);
+  /// Runs the innermost call until it, and not one it makes, returns.
+  bool execute();
+  /// Does I, a Do::Perform that ends no block.
+  bool perform(Frame &Fr, const Step &I);
+  /// The step control goes on at after I, a Do::Perform that ends a block;
+  /// null after reporting why there is none.
+  const Step *leaveBlock(Frame &Fr, const Step &I);
+  /// Loc is that of the jump or the call.
+  bool tooManySteps(llvm::SMLoc Loc);
+  /// A step that uses variable V, which is in registers, cannot be done:
+  /// reports it as for one in memory.
+  bool failOfVariable(Frame &Fr, const Step &I, uint32_t V);
 
   //===--- Calls --------------------------------------------------------===//
 
-  bool callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
-                llvm::ArrayRef<uint32_t> Operands, Datum &Out);
-  bool callIndirect(Frame &Fr, const Inst &I, Datum &Out);
+  // A call makes a frame, which execute() goes on with: calls in the program
+  // take none of the compiler's own stack.
+
+  /// A new frame, for a call of Of; its arguments are yet to be set.
+  Frame &push(Body &Of, Datum *Result);
+  /// The frame has its arguments and is about to run.
+  bool enter(Frame &Fr);
+  /// The innermost call returns.
+  bool leave();
+  /// A Do::Call.
+  bool callKnown(Frame &Fr, const Step &I);
+  bool callFunction(Frame &Fr, const Step &I, const FunctionDecl *Callee,
+                    llvm::ArrayRef<uint32_t> Operands, Body **Runs);
+  bool callIndirect(Frame &Fr, const Step &I);
   /// Whether 'this' of a call to member function Callee is an object.
   bool checkThis(const FunctionDecl *Callee, llvm::ArrayRef<Datum> Args);
-  /// The code of Callee, kept in Bodies; null after reporting why it cannot
+  /// The code of Callee, kept in Functions; null after reporting why it cannot
   /// run.
-  const Function *bodyOf(const FunctionDecl *Callee);
+  const Function *functionOf(const FunctionDecl *Callee);
   /// A call of std::panic, or of std::fail, through which the library
   /// stops the program: while compiling, what it would print is the error
   /// (spec §10). Returns false after reporting it; true if Callee is
@@ -142,38 +156,40 @@ private:
     Out = Datum(Pointer::to(Alloc));
     return Alloc != 0;
   }
-  bool string(const Frame &Fr, const Inst &I, Datum &Out);
-  bool slot(Frame &Fr, const Inst &I, Datum &Out);
-  bool zeroedSlot(Frame &Fr, uint32_t Id, const Inst &I, Datum &Out);
+  bool string(const Frame &Fr, const Step &I, Datum &Out);
+  bool slot(Frame &Fr, const Step &I, Datum &Out);
+  bool zeroedSlot(Frame &Fr, const Step &I);
   /// An object begins in the storage of the result (SlotResult).
-  bool resultSlot(Frame &Fr, const Inst &I, Datum &Out);
-  bool endSlot(Frame &Fr, const Inst &I);
+  bool resultSlot(Frame &Fr, const Step &I, Datum &Out);
+  bool endSlot(Frame &Fr, const Step &I);
   bool load(const Pointer &P, QualType T, Format F, Datum &Out);
   bool store(const Pointer &P, QualType T, Format F, const Datum &V);
-  bool atomicUpdate(Frame &Fr, const Inst &I, Datum &Out);
-  bool atomicCompareExchange(Frame &Fr, const Inst &I, Datum &Out);
-  bool zero(Frame &Fr, const Inst &I);
-  bool copy(Frame &Fr, const Inst &I);
-  bool bitCastInst(Frame &Fr, const Inst &I);
-  bool begin(Frame &Fr, const Inst &I);
+  bool atomicUpdate(Frame &Fr, const Step &I, Datum &Out);
+  bool atomicCompareExchange(Frame &Fr, const Step &I, Datum &Out);
+  bool zero(Frame &Fr, const Step &I);
+  bool copy(Frame &Fr, const Step &I);
+  bool bitCastInst(Frame &Fr, const Step &I);
+  bool begin(Frame &Fr, const Step &I);
   bool finish(Pointer At, QualType T);
-  bool activate(Frame &Fr, const Inst &I);
-  bool alive(Frame &Fr, const Inst &I);
+  bool activate(Frame &Fr, const Step &I);
+  bool alive(Frame &Fr, const Step &I);
   bool withinLifetime(const Pointer &P, Datum &Out);
-  bool allocate(Frame &Fr, const Inst &I, Datum &Out);
-  bool deallocate(Frame &Fr, const Inst &I);
+  bool allocate(Frame &Fr, const Step &I, Datum &Out);
+  bool deallocate(Frame &Fr, const Step &I);
 
   //===--- Addresses ----------------------------------------------------===//
 
-  bool field(Frame &Fr, const Inst &I, Datum &Out);
-  bool decay(Frame &Fr, const Inst &I, Datum &Out);
+  bool field(Frame &Fr, const Step &I, Datum &Out);
+  bool decay(Frame &Fr, const Step &I, Datum &Out);
   /// P moved by N elements.
   bool offset(const Pointer &P, int64_t N, Pointer &Out);
-  bool pointerDifference(Frame &Fr, const Inst &I, Datum &Out);
+  bool pointerDifference(Frame &Fr, const Step &I, Datum &Out);
 
   //===--- Values (InterpCompute.cpp) -----------------------------------===//
 
-  Operation operationOf(const Frame &Fr, const Inst &I) const;
+  Operation operationOf(const Frame &Fr, const Step &I) const {
+    return {I.Opcode, Fr.type(I), I.F, I.Other};
+  }
   bool compute(const Operation &O, const Datum &L, const Datum &R, Datum &Out);
   bool computeFloat(const Operation &O, uint64_t L, uint64_t R, Datum &Out);
   bool convert(const Operation &O, const Datum &V, Datum &Out);
@@ -182,7 +198,7 @@ private:
   bool canCompareEqual(const Pointer &L, const Pointer &R);
   /// Reports a shift that stops, or a division by zero.
   bool stops(const Operation &O, scalar::Stop Why, uint64_t R);
-  bool lanes(Frame &Fr, const Inst &I, Datum &Out);
+  bool lanes(Frame &Fr, const Step &I, Datum &Out);
   bool readLanes(const Pointer &P, unsigned N, QualType T, Format F,
                  std::vector<Datum> &Out);
   bool writeLanes(const Pointer &P, QualType T, Format F,
@@ -210,11 +226,11 @@ private:
   /// The result of an overrider whose return type Over is a pointer or
   /// reference to a class derived from that of Base, the one called.
   bool adjustCovariant(QualType Over, QualType Base, Datum &Result);
-  bool outer(Frame &Fr, const Inst &I, Datum &Out);
+  bool outer(Frame &Fr, const Step &I, Datum &Out);
   bool completeObject(const Pointer &P, Datum &Out);
-  bool virtualBase(Frame &Fr, const Inst &I, Datum &Out);
-  bool virtualBaseAt(Frame &Fr, const Inst &I, Datum &Out);
-  bool vtt(Frame &Fr, const Inst &I, Datum &Out);
+  bool virtualBase(Frame &Fr, const Step &I, Datum &Out);
+  bool virtualBaseAt(Frame &Fr, const Step &I, Datum &Out);
+  bool vtt(Frame &Fr, const Step &I, Datum &Out);
 
   /// What std::allocate gave has to be given back before the end (C++20).
   bool leaks();
@@ -226,18 +242,14 @@ private:
   InterpReport Report;
   ConstMemory Constants;
   RegisterStack Registers;
-  llvm::DenseMap<const Function *, std::unique_ptr<Code>> Codes;
+  llvm::DenseMap<const Function *, std::unique_ptr<Body>> Bodies;
   /// What Host gave for each function called so far.
-  llvm::DenseMap<const FunctionDecl *, const Function *> Bodies;
-  /// Each call being run takes some of the machine's stack. Past
-  /// StackRoom bytes from StackStart, the next call runs on a new stack,
-  /// so that how deep calls can go is up to -fconstexpr-depth alone. At
-  /// the start it is not known how much of the stack is free; a new one
-  /// has NewStack bytes.
-  uintptr_t StackStart;
-  size_t StackRoom = size_t(256) << 10;
-  static constexpr unsigned NewStack = 8u << 20;
-  uint64_t Steps = 0;
+  llvm::DenseMap<const FunctionDecl *, const Function *> Functions;
+  /// The calls being run are the first NumFrames; the others are kept for
+  /// the next ones.
+  std::vector<std::unique_ptr<Frame>> Frames;
+  size_t NumFrames = 0;
+  uint64_t NumSteps = 0;
 };
 
 } // namespace kern::kir

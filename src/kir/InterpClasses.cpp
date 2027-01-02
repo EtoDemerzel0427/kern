@@ -173,7 +173,7 @@ bool Interp::adjustCovariant(QualType Over, QualType Base, Datum &Result) {
   return true;
 }
 
-bool Interp::outer(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::outer(Frame &Fr, const Step &I, Datum &Out) {
   const Pointer &P = Fr.pointer(I.A);
   if (P.isNull() && (I.Flags & BaseKeepsNull)) {
     Out = Datum(P);
@@ -209,7 +209,7 @@ bool Interp::completeObject(const Pointer &P, Datum &Out) {
   return true;
 }
 
-bool Interp::virtualBase(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::virtualBase(Frame &Fr, const Step &I, Datum &Out) {
   // Where the whole object around A has it: what the table of A says.
   const Pointer &P = Fr.pointer(I.A);
   Place L;
@@ -223,7 +223,7 @@ bool Interp::virtualBase(Frame &Fr, const Inst &I, Datum &Out) {
   return true;
 }
 
-bool Interp::virtualBaseAt(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::virtualBaseAt(Frame &Fr, const Step &I, Datum &Out) {
   const RecordDecl *R = Fr.type(I)->getRecordDecl();
   std::optional<Pointer> P =
       Mem.part(Fr.pointer(I.A), R->getFields().size() + I.B);
@@ -234,7 +234,7 @@ bool Interp::virtualBaseAt(Frame &Fr, const Inst &I, Datum &Out) {
   return true;
 }
 
-bool Interp::vtt(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::vtt(Frame &Fr, const Step &I, Datum &Out) {
   uint32_t Id = Constants.vtt(Fr.type(I)->getRecordDecl());
   Out = Datum(*Mem.part(Pointer::to(Id), I.B));
   return true;

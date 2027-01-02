@@ -119,14 +119,6 @@ Source &Memory::describe(Allocation &A) {
 // Addresses
 //===----------------------------------------------------------------------===//
 
-Place Memory::locate(const Pointer &P, unsigned Depth) const {
-  Allocation &A = (*this)[P.Alloc];
-  Place L{&A, A.S};
-  while (L.Depth != Depth)
-    L = partOf(L, L.S->partAt(P.Cell - L.Cell));
-  return L;
-}
-
 std::optional<Pointer> Memory::part(const Pointer &P, uint64_t Index) const {
   Place L = locate(P);
   // The first element of an array without any is its end.
@@ -341,19 +333,9 @@ bool Memory::refuse(Fault::Kind Why, const Pointer &P) {
   return false;
 }
 
-bool Memory::access(const Pointer &P, Access How, Place &Out) {
+bool Memory::accessSpecial(const Pointer &P, Access How, Place &Out) {
   if (!P.isObject())
     return refuse(P.isNull() ? Fault::Null : Fault::Function, P);
-  const Allocation &A = (*this)[P.Alloc];
-  if (!A.States || A.ReadOnly) [[unlikely]]
-    return accessSpecial(P, How, Out);
-  Out = locate(P);
-  if (P.End || A.States[P.Cell].isMissing()) [[unlikely]]
-    return accessMissing(P, How);
-  return true;
-}
-
-bool Memory::accessSpecial(const Pointer &P, Access How, Place &Out) {
   const Allocation &A = (*this)[P.Alloc];
   Out = locate(P);
   if (A.isOpaque() && How == Access::Use) {

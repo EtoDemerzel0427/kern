@@ -466,6 +466,13 @@ struct LaneOperands {
   /// each place. For DotAdd: 1 if the second operand is signed; From is the
   /// type of the first.
   llvm::ArrayRef<uint32_t> Indices;
+
+  /// All is the list the instruction has among the operands.
+  static LaneOperands of(uint8_t Flags, uint32_t NumValues,
+                         llvm::ArrayRef<uint32_t> All) {
+    return {LaneOp(Flags), All[0], All[1], All[2], All.slice(3, NumValues),
+            All.drop_front(3 + NumValues)};
+  }
 };
 
 struct BlockData {
@@ -517,8 +524,11 @@ struct DebugInfo {
   uint32_t BodyStart = 0;
 };
 
+struct Code;
+
 class Function {
 public:
+  ~Function();
   explicit Function(const FunctionDecl *Decl);
   /// The exit function of static local variable S, which destroys it:
   /// it takes nothing and returns nothing. Its declaration is that of the
@@ -598,10 +608,9 @@ public:
   llvm::ArrayRef<uint32_t> getOperands(uint32_t First, uint32_t Count) const {
     return llvm::ArrayRef<uint32_t>(Operands).slice(First, Count);
   }
+  llvm::ArrayRef<uint32_t> getAllOperands() const { return Operands; }
   LaneOperands getLanes(const Inst &I) const {
-    llvm::ArrayRef<uint32_t> All = getOperands(I.B, I.C);
-    return {LaneOp(I.Flags),  All[0], All[1], All[2], All.slice(3, I.A),
-            All.drop_front(3 + I.A)};
+    return LaneOperands::of(I.Flags, I.A, getOperands(I.B, I.C));
   }
   /// The blocks control can reach, each after the blocks that every path
   /// to it goes through. Blocks left over from code behind a return are
@@ -609,6 +618,10 @@ public:
   std::vector<Block> getBlockOrder() const;
   /// The blocks control can continue at after block B.
   void getSuccessors(Block B, llvm::SmallVectorImpl<Block> &Out) const;
+
+  /// As the constant interpreter runs it (InterpCode.h), made when it first
+  /// does. Nothing may be added to the function after that.
+  const Code &getCode() const;
 
   void print(llvm::raw_ostream &OS) const;
 
@@ -635,6 +648,7 @@ private:
   std::vector<StaticLocalRef> Constants;
   std::vector<uint32_t> Operands;
   std::unique_ptr<DebugInfo> Debug;
+  mutable std::unique_ptr<const Code> TheCode;
 };
 
 /// The functions of one Kern module, and the functions made from templates

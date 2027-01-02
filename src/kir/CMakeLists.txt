@@ -5,6 +5,7 @@ add_library(kernKIR
   ConstMemory.cpp
   BitCast.cpp
   Interp.cpp
+  InterpCode.cpp
   InterpCompute.cpp
   InterpClasses.cpp
   InterpReport.cpp

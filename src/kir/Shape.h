@@ -60,13 +60,20 @@ struct Shape {
 
   /// Which part or element cell Cell of the object is in. In an array
   /// without elements, 0.
-  uint64_t partAt(uint64_t Cell) const;
+  uint64_t partAt(uint64_t Cell) const {
+    if (isArray())
+      return Elem->Cells == 1 ? Cell : Cell / Elem->Cells;
+    return Parts.size() == 1 ? 0 : memberAt(Cell);
+  }
   Part part(uint64_t Index) const {
     return isArray() ? Part{Elem, Index * Elem->Cells} : Parts[Index];
   }
   uint64_t size() const { return isArray() ? Count : Parts.size(); }
   /// Whether a part is a base.
   bool isBasePart(uint64_t Index) const;
+
+private:
+  uint64_t memberAt(uint64_t Cell) const;
 };
 
 /// The shapes of the types of one computation.

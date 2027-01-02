@@ -10,26 +10,6 @@ using namespace kern;
 using namespace kern::kir;
 using llvm::APFloat;
 
-Operation Interp::operationOf(const Frame &Fr, const Inst &I) const {
-  // Which operand names a second type depends on the instruction.
-  uint32_t Other = 0;
-  switch (I.Opcode) {
-  case Op::Convert:
-  case Op::PopCount:
-  case Op::CountLeadingZeros:
-  case Op::CountTrailingZeros:
-    Other = I.B;
-    break;
-  case Op::Shl:
-  case Op::Shr:
-    Other = I.C;
-    break;
-  default:
-    break;
-  }
-  return {I.Opcode, Fr.type(I), Fr.format(I), Fr.C->Formats[Other]};
-}
-
 bool Interp::stops(const Operation &O, scalar::Stop Why, uint64_t R) {
   switch (Why) {
   case scalar::Stop::No:
@@ -291,10 +271,11 @@ static uint64_t reduce(LaneOp How, llvm::ArrayRef<Datum> V, Format F) {
 
 // Each lane by itself, with the operation for one number where there is one,
 // so that the two cannot give different answers.
-bool Interp::lanes(Frame &Fr, const Inst &I, Datum &Out) {
-  const LaneOperands L = Fr.F->getLanes(I);
+bool Interp::lanes(Frame &Fr, const Step &I, Datum &Out) {
+  const LaneOperands L =
+      LaneOperands::of(I.Flags, I.A, Fr.C->getOperands(I.B, I.C));
   const QualType From = Fr.F->getType(L.From), To = Fr.F->getType(L.To);
-  const Format FromF = Fr.C->Formats[L.From], ToF = Fr.C->Formats[L.To];
+  const Format FromF = Format::of(From), ToF = Format::of(To);
   const unsigned N = L.Lanes;
   // All is read before anything is written.
   std::vector<Datum> A, B, C, Z(N);
@@ -367,7 +348,7 @@ bool Interp::lanes(Frame &Fr, const Inst &I, Datum &Out) {
     return false;
   if (Shift) {
     B.assign(N, Fr.Regs[L.Values[2]]);
-    One.Other = Fr.C->Formats[Fr.F->getInst({L.Values[2]}).Ty];
+    One.Other = I.Other;
   }
   B.resize(N);
   for (unsigned K = 0; K != N; ++K) {

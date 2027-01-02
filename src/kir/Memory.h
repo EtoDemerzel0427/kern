@@ -326,7 +326,13 @@ public:
   /// Where P, the address of an object, points.
   Place locate(const Pointer &P) const { return locate(P, P.Depth); }
   /// The object around it, or itself, that is Depth deep.
-  Place locate(const Pointer &P, unsigned Depth) const;
+  Place locate(const Pointer &P, unsigned Depth) const {
+    Allocation &A = (*this)[P.Alloc];
+    Place L{&A, A.S};
+    while (L.Depth != Depth)
+      L = partOf(L, L.S->partAt(P.Cell - L.Cell));
+    return L;
+  }
   /// The address of part Index of the object at P; none if it has no such
   /// part, which the program can only get by going through void*.
   std::optional<Pointer> part(const Pointer &P, uint64_t Index) const;
@@ -361,7 +367,17 @@ public:
   /// The object at P, if How can be done with it; otherwise false, and
   /// fault() says why not. To create a member of a union makes it the one
   /// the union holds.
-  bool access(const Pointer &P, Access How, Place &Out);
+  bool access(const Pointer &P, Access How, Place &Out) {
+    if (!P.isObject()) [[unlikely]]
+      return accessSpecial(P, How, Out);
+    const Allocation &A = (*this)[P.Alloc];
+    if (!A.States || A.ReadOnly) [[unlikely]]
+      return accessSpecial(P, How, Out);
+    Out = locate(P);
+    if (P.End || A.States[P.Cell].isMissing()) [[unlikely]]
+      return accessMissing(P, How);
+    return true;
+  }
   const Fault &fault() const { return LastFault; }
 
   /// What is at P is a new object, or none any more, without running

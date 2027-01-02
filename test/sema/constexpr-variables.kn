@@ -1,0 +1,49 @@
+// RUN: not %kernc %s -o %t 2>&1 | FileCheck %s
+// A variable whose address nothing takes is in a register of the constant
+// interpreter, not in its memory. What is said about it is the same.
+
+// Each time around the loop it is a new variable.
+constexpr int32_t again(int32_t n) {
+  int32_t sum = 0;
+  for (int32_t i = 0; i < n; ++i) {
+    int32_t x = 5;
+    x += i;
+    sum += x;
+  }
+  return sum;
+}
+static_assert(again(3) == 18);
+
+// One whose address is taken is an object as before.
+constexpr int32_t dangling() {
+  const int32_t* p = nullptr;
+  for (int32_t i = 0; i < 2; ++i) {
+    int32_t x = i;
+    if (p != nullptr)
+      return *p;
+    p = &x;
+  }
+  return 0;
+}
+// CHECK: error: the value of 'A' has to be a constant, and computing it reads 'x' after its lifetime ended
+// CHECK: note: it is declared here
+constexpr int32_t A = dangling();
+
+// Every call has its own, and the values of both sides of a ?: get to
+// where they meet.
+constexpr int32_t gcd(int32_t a, int32_t b) {
+  return b == 0 ? a : gcd(b, a % b);
+}
+constexpr uint8_t wrap(uint8_t v) {
+  uint8_t w = v;
+  w += 200;
+  return w > v ? w : uint8_t(v - w);
+}
+static_assert(gcd(1071, 462) == 21);
+static_assert(wrap(100) == 56 && wrap(10) == 210);
+constexpr bool order(int32_t a, int32_t b) {
+  return a < b && a <= b && !(a > b) && !(a >= b) && a != b && !(a == b);
+}
+static_assert(order(-1, 1) && !order(1, -1) && !order(1, 1));
+
+int32_t main() { return 0; }

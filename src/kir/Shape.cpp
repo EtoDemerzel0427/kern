@@ -6,9 +6,7 @@
 using namespace kern;
 using namespace kern::kir;
 
-uint64_t Shape::partAt(uint64_t Cell) const {
-  if (isArray())
-    return Elem->Cells == 1 ? Cell : Cell / Elem->Cells;
+uint64_t Shape::memberAt(uint64_t Cell) const {
   const Part *After = llvm::upper_bound(
       Parts, Cell, [](uint64_t C, const Part &P) { return C < P.At; });
   return uint64_t(After - Parts.begin()) - 1;

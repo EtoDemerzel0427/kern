@@ -5,7 +5,6 @@
 #include "ast/ASTContext.h"
 #include "ast/Decl.h"
 #include "kir/InterpImpl.h"
-#include "llvm/Support/SaveAndRestore.h"
 
 using namespace kern;
 using namespace kern::kir;
@@ -15,8 +14,7 @@ InterpHost::~InterpHost() = default;
 Interp::Interp(ASTContext &Ctx, InterpHost &Host, const InterpLimits &Limits,
                InterpFailure &Failure)
     : Host(Host), Limits(Limits), Failure(Failure),
-      Report(Mem, Limits, Failure), Constants(Ctx, Host, Mem, Report),
-      StackStart(llvm::getStackPointer()) {}
+      Report(Mem, Limits, Failure), Constants(Ctx, Host, Mem, Report) {}
 
 const ConstValue *kir::interpret(const Function &F, ASTContext &Ctx,
                                  InterpHost &Host, const InterpLimits &Limits,
@@ -83,7 +81,6 @@ Datum *RegisterStack::push(size_t N) {
   Chunk &C = Chunks[Current];
   Datum *First = C.Registers + C.Used;
   C.Used += N;
-  std::memset(static_cast<void *>(First), 0, N * sizeof(Datum));
   return First;
 }
 
@@ -93,26 +90,27 @@ void RegisterStack::pop(size_t N) {
     --Current;
 }
 
-Code &Interp::codeOf(const Function &F) {
-  std::unique_ptr<Code> &C = Codes[&F];
-  if (C)
-    return *C;
-  C = std::make_unique<Code>();
-  C->F = &F;
-  C->Formats.reserve(F.getNumTypes());
-  for (size_t I = 0; I != F.getNumTypes(); ++I)
-    C->Formats.push_back(I ? Format::of(F.getType(I))
-                           : Format{Format::Address, 64, false});
-  C->Shapes.resize(F.getNumTypes());
-  for (uint32_t Id = 1; Id < F.getNumInsts(); ++Id)
-    if (const Inst &I = F.getInst({Id});
-        I.Opcode == Op::Slot && (I.Flags & SlotZeroed))
-      C->ZeroedSlots.push_back(Id);
-  return *C;
+Body &Interp::bodyOf(const Function &F) {
+  std::unique_ptr<Body> &Of = Bodies[&F];
+  if (!Of) {
+    const Code &C = F.getCode();
+    Of = std::make_unique<Body>();
+    Of->C = &C;
+    Of->Shapes.resize(F.getNumTypes());
+    Of->Runs.resize(C.Targets.size());
+  }
+  return *Of;
+}
+
+/// What the object a Slot makes is called.
+static ObjectName nameOfSlot(llvm::StringRef Name, uint8_t Flags) {
+  if ((Flags & SlotTemporary) || Name.empty())
+    return {"a temporary object"};
+  return {Name, ObjectName::Quoted};
 }
 
 const Shape *Interp::shapeOf(Frame &Fr, uint32_t Type) {
-  const Shape *&S = Fr.C->Shapes[Type];
+  const Shape *&S = Fr.Of->Shapes[Type];
   if (!S)
     S = Mem.Types.of(Fr.F->getType(Type));
   return S;
@@ -120,119 +118,176 @@ const Shape *Interp::shapeOf(Frame &Fr, uint32_t Type) {
 
 bool Interp::runWhole(const Function &F, llvm::ArrayRef<Datum> Args,
                       Datum &Result) {
-  Frame Fr;
-  Fr.F = &F;
-  Fr.Args = Args;
-  Report.Stack.push_back(&Fr);
-  bool Ok = execute(Fr, Result);
-  Report.Stack.pop_back();
-  return Ok;
+  Frame &Fr = push(bodyOf(F), &Result);
+  // The address of the result, which the code of a class that is made
+  // without it does not name.
+  std::copy_n(Args.begin(), std::min<size_t>(Args.size(), Fr.C->NumArgs),
+              Fr.Regs);
+  return enter(Fr) && execute();
 }
 
-bool Interp::execute(Frame &Fr, Datum &Result) {
-  const Function &F = *Fr.F;
-  Fr.C = &codeOf(F);
-  Fr.Regs = Registers.push(F.getNumInsts());
-  // Storage that holds zero from the start of the call exists before
-  // control gets to its Slot (a flag that says whether a temporary was
-  // made is read where the temporary may not have been).
-  bool Ok = true;
-  for (uint32_t Id : Fr.C->ZeroedSlots)
-    Ok = Ok && zeroedSlot(Fr, Id, F.getInst({Id}), Fr.Regs[Id]);
-  Block Cur{0}, Prev;
-  while (Ok && Cur) {
-    size_t K;
-    Ok = enterBlock(Fr, Cur, Prev, K);
-    llvm::ArrayRef<uint32_t> Insts = F.getBlock(Cur).Insts;
-    for (; Ok && K + 1 < Insts.size(); ++K) {
-      Report.Loc = F.getLoc({Insts[K]});
-      Ok = perform(Fr, Insts[K], F.getInst({Insts[K]}));
+bool Interp::execute() {
+  const size_t Outside = NumFrames - 1;
+  Frame *Fr;
+  Datum *Regs;
+  const Step *Steps, *Next;
+  auto Resume = [&] {
+    Fr = Frames[NumFrames - 1].get();
+    Regs = Fr->Regs;
+    Steps = Fr->C->Steps.data();
+    Next = Fr->Next;
+  };
+  auto Is = [&](const Step &I, uint64_t V) { Regs[I.Out].Bits = V; };
+  auto A = [&](const Step &I) { return Regs[I.A].Bits; };
+  auto B = [&](const Step &I) { return Regs[I.B].Bits; };
+  for (Resume();;) {
+    const Step &I = *Next++;
+    switch (I.How) {
+    case Do::Perform:
+      Report.Loc = Fr->C->getLoc(I);
+      if (isTerminator(I.Opcode)) {
+        Next = leaveBlock(*Fr, I);
+        if (!Next)
+          return false;
+      } else if (I.Opcode == Op::CallIndirect) {
+        Fr->Next = Next;
+        if (!callIndirect(*Fr, I))
+          return false;
+        Resume();
+      } else if (!perform(*Fr, I)) {
+        return false;
+      }
+      continue;
+    case Do::Move:
+      Regs[I.Out] = Regs[I.A];
+      continue;
+    case Do::Goto:
+      Next = Steps + I.A;
+      continue;
+    case Do::Jump:
+      if (++NumSteps > Limits.Steps)
+        return tooManySteps(Fr->C->getLoc(I));
+      Next = Steps + I.A;
+      continue;
+    case Do::Branch:
+      if (++NumSteps > Limits.Steps)
+        return tooManySteps(Fr->C->getLoc(I));
+      Next = Steps + (A(I) ? I.B : I.C);
+      continue;
+    case Do::Call:
+      Fr->Next = Next;
+      if (!callKnown(*Fr, I))
+        return false;
+      Resume();
+      continue;
+    case Do::Return:
+      if (I.Flags == ReturnValue)
+        *Fr->Result = Regs[I.A];
+      if (!leave())
+        return false;
+      if (NumFrames == Outside)
+        return true;
+      Resume();
+      continue;
+
+    case Do::MakeVar:
+      Regs[I.A + 1].Bits = uint64_t(VarState::NoValue);
+      continue;
+    case Do::LoadVar:
+      if (Regs[I.A + 1].Bits != uint64_t(VarState::HasValue)) [[unlikely]]
+        return failOfVariable(*Fr, I, I.A);
+      Regs[I.Out] = Regs[I.A];
+      continue;
+    case Do::StoreVar: {
+      uint64_t &State = Regs[I.B + 1].Bits;
+      if (State != uint64_t(VarState::HasValue)) {
+        if (State != uint64_t(VarState::NoValue)) [[unlikely]]
+          return failOfVariable(*Fr, I, I.B);
+        State = uint64_t(VarState::HasValue);
+      }
+      Regs[I.B] = Regs[I.A];
+      continue;
     }
-    if (!Ok)
-      break;
-    Report.Loc = F.getLoc({Insts.back()});
-    Prev = Cur;
-    Cur = leaveBlock(Fr, F.getInst({Insts.back()}), Result, Ok);
+    case Do::EndVar:
+      // Nothing happens if control did not get to the variable.
+      if (uint64_t &State = Regs[I.A + 1].Bits)
+        State = uint64_t(VarState::Ended);
+      continue;
+
+    case Do::Add: Is(I, scalar::add(A(I), B(I), I.F)); continue;
+    case Do::Sub: Is(I, scalar::subtract(A(I), B(I), I.F)); continue;
+    case Do::Mul: Is(I, scalar::multiply(A(I), B(I), I.F)); continue;
+    case Do::And: Is(I, A(I) & B(I)); continue;
+    case Do::Or: Is(I, A(I) | B(I)); continue;
+    case Do::Xor: Is(I, A(I) ^ B(I)); continue;
+    case Do::Less: Is(I, scalar::less(A(I), B(I), I.F)); continue;
+    case Do::NotLess: Is(I, !scalar::less(A(I), B(I), I.F)); continue;
+    case Do::Equal: Is(I, A(I) == B(I)); continue;
+    case Do::NotEqual: Is(I, A(I) != B(I)); continue;
+    }
   }
-  Registers.pop(F.getNumInsts());
-  return Ok;
 }
 
-// The phis of the block take their values all at once, from the edge that
-// was taken. First is the instruction after them.
-bool Interp::enterBlock(Frame &Fr, Block B, Block From, size_t &First) {
-  First = 0;
-  if (++Steps > Limits.Steps)
-    return Report.fail("takes more than " + llvm::Twine(Limits.Steps) +
-                       " steps; -fconstexpr-steps=N raises the limit");
-  const Function &F = *Fr.F;
-  llvm::ArrayRef<uint32_t> Insts = F.getBlock(B).Insts;
-  llvm::SmallVector<Datum, 4> Values;
-  for (; F.getInst({Insts[First]}).Opcode == Op::Phi; ++First) {
-    const Inst &I = F.getInst({Insts[First]});
-    llvm::ArrayRef<uint32_t> Edges = F.getOperands(I.A, 2 * I.B);
-    size_t E = 0;
-    while (E != Edges.size() && Edges[E + 1] != From.Id)
-      E += 2;
-    if (E == Edges.size())
-      return Report.fail("reaches a phi from a block it does not name (a bug "
-                         "in the compiler)");
-    Values.push_back(Fr.Regs[Edges[E]]);
-  }
-  for (size_t K = 0; K != First; ++K)
-    Fr.Regs[Insts[K]] = Values[K];
-  return true;
+bool Interp::tooManySteps(llvm::SMLoc Loc) {
+  Report.Loc = Loc;
+  return Report.fail("takes more than " + llvm::Twine(Limits.Steps) +
+                     " steps; -fconstexpr-steps=N raises the limit");
 }
 
-Block Interp::leaveBlock(Frame &Fr, const Inst &I, Datum &Result, bool &Ok) {
+bool Interp::failOfVariable(Frame &Fr, const Step &I, uint32_t V) {
+  Report.Loc = Fr.C->getLoc(I);
+  const Code::Variable &Var = *llvm::find_if(
+      Fr.C->Variables, [&](const auto &X) { return X.Register == V; });
+  Pointer P;
+  if (VarState S = VarState(Fr.bits(V + 1)); S != VarState::NotMade) {
+    const Inst &Slot = Fr.F->getInst({Var.Inst});
+    P = Pointer::to(Mem.allocate(
+        Slot.Flags & SlotTemporary ? Allocation::Temporary : Allocation::Local,
+        Mem.Types.of(Fr.F->getType(Slot.Ty)),
+        nameOfSlot(Fr.F->getString(Slot.A), Slot.Flags),
+        Fr.F->getLoc({Var.Inst})));
+    if (S == VarState::Ended)
+      Mem.kill(P.Alloc);
+  }
+  Datum Out;
+  if (I.How == Do::LoadVar)
+    load(P, Fr.type(I), I.F, Out);
+  else
+    store(P, Fr.type(I), I.F, Out);
+  return Report.fail("uses a variable it cannot (a bug in the compiler)");
+}
+
+const Step *Interp::leaveBlock(Frame &Fr, const Step &I) {
   switch (I.Opcode) {
-  case Op::Jump:
-    return {I.A};
-  case Op::Branch:
-    return Fr.bits(I.A) ? Block{I.B} : Block{I.C};
   case Op::Switch: {
-    llvm::ArrayRef<uint32_t> Ops = Fr.F->getOperands(I.B, 1 + 2 * I.C);
+    if (++NumSteps > Limits.Steps) {
+      tooManySteps(Report.Loc);
+      return nullptr;
+    }
+    llvm::ArrayRef<uint32_t> Ops = Fr.C->getOperands(I.B, 1 + 2 * I.C);
+    uint32_t To = Ops[0];
     for (size_t K = 1; K != Ops.size(); K += 2)
-      if (Fr.bits(I.A) == scalar::wrap(Fr.F->getInt(Ops[K]), Fr.format(I)))
-        return {Ops[K + 1]};
-    return {Ops[0]};
+      if (Fr.bits(I.A) == scalar::wrap(Fr.F->getInt(Ops[K]), I.F)) {
+        To = Ops[K + 1];
+        break;
+      }
+    return &Fr.C->Steps[To];
   }
-  case Op::Return:
-    if (I.Flags == ReturnValue)
-      Result = Fr.Regs[I.A];
-    return {};
   case Op::Trap:
-    Ok = Report.fail("finds no value for this 'try'");
-    return {};
+    Report.fail("finds no value for this 'try'");
+    return nullptr;
   default:
-    Ok = Report.fail("gets to code that control never gets to (a bug in the "
-                     "compiler)");
-    return {};
+    Report.fail("gets to code that control never gets to (a bug in the "
+                "compiler)");
+    return nullptr;
   }
 }
 
-bool Interp::perform(Frame &Fr, uint32_t Id, const Inst &I) {
-  Datum &Out = Fr.Regs[Id];
+bool Interp::perform(Frame &Fr, const Step &I) {
+  Datum &Out = Fr.Regs[I.Out];
   const Function &F = *Fr.F;
   switch (I.Opcode) {
   //===--- Values -------------------------------------------------------===//
-  case Op::Param:
-    Out = Fr.Args[I.A];
-    return true;
-  case Op::ConstInt:
-    Out = Datum(scalar::wrap(F.getInt(I.A), Fr.format(I)));
-    return true;
-  case Op::ConstFloat:
-    Out = Datum(scalar::fromFloat(parseFloatDigits(
-        scalar::semanticsOf(Fr.format(I)), F.getString(I.A))));
-    return true;
-  case Op::ConstNull:
-    Out = Datum();
-    return true;
-  case Op::Consteval:
-    // The interpreter is what runs code while compiling.
-    Out = Datum(uint64_t(1));
-    return true;
   case Op::String:
     return string(Fr, I, Out);
   case Op::Global:
@@ -245,9 +300,6 @@ bool Interp::perform(Frame &Fr, uint32_t Id, const Inst &I) {
     return give(Constants.unknown(F.getUnknown(I.A)), Out);
   case Op::Static:
     return give(Constants.staticLocal(F.getStatic(I.A)), Out);
-  case Op::Function:
-    Out = Datum(Pointer::toFunction(F.getCallee(I.A)));
-    return true;
   case Op::ConstObject: {
     const StaticLocalRef &C = F.getConstant(I.A);
     return give(Constants.object(C.Init, C.Object.withoutConst(), C.Var), Out);
@@ -260,10 +312,10 @@ bool Interp::perform(Frame &Fr, uint32_t Id, const Inst &I) {
     return endSlot(Fr, I);
   case Op::Load:
   case Op::AtomicLoad:
-    return load(Fr.pointer(I.A), Fr.type(I), Fr.format(I), Out);
+    return load(Fr.pointer(I.A), Fr.type(I), I.F, Out);
   case Op::Store:
   case Op::AtomicStore:
-    return store(Fr.pointer(I.B), Fr.type(I), Fr.format(I), Fr.Regs[I.A]);
+    return store(Fr.pointer(I.B), Fr.type(I), I.F, Fr.Regs[I.A]);
   // Nothing else runs while compiling, so these are what they are made of.
   case Op::AtomicFence:
     return true;
@@ -327,12 +379,6 @@ bool Interp::perform(Frame &Fr, uint32_t Id, const Inst &I) {
   case Op::SetVPtrVTT:
     return setDynamic(Fr.pointer(I.A), Fr.type(I)->getRecordDecl());
 
-  //===--- Calls --------------------------------------------------------===//
-  case Op::Call:
-    return callInst(Fr, I, F.getCallee(I.A), F.getOperands(I.B, I.C), Out);
-  case Op::CallIndirect:
-    return callIndirect(Fr, I, Out);
-
   //===--- Computation --------------------------------------------------===//
   case Op::Lanes:
     return lanes(Fr, I, Out);
@@ -351,41 +397,55 @@ bool Interp::perform(Frame &Fr, uint32_t Id, const Inst &I) {
 // Calls
 //===----------------------------------------------------------------------===//
 
-bool Interp::call(const FunctionDecl *Callee, const Function *F,
-                  llvm::ArrayRef<Datum> Args, Datum &Result) {
-  if (Report.Stack.size() > Limits.Depth)
-    return Report.fail("calls functions more than " +
-                       llvm::Twine(Limits.Depth) +
-                       " deep; -fconstexpr-depth=N raises the limit");
-  uintptr_t SP = llvm::getStackPointer();
-  if ((SP < StackStart ? StackStart - SP : SP - StackStart) > StackRoom) {
-    llvm::SaveAndRestore<uintptr_t> Start(StackStart);
-    llvm::SaveAndRestore<size_t> Room(StackRoom, NewStack - (1u << 20));
-    bool Ok = false;
-    llvm::runOnNewStack(NewStack, [&] {
-      StackStart = llvm::getStackPointer();
-      Ok = call(Callee, F, Args, Result);
-    });
-    return Ok;
-  }
-  Frame Fr;
-  Fr.F = F;
-  Fr.Args = Args;
-  Fr.CallLoc = Report.Loc;
-  Fr.Callee = Callee;
+Interp::Frame &Interp::push(Body &Of, Datum *Result) {
+  const Code &C = *Of.C;
+  if (NumFrames == Frames.size())
+    Frames.push_back(std::make_unique<Frame>());
+  Frame &Fr = *Frames[NumFrames++];
+  Fr.F = C.F;
+  Fr.Of = &Of;
+  Fr.C = &C;
+  Fr.Regs = Registers.push(C.NumRegisters);
+  Fr.Args = llvm::ArrayRef(Fr.Regs, C.NumArgs);
+  Fr.CallLoc = llvm::SMLoc();
+  Fr.Callee = Fr.Called = nullptr;
+  Fr.Next = C.Steps.data();
+  Fr.Result = Result;
   Report.Stack.push_back(&Fr);
-  bool Ok = execute(Fr, Result);
-  Report.Stack.pop_back();
+  return Fr;
+}
+
+bool Interp::enter(Frame &Fr) {
+  const Code &C = *Fr.C;
+  llvm::copy(C.Initial, Fr.Regs + C.NumArgs);
+  // Storage that holds zero from the start of the call exists before
+  // control gets to its Slot (a flag that says whether a temporary was
+  // made is read where the temporary may not have been).
+  for (uint32_t At : C.ZeroedSlots)
+    if (!zeroedSlot(Fr, C.Steps[At]))
+      return false;
+  return ++NumSteps <= Limits.Steps || tooManySteps(Fr.CallLoc);
+}
+
+bool Interp::leave() {
+  Frame &Fr = *Frames[NumFrames - 1];
   // The local variables of the function end with it.
-  for (uint32_t Id : Fr.Slots)
-    Mem.kill(Id);
+  for (uint32_t Slot : Fr.C->Slots)
+    if (const Pointer &P = Fr.pointer(Slot); !P.isNull())
+      Mem.kill(P.Alloc);
   if (Fr.ResultWas) {
     Allocation &A = Mem[Fr.ResultWas->Alloc];
     A.Name = Fr.ResultWas->Name;
     A.Loc = Fr.ResultWas->Loc;
     A.Const = Fr.ResultWas->Const;
+    Fr.ResultWas.reset();
   }
-  return Ok;
+  Registers.pop(Fr.C->NumRegisters);
+  Report.Stack.pop_back();
+  --NumFrames;
+  return Fr.Callee == Fr.Called ||
+         adjustCovariant(Fr.Callee->getReturnType(),
+                         Fr.Called->getReturnType(), *Fr.Result);
 }
 
 bool Interp::checkThis(const FunctionDecl *Callee,
@@ -470,12 +530,12 @@ static bool mayRun(const FunctionDecl *F) {
          F->isInClosure() || F->isClosureConversion();
 }
 
-const Function *Interp::bodyOf(const FunctionDecl *Callee) {
+const Function *Interp::functionOf(const FunctionDecl *Callee) {
   InterpHost::Missing Why = InterpHost::Missing::NoBody;
   if (!mayRun(Callee)) {
     Report.fail("calls '" + nameOf(Callee) + "', which is not constexpr");
   } else if (const Function *F = Host.getFunction(Callee, Why)) {
-    return Bodies[Callee] = F;
+    return Functions[Callee] = F;
   } else {
     switch (Why) {
     case InterpHost::Missing::NoBody:
@@ -497,11 +557,42 @@ const Function *Interp::bodyOf(const FunctionDecl *Callee) {
   return nullptr;
 }
 
-bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
-                      llvm::ArrayRef<uint32_t> Operands, Datum &Out) {
+bool Interp::callKnown(Frame &Fr, const Step &I) {
+  const Code::Target &T = Fr.C->Targets[I.A];
+  Body *&Runs = Fr.Of->Runs[I.A];
+  llvm::ArrayRef<uint32_t> Operands = Fr.C->getOperands(I.B, I.C);
+  Place L;
+  if (Runs && Report.Stack.size() <= Limits.Depth &&
+      (T.This < 0 ||
+       Mem.access(Fr.pointer(Operands[T.This]), Access::Use, L))) {
+    Frame &New = push(*Runs, &Fr.Regs[I.Out]);
+    for (size_t K = 0; K != Operands.size(); ++K)
+      New.Regs[K] = Fr.Regs[Operands[K]];
+    New.CallLoc = Fr.C->getLoc(I);
+    New.Callee = New.Called = T.Callee;
+    return enter(New);
+  }
+  Report.Loc = Fr.C->getLoc(I);
+  return callFunction(Fr, I, T.Callee, Operands,
+                      I.Flags == CallVirtual ? nullptr : &Runs);
+}
+
+bool Interp::callIndirect(Frame &Fr, const Step &I) {
+  llvm::ArrayRef<uint32_t> Ops = Fr.C->getOperands(I.B, I.C);
+  const Pointer &P = Fr.pointer(Ops[0]);
+  if (const FunctionDecl *Callee = P.getFunction())
+    return callFunction(Fr, I, Callee, Ops.drop_front(), nullptr);
+  return Report.fail(P.isNull() ? "calls a null function pointer"
+                                : "calls a pointer that does not point to a "
+                                  "function");
+}
+
+/// Any call; Runs, if given, is set to what runs.
+bool Interp::callFunction(Frame &Fr, const Step &I, const FunctionDecl *Callee,
+                          llvm::ArrayRef<uint32_t> Operands, Body **Runs) {
   llvm::SmallVector<Datum, 8> Args;
-  for (uint32_t Id : Operands)
-    Args.push_back(Fr.Regs[Id]);
+  for (uint32_t R : Operands)
+    Args.push_back(Fr.Regs[R]);
   const FunctionDecl *Called = Callee;
   if (!checkThis(Callee, Args))
     return false;
@@ -521,8 +612,8 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
       return false;
   }
   // One that has run before is none that stops the program.
-  const Function *F = Bodies.lookup(Callee);
-  if (!F && (!libraryStop(Callee, Args) || !(F = bodyOf(Callee))))
+  const Function *F = Functions.lookup(Callee);
+  if (!F && (!libraryStop(Callee, Args) || !(F = functionOf(Callee))))
     return false;
   if (I.Opcode == Op::Call && I.Flags == CallBaseVariant) {
     F = F->getBaseVariant();
@@ -530,37 +621,36 @@ bool Interp::callInst(Frame &Fr, const Inst &I, const FunctionDecl *Callee,
       return Report.fail("calls the version for a base of '" +
                          nameOf(Callee) + "', which does not exist");
   }
-  return call(Callee, F, Args, Out) &&
-         (Callee == Called ||
-          adjustCovariant(Callee->getReturnType(), Called->getReturnType(),
-                          Out));
-}
-
-bool Interp::callIndirect(Frame &Fr, const Inst &I, Datum &Out) {
-  llvm::ArrayRef<uint32_t> Ops = Fr.F->getOperands(I.B, I.C);
-  const Pointer &P = Fr.pointer(Ops[0]);
-  if (const FunctionDecl *Callee = P.getFunction())
-    return callInst(Fr, I, Callee, Ops.drop_front(), Out);
-  return Report.fail(P.isNull() ? "calls a null function pointer"
-                                : "calls a pointer that does not point to a "
-                                  "function");
+  if (Report.Stack.size() > Limits.Depth)
+    return Report.fail("calls functions more than " +
+                       llvm::Twine(Limits.Depth) +
+                       " deep; -fconstexpr-depth=N raises the limit");
+  Body &Of = bodyOf(*F);
+  if (Runs)
+    *Runs = &Of;
+  Frame &New = push(Of, &Fr.Regs[I.Out]);
+  llvm::copy(Args, New.Regs);
+  New.CallLoc = Report.Loc;
+  New.Callee = Callee;
+  New.Called = Called;
+  return enter(New);
 }
 
 //===----------------------------------------------------------------------===//
 // Storage
 //===----------------------------------------------------------------------===//
 
-bool Interp::string(const Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::string(const Frame &Fr, const Step &I, Datum &Out) {
   uint32_t Id = Constants.string(Fr.F->getString(I.A));
   Out = Datum(*Mem.part(Pointer::to(Id), 0));
   return true;
 }
 
-bool Interp::slot(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::slot(Frame &Fr, const Step &I, Datum &Out) {
   if (I.Flags & SlotResult)
     return resultSlot(Fr, I, Out);
   if (I.Flags & SlotZeroed) {
-    // Made when the frame started (execute); zero again.
+    // Made when the call started (enter); zero again.
     Place L = Mem.locate(Out.Ptr);
     Mem.begin(L);
     Mem.zero(L);
@@ -569,40 +659,32 @@ bool Interp::slot(Frame &Fr, const Inst &I, Datum &Out) {
   const Shape *S = shapeOf(Fr, I.Ty);
   if (!Report.checkSize(S))
     return false;
-  llvm::StringRef Name = Fr.F->getString(I.A);
-  bool Temp = I.Flags & SlotTemporary;
-  uint32_t Made = Mem.allocate(
-      Temp ? Allocation::Temporary : Allocation::Local, S,
-      Temp || Name.empty() ? ObjectName{"a temporary object"}
-                           : ObjectName{Name, ObjectName::Quoted},
-      Report.Loc);
-  Mem[Made].Const = I.Flags & SlotConst;
   // Reached again, in a loop: the object from before is over (if an End has
-  // not said so already).
-  if (!Out.Ptr.isNull()) {
+  // not said so already). The new one gets an allocation of its own, so
+  // that an address kept from before is known to be of the old one.
+  if (!Out.Ptr.isNull())
     Mem.kill(Out.Ptr.Alloc);
-    *llvm::find(Fr.Slots, Out.Ptr.Alloc) = Made;
-  } else {
-    Fr.Slots.push_back(Made);
-  }
+  uint32_t Made = Mem.allocate(
+      I.Flags & SlotTemporary ? Allocation::Temporary : Allocation::Local, S,
+      nameOfSlot(Fr.F->getString(I.A), I.Flags), Report.Loc);
+  Mem[Made].Const = I.Flags & SlotConst;
   Out = Datum(Pointer::to(Made));
   return true;
 }
 
-bool Interp::zeroedSlot(Frame &Fr, uint32_t Id, const Inst &I, Datum &Out) {
+bool Interp::zeroedSlot(Frame &Fr, const Step &I) {
   const Shape *S = shapeOf(Fr, I.Ty);
   if (!Report.checkSize(S))
     return false;
   uint32_t Made = Mem.allocate(Allocation::Local, S,
                                {Fr.F->getString(I.A), ObjectName::Quoted},
-                               Fr.F->getLoc({Id}));
+                               Fr.C->getLoc(I));
   Mem.zero({&Mem[Made], S});
-  Fr.Slots.push_back(Made);
-  Out = Datum(Pointer::to(Made));
+  Fr.Regs[I.Out] = Datum(Pointer::to(Made));
   return true;
 }
 
-bool Interp::resultSlot(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::resultSlot(Frame &Fr, const Step &I, Datum &Out) {
   const Pointer At = Fr.Args[Convention::resultIndex()].Ptr;
   Out = Datum(At);
   Place L;
@@ -623,16 +705,16 @@ bool Interp::resultSlot(Frame &Fr, const Inst &I, Datum &Out) {
   return true;
 }
 
-bool Interp::endSlot(Frame &Fr, const Inst &I) {
+bool Interp::endSlot(Frame &Fr, const Step &I) {
   const Pointer &P = Fr.pointer(I.A);
-  if (const Inst &Slot = Fr.F->getInst({I.A}); Slot.Flags & SlotResult)
-    return finish(P, Fr.type(Slot));
+  if (I.Flags & SlotResult)
+    return finish(P, Fr.type(I));
   if (!P.isNull() && Mem[P.Alloc].Alive)
     Mem.kill(P.Alloc);
   return true;
 }
 
-bool Interp::allocate(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::allocate(Frame &Fr, const Step &I, Datum &Out) {
   uint64_t N = Fr.bits(I.A);
   if (N > Memory::MaxCells)
     return Report.fail("allocates " + llvm::Twine(N) +
@@ -649,7 +731,7 @@ bool Interp::allocate(Frame &Fr, const Inst &I, Datum &Out) {
   return true;
 }
 
-bool Interp::deallocate(Frame &Fr, const Inst &I) {
+bool Interp::deallocate(Frame &Fr, const Step &I) {
   const Pointer &P = Fr.pointer(I.A);
   if (P.isNull())
     return true;
@@ -708,10 +790,10 @@ bool Interp::store(const Pointer &P, QualType T, Format F, const Datum &V) {
   return true;
 }
 
-bool Interp::atomicUpdate(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::atomicUpdate(Frame &Fr, const Step &I, Datum &Out) {
   const Pointer &P = Fr.pointer(I.B);
   QualType T = Fr.type(I);
-  Format F = Fr.format(I);
+  Format F = I.F;
   if (!load(P, T, F, Out))
     return false;
   Datum New = Fr.Regs[I.A];
@@ -727,9 +809,9 @@ bool Interp::atomicUpdate(Frame &Fr, const Inst &I, Datum &Out) {
   return store(P, T, F, New);
 }
 
-bool Interp::atomicCompareExchange(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::atomicCompareExchange(Frame &Fr, const Step &I, Datum &Out) {
   QualType T = Fr.type(I);
-  Format F = Fr.format(I);
+  Format F = I.F;
   Datum Was, Expected;
   if (!load(Fr.pointer(I.A), T, F, Was) ||
       !load(Fr.pointer(I.B), T, F, Expected))
@@ -741,7 +823,7 @@ bool Interp::atomicCompareExchange(Frame &Fr, const Inst &I, Datum &Out) {
          store(Fr.pointer(I.B), T, F, Was);
 }
 
-bool Interp::zero(Frame &Fr, const Inst &I) {
+bool Interp::zero(Frame &Fr, const Step &I) {
   Pointer P = Fr.pointer(I.A);
   for (uint64_t Left = Fr.F->getInt(I.B); Left; --Left) {
     Place L;
@@ -765,7 +847,7 @@ static bool holdsNothing(const Shape &S) {
          });
 }
 
-bool Interp::copy(Frame &Fr, const Inst &I) {
+bool Interp::copy(Frame &Fr, const Step &I) {
   const Pointer &To = Fr.pointer(I.A), &From = Fr.pointer(I.B);
   if (To == From)
     return true;
@@ -785,7 +867,7 @@ bool Interp::copy(Frame &Fr, const Inst &I) {
   return true;
 }
 
-bool Interp::bitCastInst(Frame &Fr, const Inst &I) {
+bool Interp::bitCastInst(Frame &Fr, const Step &I) {
   QualType To = Fr.type(I), From = Fr.F->getType(I.C);
   Place Src, Dest;
   if (!canBitCast(To, From, Report) ||
@@ -800,7 +882,7 @@ bool Interp::bitCastInst(Frame &Fr, const Inst &I) {
 // Lifetimes
 //===----------------------------------------------------------------------===//
 
-bool Interp::begin(Frame &Fr, const Inst &I) {
+bool Interp::begin(Frame &Fr, const Step &I) {
   const Pointer &At = Fr.pointer(I.A);
   QualType T = Fr.type(I);
   Place L;
@@ -836,7 +918,7 @@ bool Interp::finish(Pointer At, QualType T) {
   return true;
 }
 
-bool Interp::activate(Frame &Fr, const Inst &I) {
+bool Interp::activate(Frame &Fr, const Step &I) {
   Place L;
   if (!reach(Fr.pointer(I.A), Access::Write, "assigns to a member of", L))
     return false;
@@ -848,7 +930,7 @@ bool Interp::activate(Frame &Fr, const Inst &I) {
   return true;
 }
 
-bool Interp::alive(Frame &Fr, const Inst &I) {
+bool Interp::alive(Frame &Fr, const Step &I) {
   const Pointer &P = Fr.pointer(I.A);
   Place L;
   if (P.isNull() || Mem.access(P, Access::Use, L))
@@ -896,7 +978,7 @@ bool Interp::withinLifetime(const Pointer &P, Datum &Out) {
 // Only the address: whether the member can be read or written is up to what
 // is done with it (a member of a union is named before it is written to and
 // made active).
-bool Interp::field(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::field(Frame &Fr, const Step &I, Datum &Out) {
   const Pointer &P = Fr.pointer(I.A);
   if (P.isNull() && (I.Flags & BaseKeepsNull)) {
     Out = Datum();
@@ -913,7 +995,7 @@ bool Interp::field(Frame &Fr, const Inst &I, Datum &Out) {
   return true;
 }
 
-bool Interp::decay(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::decay(Frame &Fr, const Step &I, Datum &Out) {
   const Pointer &P = Fr.pointer(I.A);
   if (P.isNull())
     return Report.fail("uses an array through a null pointer");
@@ -948,7 +1030,7 @@ bool Interp::offset(const Pointer &P, int64_t N, Pointer &Out) {
   return true;
 }
 
-bool Interp::pointerDifference(Frame &Fr, const Inst &I, Datum &Out) {
+bool Interp::pointerDifference(Frame &Fr, const Step &I, Datum &Out) {
   const Pointer &A = Fr.pointer(I.A), &B = Fr.pointer(I.B);
   if (A.isNull() && B.isNull()) {
     Out = Datum(uint64_t(0));
