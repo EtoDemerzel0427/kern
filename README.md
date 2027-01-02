@@ -147,13 +147,13 @@ brew install EtoDemerzel0427/kern/kern
 Or unpack the [package](https://github.com/EtoDemerzel0427/kern/releases) for your system anywhere. On a Mac:
 
 ```bash
-curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-macos-arm64.tar.xz | tar -xJ
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.1/kern-0.1.1-macos-arm64.tar.xz | tar -xJ
 ```
 
 On Linux, `linux-arm64` or:
 
 ```bash
-curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-linux-x86_64.tar.xz | tar -xJ
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.1/kern-0.1.1-linux-x86_64.tar.xz | tar -xJ
 ```
 
 `bin/kernc` in the new directory is the compiler. It contains LLVM, and needs the `cc` of your system to link: on a Mac `xcode-select --install` gets it, on Linux install gcc or clang. Linux needs glibc 2.30 or newer, such as in Ubuntu 20.04.

@@ -147,13 +147,13 @@ brew install EtoDemerzel0427/kern/kern
 也可以下载对应系统的[压缩包](https://github.com/EtoDemerzel0427/kern/releases)，解压到任何地方。Mac 上：
 
 ```bash
-curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-macos-arm64.tar.xz | tar -xJ
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.1/kern-0.1.1-macos-arm64.tar.xz | tar -xJ
 ```
 
 Linux 上，arm64 的是 `linux-arm64`，x86-64 的是：
 
 ```bash
-curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.0/kern-0.1.0-linux-x86_64.tar.xz | tar -xJ
+curl -fL https://github.com/EtoDemerzel0427/kern/releases/download/v0.1.1/kern-0.1.1-linux-x86_64.tar.xz | tar -xJ
 ```
 
 解压出来的目录里，`bin/kernc` 就是编译器。LLVM 已经在里面，链接时用系统的 `cc`：Mac 上用 `xcode-select --install` 安装，Linux 上装 gcc 或 clang。Linux 要 glibc 2.30 或更新，比如 Ubuntu 20.04。
