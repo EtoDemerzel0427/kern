@@ -788,11 +788,12 @@ void Compilation::parseModule(llvm::StringRef Namespace, bool InterfaceOnly,
     return runConstant(S, E, T, Code, Context, Result, Destroy);
   };
   {
-    // Lowering runs inside checking; its share is taken out again.
-    Times::Duration LowerBefore = Timings.Lower;
+    // Lowering, and running code for constants, happen inside checking;
+    // their shares are taken out again.
+    Times::Duration Before = Timings.Lower + Timings.Evaluate;
     Timed T(Timings.Check);
     S.checkModule(*M, InterfaceOnly);
-    Timings.Check -= Timings.Lower - LowerBefore;
+    Timings.Check -= Timings.Lower + Timings.Evaluate - Before;
   }
 
   // Step 6: what the module looks like from outside. An up-to-date module
@@ -1104,8 +1105,8 @@ public:
   Host(
       Sema &S,
       llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> &KIR,
-      const VarDecl *Result)
-      : S(S), KIR(KIR), Result(Result) {}
+      const VarDecl *Result, Compilation::Times &Timings)
+      : S(S), KIR(KIR), Result(Result), Timings(Timings) {}
 
   const kir::Function *getFunction(const FunctionDecl *F,
                                    Missing &Why) override {
@@ -1120,7 +1121,13 @@ public:
         return It->second.get();
     // Not checked yet: a function declared further down, of a module that
     // was only read for its declarations, or made from a template.
-    Def = S.prepareBody(F);
+    // Checking it is no part of the computation that needs it.
+    Compilation::Times::Duration Preparing{};
+    {
+      Timed Time(Preparing);
+      Def = S.prepareBody(F);
+    }
+    Timings.Evaluate -= Preparing;
     if (!Def) {
       Why = Missing::NoBody;
       return nullptr;
@@ -1143,6 +1150,7 @@ private:
   Sema &S;
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<kir::Function>> &KIR;
   const VarDecl *Result;
+  Compilation::Times &Timings;
 };
 } // namespace
 
@@ -1164,9 +1172,12 @@ Sema::ConstantRun Compilation::runConstant(Sema &S, const hir::Expr *E,
   }
   if (Run.NotConstant)
     return Run;
-  Host H(S, KIR, Result);
+  Host H(S, KIR, Result, Timings);
   kir::InterpFailure Failure;
-  Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure, D.get());
+  {
+    Timed Time(Timings.Evaluate);
+    Run.Value = kir::interpret(*F, Ctx, H, Limits, Failure, D.get());
+  }
   if (!Run.Value) {
     Run.OfErrors = Failure.OfErrors;
     Run.Message = std::move(Failure.Message);

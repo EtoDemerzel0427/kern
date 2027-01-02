@@ -7,6 +7,7 @@
 // CHECK-NEXT: parse
 // CHECK-NEXT: check
 // CHECK-NEXT: lower to KIR
+// CHECK-NEXT: run code for constants
 // CHECK-NEXT: interface hashes
 // CHECK-NEXT: KIR to LLVM IR (all jobs)
 // CHECK-NEXT: optimize (all jobs)

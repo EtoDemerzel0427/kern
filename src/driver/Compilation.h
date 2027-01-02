@@ -118,7 +118,7 @@ public:
   /// modules, for --time-report.
   struct Times {
     using Duration = std::chrono::steady_clock::duration;
-    Duration Read{}, Lex{}, Parse{}, Check{}, Lower{}, Interface{};
+    Duration Read{}, Lex{}, Parse{}, Check{}, Lower{}, Evaluate{}, Interface{};
   };
   const Times &getTimes() const { return Timings; }
 

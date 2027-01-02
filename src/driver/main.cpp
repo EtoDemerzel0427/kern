@@ -595,6 +595,7 @@ int main(int argc, char **argv) {
     Line("parse", T.Parse);
     Line("check", T.Check);
     Line("lower to KIR", T.Lower);
+    Line("run code for constants", T.Evaluate);
     Line("interface hashes", T.Interface);
     Line("KIR to LLVM IR (all jobs)", IR);
     Line("optimize (all jobs)", Opt);
